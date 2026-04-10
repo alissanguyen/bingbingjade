@@ -2,12 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 
-// Maps event_key → shipment.status
-function eventKeyToStatus(key: string): string {
+function eventKeyToShipmentStatus(key: string): string {
   if (key === "shipped") return "shipped";
   if (key === "delivered") return "delivered";
   if (key === "confirmed") return "confirmed";
   return "processing";
+}
+
+function eventKeyToOrderStatus(key: string): string | null {
+  if (key === "delivered") return "delivered";
+  if (key === "shipped") return "outbound_shipping";
+  if (key === "inbound" || key === "inbound_shipping" || key === "arriving") return "inbound_shipping";
+  if (key === "certifying" || key === "certification") return "certifying";
+  if (key === "quality_inspection" || key === "quality_control") return "quality_control";
+  if (key === "polishing" || key === "finishing") return "polishing";
+  if (key === "in_production" || key === "production") return "in_production";
+  if (key === "confirmed") return "order_confirmed";
+  return null;
 }
 
 export async function POST(
@@ -56,7 +67,7 @@ export async function POST(
 
   // Update shipment status + timestamps
   const shipmentUpdates: Record<string, unknown> = {
-    status: eventKeyToStatus(nextEvent.event_key),
+    status: eventKeyToShipmentStatus(nextEvent.event_key),
     updated_at: now,
   };
   if (nextEvent.event_key === "shipped")   shipmentUpdates.shipped_at = now;
@@ -66,6 +77,24 @@ export async function POST(
     .from("shipments")
     .update(shipmentUpdates)
     .eq("id", id);
+
+  // Sync order_status to match the new shipment event
+  const { data: shipment } = await supabaseAdmin
+    .from("shipments")
+    .select("order_id")
+    .eq("id", id)
+    .single();
+
+  let newOrderStatus: string | null = null;
+  if (shipment?.order_id) {
+    newOrderStatus = eventKeyToOrderStatus(nextEvent.event_key);
+    if (newOrderStatus) {
+      await supabaseAdmin
+        .from("orders")
+        .update({ order_status: newOrderStatus })
+        .eq("id", shipment.order_id);
+    }
+  }
 
   // Return updated events + shipment
   const { data: updatedEvents } = await supabaseAdmin
@@ -80,5 +109,5 @@ export async function POST(
     .eq("id", id)
     .single();
 
-  return NextResponse.json({ events: updatedEvents, shipment: updatedShipment });
+  return NextResponse.json({ events: updatedEvents, shipment: updatedShipment, newOrderStatus });
 }
