@@ -152,6 +152,7 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - `accounting_settings` — single-row config for default supplies cost estimate method
   - **Canonical net-revenue calculation** (`lib/revenue.ts`) — every revenue surface (legacy dashboard, Full Detailed Accounting, Orders admin table, order detail page) derives "new revenue" from one shared function: external payments actually collected (ledger-sourced when rows exist) minus successful claim refunds, store credit never counted as revenue, cancelled orders always $0
   - **Store credit refund-adjustment tracking** — when a credit is issued in place of a cash refund against an already-paid order (damage, loss, return, cancellation, or a Claims resolution), redeeming it elsewhere would otherwise double-count that revenue; `accounting_summaries.store_credit_refund_adjustments` backs it out in the period the credit was issued, surfaced as its own stat card; issuing a refund-equivalent credit now requires linking the source order
+- **Sales & Tax Reports** (`/sales-tax-reports`) — transaction-level report with one row per financial event (sale, refund, store-credit refund, chargeback, dispute reversal), dated when the money moved (America/Los_Angeles). Stripe rows reconcile against Stripe balance transactions (actual fees, refunds and disputes) synced into migration 133's cache tables. Shows sales tax, shipping, customer transaction fee revenue and processing expense separately, with WA / state / country / jurisdiction breakdowns and data-completeness flags. CSV exports: itemized (Version 1: all transactions; Version 2: excluding Zelle), financial summary, tax breakdown, WA-only, refunds & chargebacks, and tax-treatment review. Design, audit findings and limitations: `docs/sales-tax-report.md`
 - **Custom order entry** — admin can create manual orders (Cash/Zelle/PayPal/Stripe/Wire Transfer source); order numbers prefixed `BBJ-` with a minimum value enforced; customer and address records created or linked automatically
   - **Fulfillment selector** — admin picks Ship Now (4-step shipment timeline) or Sourced for You (7-step, including a "Packing" stage) per manual order instead of always defaulting to Sourced for You; both paths share the same event templates as the Stripe checkout flow (`lib/shipment-event-templates.ts`)
   - **Store credit on manual orders** — an existing store-credit code can be applied toward the total through the same reserve → redeem RPC flow Stripe checkout uses
@@ -936,6 +937,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 127 | Allow `labor_day` as a `campaign_events` category |
 | 128 | Recipient tax ID for customs-required countries (Brazil, Mexico, Argentina, Chile, Peru, Indonesia, Saudi Arabia) — `customer_addresses.tax_id_ciphertext`/`tax_id_last4`; `tax_id_reveals` audit table |
 | 129 | `inventory_batch_items.certificate_id` — lab certificate ID tracked per linked product |
+| 133 | Sales & Tax Reports cache — `stripe_balance_transactions`, `stripe_checkout_breakdowns`, `sales_report_sync_runs` (additive, RLS service-role only; see `docs/sales-tax-report.md`) |
 
 ---
 
