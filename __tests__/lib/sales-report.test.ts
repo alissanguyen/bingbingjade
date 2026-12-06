@@ -268,6 +268,97 @@ describe("de-duplication", () => {
   });
 });
 
+describe("orders with no Stripe payment ID recorded", () => {
+  const backfill = (o: RawOrder) => ledger({
+    order_id: o.id, amount_paid_usd: (o.amount_total ?? 0) / 100, payment_provider: "stripe",
+    payment_type: "order_backfill", payment_date: o.created_at,
+  });
+
+  it("links the unlinked Stripe charge by exact amount + date and drops the backfilled ledger row", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2001", amount_total: 61_583, created_at: "2026-03-31T00:00:00Z" });
+    raw.orders.push(o);
+    raw.payments.push(backfill(o));
+    raw.stripeTxns.push(charge({ id: "m1", payment_intent_id: "pi_m1", amount_cents: 61_583, fee_cents: 1_816, created_at_stripe: "2026-03-31T00:47:00Z" }));
+    const { rows, warnings } = buildReport(raw);
+    expect(rows.filter((r) => r.type === "unlinked_payment")).toHaveLength(0);
+    const sale = only(rowsFor(rows, "BBJ-2001"), "sale");
+    expect(sale.paymentIn).toBe(61_583);
+    expect(sale.stripeFee).toBe(1_816);
+    expect(sale.flags.join(" ")).toMatch(/Linked to BBJ-2001 by exact amount/);
+    expect(rows.reduce((s, r) => s + r.paymentIn, 0)).toBe(61_583); // counted once
+    expect(warnings.find((w) => w.code === "stripe_unsynced")).toBeUndefined();
+  });
+
+  it("links a deposit + balance pair that sums exactly to the order total", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2002", amount_total: 59_132, created_at: "2026-05-15T00:00:00Z" });
+    raw.orders.push(o);
+    raw.payments.push(backfill(o));
+    raw.stripeTxns.push(charge({ id: "d1", payment_intent_id: "pi_d1", amount_cents: 10_000, fee_cents: 470, created_at_stripe: "2026-05-03T21:12:00Z" }));
+    raw.stripeTxns.push(charge({ id: "d2", payment_intent_id: "pi_d2", amount_cents: 49_132, fee_cents: 2_192, created_at_stripe: "2026-05-15T12:49:00Z" }));
+    const mine = rowsFor(buildReport(raw).rows, "BBJ-2002");
+    expect(only(mine, "deposit").paymentIn).toBe(10_000);
+    expect(only(mine, "sale").paymentIn).toBe(49_132);
+    expect(mine.reduce((s, r) => s + r.paymentIn, 0)).toBe(59_132);
+  });
+
+  it("does not guess when two charges could match", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2003", amount_total: 40_000, created_at: "2026-08-15T00:00:00Z" });
+    raw.orders.push(o);
+    raw.payments.push(backfill(o));
+    raw.stripeTxns.push(charge({ id: "a1", payment_intent_id: "pi_a1", amount_cents: 40_000, fee_cents: 1_790, created_at_stripe: "2026-08-15T11:00:00Z" }));
+    raw.stripeTxns.push(charge({ id: "a2", payment_intent_id: "pi_a2", amount_cents: 40_000, fee_cents: 1_790, created_at_stripe: "2026-08-16T11:00:00Z" }));
+    const { rows } = buildReport(raw);
+    expect(rows.filter((r) => r.type === "unlinked_payment")).toHaveLength(2);
+    expect(only(rowsFor(rows, "BBJ-2003"), "sale").flags.join(" ")).toMatch(/not found in synced Stripe/);
+  });
+
+  it("treats a manual Stripe ledger row duplicating an already-synced charge as the same money", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2004", amount_total: 79_819, stripe_payment_intent_id: "pi_af", status: "refunded", order_status: "order_cancelled" });
+    raw.orders.push(o);
+    raw.stripeTxns.push(charge({ id: "af", payment_intent_id: "pi_af", amount_cents: 79_819, fee_cents: 4_800, created_at_stripe: "2026-06-18T02:08:49Z" }));
+    raw.stripeTxns.push(refund({ id: "afr", payment_intent_id: "pi_af", amount_cents: -79_819, created_at_stripe: "2026-06-18T03:16:57Z" }));
+    raw.payments.push(ledger({ order_id: o.id, amount_paid_usd: 798.19, payment_provider: "stripe", payment_type: "balance_payment", payment_date: "2026-06-18T22:52:00Z" }));
+    const { rows, warnings } = buildReport(raw);
+    const mine = rowsFor(rows, "BBJ-2004");
+    expect(mine.map((r) => r.type).sort()).toEqual(["refund", "sale"]);
+    expect(mine.every((r) => r.transactionDate)).toBe(true);
+    expect(warnings.find((w) => w.code === "undated_refunds")).toBeUndefined();
+  });
+});
+
+describe("refunded orders that kept part of the payment", () => {
+  it("shows the dated refund as a partial refund instead of inventing an undated remainder", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2010", amount_total: 9_197, stripe_payment_intent_id: "pi_k", status: "refunded", order_status: "order_refunded" });
+    raw.orders.push(o);
+    raw.stripeTxns.push(charge({ id: "k", payment_intent_id: "pi_k", amount_cents: 9_197, fee_cents: 297, created_at_stripe: "2026-10-27T20:56:18Z" }));
+    raw.stripeTxns.push(refund({ id: "kr", payment_intent_id: "pi_k", amount_cents: -8_900, created_at_stripe: "2026-10-31T07:58:40Z" }));
+    const { rows, warnings } = buildReport(raw);
+    const mine = rowsFor(rows, "BBJ-2010");
+    const ref = only(mine, "refund");
+    expect(ref.paymentOut).toBe(-8_900);
+    expect(ref.transactionDate).toBeTruthy();
+    expect(ref.paymentStatus).toMatch(/^Partial Refund/);
+    expect(ref.flags.join(" ")).toMatch(/2\.97 of the payment was not refunded/);
+    expect(warnings.find((w) => w.code === "undated_refunds")).toBeUndefined();
+    expect(warnings.find((w) => w.code === "refund_partly_kept")?.orderNumbers).toEqual(["BBJ-2010"]);
+  });
+});
+
+describe("Stripe balance transfers", () => {
+  it("are not reported as fees or money movement", () => {
+    const raw = emptyRaw();
+    const base = { reporting_category: "other_adjustment", fee_cents: 0, created_at_stripe: "2026-09-10T02:06:00Z", payment_intent_id: "" };
+    raw.stripeTxns.push(charge({ ...base, id: "bi", type: "balance_transfer_inbound", amount_cents: 341_378 }));
+    raw.stripeTxns.push(charge({ ...base, id: "bo", type: "balance_transfer_outbound", amount_cents: -341_378 }));
+    expect(buildReport(raw).rows).toHaveLength(0);
+  });
+});
+
 describe("inclusion / exclusion rules", () => {
   it("excludes unpaid orders, uncaptured authorizations, failed payments and test orders", () => {
     const raw = emptyRaw();
