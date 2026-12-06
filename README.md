@@ -243,16 +243,80 @@ A full post-delivery claims workflow — missing packages, damage, "not as descr
 - **Eligibility engine** — computed automatically at submission (eligible / ineligible / requires admin review), admin-overridable with a required reason
 - **Immutable snapshots** — each claim snapshots the order's shipment state and affected items' names/prices/SKUs at the moment it's opened, so the claim stays accurate even if the underlying listing or shipment changes later
 
-### Inventory Batch Tracking
+### Inventory Investments & Performance Management
 
-Replaces flat per-product COGS entry with proper batch-level inventory accounting, at `/inventory-batches`.
+A capital-tracking system for inventory, at `/inventory-investments`. It answers questions a sales report can't: how much capital is tied up in stock, how fast each purchase paid itself back, and which sourcing approach earns the most. It extends the original Inventory Batches feature instead of replacing it. Existing batches, allocations and partner settlements kept working unchanged.
 
-- Admin creates a batch representing one sourcing trip/shipment/partner order — tracks total batch cost, partner payments (money a sourcing partner contributes to or draws from the batch), item count, and per-item expenses (e.g. absorbed shipping)
-- Products are linked to the batch they came from; average cost per item, revenue booked so far, and **% sold** are computed live from linked product statuses
-- Batch summary cards surface a "missing items" banner when a batch's declared item count doesn't match how many products have actually been linked — catches sourcing/data-entry gaps early
-- **Certificate ID per item** — required when adding a product to a batch, editable inline afterward (`inventory_batch_items.certificate_id`)
-- **List price shown per linked item** (sale price when set); thumbnails open the live listing in a new tab; add-product search is scoped to Ship Now (`quick_ship`) products
-- Feeds the accounting dashboards' COGS figures in place of the older flat `imported_price_vnd`-only approach for batch-tracked products
+**Three sourcing methods, one model**
+
+| Method | What it is | Cost basis |
+|---|---|---|
+| **Supplier Batches** (`/inventory-batches`, the original system) | Merchandise bought through a supplier or overseas purchasing partner | One batch total, allocated to products (manual / proportional / equal) |
+| **Self-Sourced Individual Items** | A piece bought on its own on a sourcing trip (a market stall, a single vendor) | That piece's own purchase price |
+| **Self-Sourced Batches** | A group bought directly, with every piece's price known | Each piece's own price, plus an allocated share of shared shipping, duties and certification |
+
+Every physical unit is one row in `inventory_batch_items`, whatever the method. A unit with no batch is an individual item. A partial unique index on `product_id` guarantees a product can only carry acquisition cost in one place, and moving a unit between batches only changes the row's parent. Its original purchase date, currency, amount, exchange rate, product link and sales history all stay as they were.
+
+**Capabilities**
+
+- **Multi-currency acquisition cost with historical rates.** A purchase stores the original amount, its currency (CNY / VND / USD), and the exchange rate used at the time. Default rates (CNY 6.45, VND 25,000 per USD) are admin-configurable internal rates, not live market rates. They only pre-fill new purchases, so changing a default never rewrites history. An optional *actual USD paid* overrides the rate-converted estimate while the original amount and estimate are kept, and the UI labels every cost as either "paid" or "est.".
+- **Landed cost and shared-cost allocation.** Landed cost is goods + allocated shared costs + item expenses classified as *capitalized*. Shared batch costs can be split equally, by item cost, or manually. Allocation uses a largest-remainder split so the parts always add up to the total exactly, and any manual allocation that leaves money unassigned (or assigns too much) is reported rather than silently dropped. Item expenses each carry an explicit accounting classification (capitalized / selling / operating) instead of everything being treated as COGS.
+- **Retail pricing calculator.** It computes contribution profit, margin, ROI, the retail-to-cost multiplier, the break-even price, and a suggested price for a target margin. It runs on the same formula module as server-side reporting. Customers pay a transaction fee, so the card processing fee isn't assumed to be a cost: the unrecovered selling-cost % is configurable. Suggestions never change a live product price.
+- **Capital recovery and break-even reconstruction.** Each investment's dated money events (sales, refunds, store-credit refunds, chargebacks, supplier refunds on returned stock) are replayed in order. The break-even date is the first moment cumulative net proceeds reach the investment, and it is never estimated from today's totals. If refunds later push the total back under, the first break-even date is kept, the status becomes *reversed*, and any later re-recovery is tracked separately. Each investment gets a step-chart timeline against its investment threshold.
+- **Realized vs. projected, kept apart.** The system tracks total investment, realized merchandise revenue, realized COGS (landed cost of units actually sold), gross profit, net attributable proceeds, contribution, remaining inventory at cost, and a cost reconciliation (sold + held + written off + unallocated = investment). Projected retail and projected contribution are labelled as projections. The legacy "revenue − entire batch cost" figure is kept for backward compatibility and relabelled as a capital-recovery view.
+- **Order-line attribution.** Money events come from the Sales & Tax report engine, the same Stripe-reconciled, refund-aware event stream used for tax reporting. Each event is split across an order's lines by line value, so a multi-item order never credits its whole total to every product. Sales tax, shipping and insurance are excluded, and the customer-paid fee is netted against the actual processing fee so it is neither assumed absorbed nor counted twice. Authorized-only, failed and unpaid payments never produce an event, so they can't count as proceeds.
+- **Sourcing trips.** A trip groups individual items, self-sourced batches and supplier batches, plus travel expenses. Trip expenses are stored in the existing `business_expenses` ledger (linked, never duplicated), so they appear in the P&L exactly once and `business_use_percent` keeps personal portions out. Each trip reports two milestones: *inventory break-even* (landed cost only) and *full-trip break-even* (plus the business share of travel).
+- **Inventory aging and lifecycle.** Unsold stock is bucketed by age since purchase and since listing (0–30 … 365+ days), with drill-down to the pieces, plus flags for stagnant listings and pieces bought but never listed. Lifecycle status is derived from the linked product and its orders, so the store stays the single source of truth for availability. Only outcomes the store can't express (damaged, lost, written off, returned to supplier) are recorded on the inventory record. Age alone never changes availability.
+- **Portfolio analytics.** Sourcing methods are compared with revenue-weighted margins (not averages of percentages), alongside per-investment and per-unit medians. Break-even durations show their sample size, and investments that haven't recovered yet are reported with their age rather than silently left out. There are also comparisons by product category and by trip. Filters keep *purchase cohort* ("stock bought in November and how it performed since") separate from *sales period* ("money that moved in November").
+- **Bulk entry.** A spreadsheet-style grid supports shared defaults, per-row overrides, duplicate rows, paste from Excel / Google Sheets, CSV import with a preview step, row-level validation, and duplicate-certificate detection. Saving is all-or-nothing, and every row carries a client-generated id with a unique constraint, so a retry or double-click can't create duplicate units.
+- **Audit trail and documents.** Cost corrections, rate overrides, product link/unlink, transfers, dispositions, archival and allocation changes are written to `audit_logs` with before/after values and an optional reason. Receipts, invoices, remittances, certificates and customs papers are uploaded straight to a private bucket via signed upload URLs, and downloads use 5-minute signed URLs.
+- **CSV export** of units (original currency, historical rate, USD cost, landed cost, sale outcome) and investments. It reuses the Sales & Tax CSV writer, which handles formula-injection escaping and Excel-compatible encoding.
+- **Safe deletion.** Records whose products have order history can only be archived, not deleted. Archiving never touches the linked product listing.
+
+**Supplier batches (the original system, still in place)**
+
+- A batch represents one shipment or partner order. It tracks total batch cost, partner payments (money a sourcing partner contributes to or draws from the batch), item count, and per-item expenses (e.g. absorbed shipping). Partner money is shown separately and never treated as sales revenue or inventory cost.
+- Batch cards now also show capital recovered, the remaining amount to recover, days to break even (or current age), and recovery status. A "missing items" banner still appears when the declared item count doesn't match the products linked.
+- **Certificate ID per item**: required when adding a product to a batch, editable inline afterward (`inventory_batch_items.certificate_id`).
+- Products that sold before they were linked to a batch are still attributed correctly, because attribution follows the product's order history, not the link date.
+- When a batch's cost hasn't been allocated to its products, sold units carry $0 COGS. The system flags this as *COGS understated*, so an inflated margin can't be mistaken for a real one.
+
+```mermaid
+flowchart LR
+  subgraph Sourcing["Inventory sourcing methods"]
+    SB[Supplier batches]
+    II[Self-sourced individual items]
+    SSB[Self-sourced batches]
+    TR[Sourcing trips + travel expenses]
+  end
+  subgraph Engine["lib/inventory-investments (pure, cents-based)"]
+    M[money.ts<br/>conversion · allocation]
+    A[attribution.ts<br/>order-line split]
+    R[recovery.ts<br/>chronological break-even]
+    X[metrics.ts<br/>landed cost · realized/projected · aging · trips]
+  end
+  subgraph Existing["Existing systems (unchanged)"]
+    P[(products)]
+    O[(orders · order_items)]
+    S[Sales & Tax report engine<br/>Stripe-reconciled money events]
+    BE[(business_expenses)]
+  end
+  SB & II & SSB --> M --> X
+  TR --> BE --> X
+  O --> S --> A --> X
+  P --> X
+  X --> R
+  X --> UI[Admin: overview · batches · items · trips · analytics · CSV]
+```
+
+**Engineering highlights**
+
+- Built a unified inventory investment model covering three procurement methods by extending the existing schema (`migration_134`, additive only: nullable columns, a DB default that classified every historical batch automatically, a partial unique index to stop the same product's cost being counted twice). Existing records needed no manual migration; the only backfill gives each existing unit an `INV-` code.
+- Implemented chronological, refund-aware capital-recovery reconstruction from order-level transaction events. It keeps the original break-even date when refunds reverse a recovery, and flags incomplete historical data instead of guessing.
+- Made all financial math exact: integer cents throughout, BigInt-scaled currency conversion (no floating-point drift on VND amounts), and largest-remainder allocation that always reconciles to the total.
+- Reused the existing Sales & Tax event engine for order-line attribution, which avoided a second, divergent definition of revenue and refunds.
+- Before release, ran the engine read-only against all production supplier batches. Every batch's costs reconciled to the cent, and "sold" status matched recorded sales for every unit. The run also surfaced batches whose cost had never been allocated to products.
+- Added 83 Vitest tests: currency precision, allocation rounding, every break-even and reversal scenario, multi-product attribution, write-offs, trip double-counting, CSV formula injection, admin-only authorization on all 16 new endpoints, bulk-save atomicity and idempotency, and a static check that every new table has RLS enabled.
 
 ### Customer Reviews
 
@@ -572,6 +636,14 @@ jade-shop/
 │       └── ...
 │
 ├── lib/
+│   ├── inventory-investments/          # Inventory Investments engine (pure, integer cents)
+│   │   ├── money.ts                    #   Currency conversion, cost basis, allocation
+│   │   ├── attribution.ts              #   Order-line split of Sales & Tax money events
+│   │   ├── recovery.ts                 #   Chronological break-even, aging buckets, stats
+│   │   ├── metrics.ts                  #   Landed cost, realized/projected, trips, portfolio
+│   │   ├── pricing.ts                  #   Retail pricing calculator (shared client + server)
+│   │   ├── load.ts / service.ts        #   Server I/O, validation, link integrity, audit
+│   │   └── csv.ts / parse.ts           #   CSV export, bulk paste / CSV import parsing
 │   ├── discount.ts                     # Validation, commit, referral reward, code gen
 │   ├── discount-emails.ts              # Welcome, referral invite, referral reward emails
 │   ├── orders.ts                       # Confirmation, status, delivery date emails; helpers
@@ -600,7 +672,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_129.sql
+│   └── migration_001.sql → migration_134.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -938,6 +1010,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 128 | Recipient tax ID for customs-required countries (Brazil, Mexico, Argentina, Chile, Peru, Indonesia, Saudi Arabia) — `customer_addresses.tax_id_ciphertext`/`tax_id_last4`; `tax_id_reveals` audit table |
 | 129 | `inventory_batch_items.certificate_id` — lab certificate ID tracked per linked product |
 | 133 | Sales & Tax Reports cache — `stripe_balance_transactions`, `stripe_checkout_breakdowns`, `sales_report_sync_runs` (additive, RLS service-role only; see `docs/sales-tax-report.md`) |
+| 134 | Inventory Investments — `inventory_batches.sourcing_type` (existing rows default to supplier batches) and self-sourced batch settings; `inventory_batch_items` becomes the per-unit table for every sourcing method (`batch_id` nullable, original currency/amount/historical rate, actual-USD override, disposition, archival, `INV-` codes, unique active `product_id`); `inventory_item_expenses` with capitalized/selling/operating classification; `sourcing_trips`; trip links on `business_expenses`; default rates in `accounting_settings`; private `inventory-documents` bucket + `inventory_documents`. Additive only, rollback block included |
 
 ---
 
@@ -1062,6 +1135,15 @@ Every other sensitive column in this app relies solely on RLS (service-role-only
 
 **Why one canonical `computeOrderRevenue()` function instead of letting each accounting surface compute its own total?**
 Before `lib/revenue.ts`, the legacy accounting dashboard, Full Detailed Accounting, the Orders admin table, and the order detail page each re-derived "revenue" from `orders.amount_total` independently — and `amount_total` is gross order value, not revenue, the moment store credit or a partial refund is involved. That drift caused a real bug: a partial Stripe refund used to cancel the whole order and zero its revenue, rather than reducing it by just the refunded amount. Centralizing the math means every surface agrees by construction, and the ledger (`order_payments`) is always the source of truth for money actually collected when rows exist, falling back to the gross-minus-store-credit formula only for orders that never touched it (e.g. zero-balance, or historical orders).
+
+**Why reconstruct break-even from dated events instead of comparing current revenue to cost?**
+"Revenue so far ≥ cost" can say *whether* an investment has paid back, but not *when*. It also gives the wrong answer after a refund: an investment that broke even in June and had a large refund in August would either lose its June date or never show that recovery reversed. Replaying each investment's dated events in order gives the actual first break-even date, the days from purchase (and from first listing) to break-even, how many pieces had sold at that point, and a reversal state that keeps the history. Events without a reliable date still count toward today's total, but they are flagged as incomplete instead of being given an invented date.
+
+**Why store the exchange rate on every purchase instead of converting with the current setting?**
+Overseas purchases are paid weeks before the pieces sell, and the rate the business budgets with changes. If cost were derived from the current setting, every historical margin would shift whenever the setting changed. Storing the original amount, currency and rate on each purchase makes cost a fact recorded at purchase time. An *actual USD paid* field (from a card or remittance statement) can override the estimate without losing the original amount, so the record shows both the estimate and the real payment.
+
+**Why one per-unit table for every sourcing method instead of a new table for self-sourced items?**
+A separate table would need its own product-link rules, its own duplicate checks across tables, and a merge step in every report. Making `inventory_batch_items.batch_id` nullable means an individual item is simply a unit with no batch. The existing supplier screens (which filter by `batch_id`) never see these rows, and one partial unique index on `product_id` enforces "one physical piece, one acquisition cost" across every method. A transfer between an individual item and a batch is a single-column update that leaves the purchase history intact.
 
 **Why compute sales tax server-side instead of trusting the client's `/api/stripe/calculate-tax` preview?**
 The checkout routes originally took the tax amount straight from the client request, with no server-side verification — unlike every other dollar amount in checkout (price, discount, shipping). That was a trust gap on its own, but it also hid a real under-collection bug: WA sales tax was computed only on merchandise item prices, never on shipping charges or shipping insurance, even though both are part of the taxable "selling price" under WA law (RCW 82.08.010 / WAC 458-20-110). Every WA order that paid for shipping or bought insurance was taxed on too small a base. The fix moved the authoritative calculation server-side — `stripe.tax.calculations.create()` is called again, independently, right before the Stripe session is built, using the real address and the real server-computed shipping/insurance amounts, exactly like `validateDiscount()` re-running server-side rather than trusting the cart preview. The client-side `calculate-tax` endpoint still exists and was updated to include shipping + insurance too, so the cart preview matches what's actually charged — but it's a preview only now, same as the discount amount shown before checkout. No historical backfill was done for the prior shortfall; it was taken as a loss for that filing period, a business decision rather than a technical one.

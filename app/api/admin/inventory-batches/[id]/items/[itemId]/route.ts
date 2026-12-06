@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { auditInventory } from "@/lib/inventory-investments/service";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,12 @@ export async function PATCH(
 
   if (Object.keys(update).length === 0) return NextResponse.json({ error: "No fields to update." }, { status: 400 });
 
+  const { data: before } = await supabaseAdmin
+    .from("inventory_batch_items")
+    .select("id, product_id, assigned_inventory_cost_usd, item_expense_usd, allocation_method, notes, certificate_id")
+    .eq("id", itemId)
+    .maybeSingle();
+
   const { data, error } = await supabaseAdmin
     .from("inventory_batch_items")
     .update(update)
@@ -38,6 +45,7 @@ export async function PATCH(
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await auditInventory("inventory_batch.item_updated", "inventory_item", itemId, before, update);
   return NextResponse.json({ item: data });
 }
 
@@ -49,7 +57,12 @@ export async function DELETE(
   if (!isAdmin(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { itemId } = await params;
+  // Removing a unit from a supplier batch returns its assigned cost to the
+  // batch's unallocated pool (the batch total is unchanged), so nothing is
+  // lost — but the change is audited.
+  const { data: before } = await supabaseAdmin.from("inventory_batch_items").select("*").eq("id", itemId).maybeSingle();
   const { error } = await supabaseAdmin.from("inventory_batch_items").delete().eq("id", itemId);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await auditInventory("inventory_batch.item_removed", "inventory_item", itemId, before, null);
   return NextResponse.json({ ok: true });
 }

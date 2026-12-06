@@ -20,7 +20,7 @@ import { TXN_TYPE_LABEL } from "./types";
 import { pacificYmd } from "./dates";
 import type { GeoBreakdown, GeoRow, ReportSummary } from "./summary";
 
-type Cell = { t: "text"; v: string | null | undefined } | { t: "money"; v: Cents | null } | { t: "num"; v: number | null };
+export type Cell = { t: "text"; v: string | null | undefined } | { t: "money"; v: Cents | null } | { t: "num"; v: number | null };
 
 const text = (v: string | null | undefined): Cell => ({ t: "text", v });
 const money = (v: Cents | null): Cell => ({ t: "money", v });

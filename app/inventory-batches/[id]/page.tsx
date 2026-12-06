@@ -1,18 +1,23 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { resolveFirstImageUrl } from "@/lib/storage";
 import { InventoryBatchDetailClient } from "./InventoryBatchDetailClient";
+import { requireAdminPage } from "@/app/inventory-investments/_components/guard";
+import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
+import { reconcileCosts } from "@/lib/inventory-investments/metrics";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdminPage();
   const { id } = await params;
   const { data } = await supabaseAdmin.from("inventory_batches").select("name").eq("id", id).single();
   return { title: data?.name ? `${data.name} — Inventory` : "Batch — Admin" };
 }
 
 export default async function InventoryBatchDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdminPage();
   const { id } = await params;
 
   const [{ data: batch }, { data: items }] = await Promise.all([
@@ -25,6 +30,7 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
   ]);
 
   if (!batch) notFound();
+  if (batch.sourcing_type === "self_sourced_batch") redirect(`/inventory-investments/batches/${id}`);
 
   // Resolve product thumbnails + public_id
   type RawItem = typeof items extends (infer T)[] | null ? T : never;
@@ -93,10 +99,16 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
     isSold: item.product_id ? soldProductIds.has(item.product_id) : false,
   }));
 
+  // Capital recovery + realized profitability from the shared engine.
+  const ds = await loadInvestmentDataset();
+  const inv = ds.investments.find((i) => i.key === `batch:${id}`) ?? null;
+  const performance = inv ? { inv, reconciliation: reconcileCosts(inv, ds.items.filter((i) => i.batchId === id)) } : null;
+
   return (
     <>
       <AdminBarServer />
       <InventoryBatchDetailClient
+        performance={performance}
         batch={batch}
         items={finalItems}
         revenue={revenue}

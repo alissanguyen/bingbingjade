@@ -1,15 +1,22 @@
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { InventoryBatchesClient } from "./InventoryBatchesClient";
+import { requireAdminPage } from "@/app/inventory-investments/_components/guard";
+import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Inventory Batches — Admin" };
 
-export default async function InventoryBatchesPage() {
+export default async function InventoryBatchesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  // Batch costs, vendors and partner payments are admin-only. This page
+  // previously rendered for any visitor (middleware doesn't cover it).
+  await requireAdminPage();
   const [{ data }, { data: batchItems }] = await Promise.all([
     supabaseAdmin
       .from("inventory_batches")
-      .select("id, name, batch_code, vendor, status, purchase_date, received_date, total_batch_cost_usd, item_count, created_at")
+      .select("id, name, batch_code, vendor, status, purchase_date, received_date, total_batch_cost_usd, item_count, created_at, archived_at")
+      // Self-sourced batches have their own tab under Inventory Investments.
+      .eq("sourcing_type", "supplier_batch")
       .order("created_at", { ascending: false }),
     supabaseAdmin.from("inventory_batch_items").select("batch_id, product_id"),
   ]);
@@ -43,10 +50,29 @@ export default async function InventoryBatchesPage() {
     ...(stats.get(b.id) ?? { linked_item_count: 0, linked_product_count: 0, sold_count: 0 }),
   }));
 
+  // Capital recovery per batch from the shared Inventory Investments engine.
+  const ds = await loadInvestmentDataset();
+  const performance = Object.fromEntries(
+    ds.investments
+      .filter((i) => i.method === "supplier_batch")
+      .map((i) => [i.id, {
+        investmentCents: i.investmentCents,
+        recoveryPct: i.recovery.recoveryPct,
+        remainingCents: i.recovery.remainingCents,
+        surplusCents: i.recovery.surplusCents,
+        status: i.recovery.status,
+        daysToBreakEven: i.recovery.daysPurchaseToBreakEven,
+        ageDays: i.recovery.ageDays,
+        unallocatedCents: i.unallocatedCents,
+        realizedGrossProfitCents: i.realizedGrossProfitCents,
+      }])
+  );
+  const sp = await searchParams;
+
   return (
     <>
       <AdminBarServer />
-      <InventoryBatchesClient initialBatches={batches} />
+      <InventoryBatchesClient initialBatches={batches} performance={performance} openCreate={sp.new === "1"} />
     </>
   );
 }

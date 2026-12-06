@@ -1,0 +1,885 @@
+/**
+ * Inventory Investments — the shared financial engine.
+ *
+ * Pure functions that turn raw rows (units, batches, products, expenses,
+ * attributed sales events) into every number shown on the Inventory
+ * Investments pages and CSV exports. Pages never re-derive these numbers
+ * on their own, so the same scope always reconciles everywhere.
+ *
+ * Unit of investment:
+ *   supplier_batch       one inventory_batches row (existing system)
+ *   self_sourced_batch   one inventory_batches row, per-item costs known
+ *   individual           one inventory_batch_items row with no batch
+ *
+ * Cost vocabulary (all integer cents):
+ *   goods        purchase cost of the unit in USD (see money.goodsCost)
+ *   shared       allocated share of batch-level shared acquisition costs
+ *                (self-sourced batches only; supplier batch allocations
+ *                already include it in assigned_inventory_cost_usd)
+ *   directCap    item-level expenses classified 'capitalized'
+ *   landed       goods + shared + directCap → becomes COGS when sold
+ *   selling      item-level 'selling' expenses + legacy item_expense_usd
+ *                (the existing "per-product expense, e.g. absorbed free
+ *                shipping"); reduces contribution, never COGS
+ *
+ * Realized vs projected is kept strictly apart: realized numbers come only
+ * from attributed money events; projected numbers come from current or
+ * planned prices of unsold units.
+ */
+
+import { allocateSharedExpenses, goodsCost, toCents, type Cents, type CostBasis, type SharedAllocationMethod } from "./money";
+import { computeRecovery, daysBetween, median, mean, toYmd, agingBucket, AGING_BUCKETS, type RecoveryEvent, type RecoveryResult, type AgingBucketKey } from "./recovery";
+import type { ProductAttribution, ProductMoneyEvent } from "./attribution";
+
+export type SourcingMethod = "supplier_batch" | "self_sourced_batch" | "individual";
+
+export const SOURCING_METHOD_LABEL: Record<SourcingMethod, string> = {
+  supplier_batch: "Supplier Batches",
+  self_sourced_batch: "Self-Sourced Batches",
+  individual: "Self-Sourced Individual Items",
+};
+
+export type ItemStatus =
+  | "purchased" | "in_transit" | "unlisted" | "listed" | "reserved" | "sold"
+  | "archived" | "damaged" | "lost" | "written_off" | "returned_to_supplier";
+
+export const ITEM_STATUS_LABEL: Record<ItemStatus, string> = {
+  purchased: "Purchased",
+  in_transit: "In Transit",
+  unlisted: "Unlisted",
+  listed: "Listed",
+  reserved: "Reserved",
+  sold: "Sold",
+  archived: "Archived",
+  damaged: "Damaged",
+  lost: "Lost",
+  written_off: "Written Off",
+  returned_to_supplier: "Returned to Supplier",
+};
+
+const DISPOSED: ReadonlySet<ItemStatus> = new Set(["damaged", "lost", "written_off", "returned_to_supplier"]);
+const UNLISTED: ReadonlySet<ItemStatus> = new Set(["purchased", "in_transit", "unlisted"]);
+
+// ── Raw input shapes (DB rows) ──────────────────────────────────────────────
+
+export interface RawInvItem {
+  id: string;
+  batch_id: string | null;
+  product_id: string | null;
+  inventory_code: string | null;
+  item_name: string | null;
+  category: string | null;
+  sourcing_trip_id: string | null;
+  purchase_date: string | null;
+  received_date: string | null;
+  country: string | null;
+  vendor: string | null;
+  purchase_currency: string | null;
+  purchase_price_original: number | string | null;
+  exchange_rate: number | string | null;
+  actual_usd_cost: number | string | null;
+  assigned_inventory_cost_usd: number | string | null;
+  item_expense_usd: number | string | null;
+  manual_shared_allocation_usd: number | string | null;
+  planned_retail_price_usd: number | string | null;
+  target_margin_pct: number | string | null;
+  disposition: string | null;
+  disposition_date: string | null;
+  disposition_recovery_usd: number | string | null;
+  certificate_id: string | null;
+  notes: string | null;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface RawInvBatch {
+  id: string;
+  name: string;
+  batch_code: string | null;
+  vendor: string | null;
+  country: string | null;
+  sourcing_type: string | null;
+  sourcing_trip_id: string | null;
+  status: string;
+  purchase_date: string | null;
+  received_date: string | null;
+  goods_cost_usd: number | string | null;
+  freight_cost_usd: number | string | null;
+  insurance_cost_usd: number | string | null;
+  duties_cost_usd: number | string | null;
+  certification_cost_usd: number | string | null;
+  misc_cost_usd: number | string | null;
+  total_batch_cost_usd: number | string | null;
+  partner_payment_usd: number | string | null;
+  payment_to_partner_usd: number | string | null;
+  item_count: number | null;
+  shared_expense_allocation_method: string | null;
+  archived_at: string | null;
+  created_at: string;
+  default_currency?: string | null;
+  default_exchange_rate?: number | string | null;
+  description?: string | null;
+  notes?: string | null;
+  purchase_date_end?: string | null;
+}
+
+export interface RawProduct {
+  id: string;
+  name: string | null;
+  public_id: string | null;
+  slug: string | null;
+  status: string | null;
+  category: string | null;
+  price_display_usd: number | string | null;
+  sale_price_usd: number | string | null;
+  created_at: string | null;
+  published_at: string | null;
+  is_published: boolean | null;
+}
+
+export interface RawItemExpense {
+  item_id: string;
+  classification: string;
+  amount_usd: number | string;
+}
+
+export interface RawTrip {
+  id: string;
+  name: string;
+  trip_code: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  countries: string[] | null;
+  status: string;
+  archived_at: string | null;
+  cities?: string | null;
+  description?: string | null;
+  notes?: string | null;
+}
+
+export interface RawTripExpense {
+  id: string;
+  sourcing_trip_id: string | null;
+  expense_date: string | null;
+  amount_usd: number | string | null;
+  deductible_amount_usd: number | string | null;
+  trip_expense_type: string | null;
+  vendor?: string | null;
+  notes?: string | null;
+  business_use_percent?: number | string | null;
+  category?: string | null;
+}
+
+export interface PricingAssumptions {
+  variableSellingPct: number;
+  fixedSellingCents: Cents;
+}
+
+// ── Computed shapes ─────────────────────────────────────────────────────────
+
+export interface ComputedItem {
+  id: string;
+  code: string | null;
+  name: string;
+  category: string | null;
+  method: SourcingMethod;
+  batchId: string | null;
+  tripId: string | null;
+  purchaseDate: string | null;
+  receivedDate: string | null;
+  country: string | null;
+  vendor: string | null;
+  currency: string | null;
+  originalAmount: number | null;
+  exchangeRate: number | null;
+  goodsCents: Cents;
+  costBasis: CostBasis;
+  convertedCents: Cents | null;
+  sharedCents: Cents;
+  directCapCents: Cents;
+  landedCents: Cents;
+  sellingExpenseCents: Cents;
+  productId: string | null;
+  productName: string | null;
+  productPublicId: string | null;
+  productSlug: string | null;
+  status: ItemStatus;
+  listedDate: string | null;
+  plannedRetailCents: Cents | null;
+  currentPriceCents: Cents | null;
+  /** current listing price if listed, otherwise planned retail. */
+  projectedPriceCents: Cents | null;
+  grossMerchandiseCents: Cents;
+  realizedMerchandiseCents: Cents;
+  feeAdjustmentCents: Cents;
+  dispositionRecoveryCents: Cents;
+  netProceedsCents: Cents;
+  realizedCogsCents: Cents;
+  realizedGrossProfitCents: Cents;
+  realizedContributionCents: Cents;
+  firstSaleDate: string | null;
+  saleCount: number;
+  hadRefund: boolean;
+  daysSincePurchase: number | null;
+  daysSinceListing: number | null;
+  daysToSell: number | null;
+  incomplete: boolean;
+  events: ProductMoneyEvent[];
+  certificateId: string | null;
+  notes: string | null;
+  disposition: string | null;
+  dispositionDate: string | null;
+  archived: boolean;
+}
+
+export interface InvestmentSummary {
+  key: string;
+  id: string;
+  method: SourcingMethod;
+  name: string;
+  code: string | null;
+  vendor: string | null;
+  country: string | null;
+  tripId: string | null;
+  purchaseDate: string | null;
+  availableDate: string | null;
+  batchStatus: string | null;
+  archived: boolean;
+  itemsPurchased: number;
+  itemsRecorded: number;
+  itemsLinked: number;
+  itemsSold: number;
+  itemsUnlisted: number;
+  itemsDisposed: number;
+  missingItems: number;
+  sellThroughPct: number | null;
+  investmentCents: Cents;
+  sharedTotalCents: Cents;
+  unallocatedCents: Cents;
+  allocationMethod: SharedAllocationMethod | null;
+  grossMerchandiseCents: Cents;
+  realizedMerchandiseCents: Cents;
+  netProceedsCents: Cents;
+  realizedCogsCents: Cents;
+  realizedGrossProfitCents: Cents;
+  realizedGrossMarginPct: number | null;
+  sellingExpenseCents: Cents;
+  realizedContributionCents: Cents;
+  realizedContributionMarginPct: number | null;
+  realizedRoiPct: number | null;
+  remainingCostCents: Cents;
+  writtenOffCents: Cents;
+  projectedRetailCents: Cents;
+  projectedContributionCents: Cents;
+  partnerPaymentInCents: Cents;
+  partnerPaymentOutCents: Cents;
+  daysToSell: number[];
+  recovery: RecoveryResult;
+  incomplete: boolean;
+  /**
+   * Units have sold while part of the batch cost is still unallocated, so
+   * realized COGS (and therefore gross profit / margin) is understated
+   * until the cost is allocated to items. Capital recovery is unaffected.
+   */
+  cogsUnderstated: boolean;
+  itemIds: string[];
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+const c = (v: number | string | null | undefined): Cents => toCents(v) ?? 0;
+const pctOf = (n: number, d: number): number | null => (d === 0 ? null : (n / d) * 100);
+
+function num(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function batchSharedCents(b: RawInvBatch): Cents {
+  return c(b.freight_cost_usd) + c(b.insurance_cost_usd) + c(b.duties_cost_usd) + c(b.certification_cost_usd) + c(b.misc_cost_usd);
+}
+
+export function productPriceCents(p: RawProduct | undefined): Cents | null {
+  if (!p) return null;
+  const sale = toCents(p.sale_price_usd);
+  if (p.status === "on_sale" && sale !== null && sale > 0) return sale;
+  return toCents(p.price_display_usd);
+}
+
+export function deriveStatus(item: RawInvItem, product: RawProduct | undefined, batch: RawInvBatch | undefined): ItemStatus {
+  if (item.archived_at) return "archived";
+  if (item.disposition && DISPOSED.has(item.disposition as ItemStatus)) return item.disposition as ItemStatus;
+  if (!product) {
+    if (item.received_date || batch?.received_date || batch?.status === "received" || batch?.status === "closed") return "unlisted";
+    if (batch?.status === "in_transit") return "in_transit";
+    return "purchased";
+  }
+  // The product system stays authoritative for availability.
+  switch (product.status) {
+    case "sold": return "sold";
+    case "reserved": return "reserved";
+    case "archived": return "unlisted";
+    default: return product.is_published === false ? "unlisted" : "listed";
+  }
+}
+
+export function isUnsoldHeld(s: ItemStatus): boolean {
+  return s !== "sold" && s !== "archived" && !DISPOSED.has(s);
+}
+
+// ── Items ──────────────────────────────────────────────────────────────────
+
+export interface EngineInput {
+  items: RawInvItem[];
+  batches: RawInvBatch[];
+  products: RawProduct[];
+  expenses: RawItemExpense[];
+  attribution: Map<string, ProductAttribution>;
+  pricing: PricingAssumptions;
+  today: string;
+}
+
+export function computeItems(input: EngineInput): ComputedItem[] {
+  const batchById = new Map(input.batches.map((b) => [b.id, b]));
+  const productById = new Map(input.products.map((p) => [p.id, p]));
+  const capByItem = new Map<string, Cents>();
+  const sellByItem = new Map<string, Cents>();
+  for (const e of input.expenses) {
+    const m = e.classification === "capitalized" ? capByItem : e.classification === "selling" ? sellByItem : null;
+    if (m) m.set(e.item_id, (m.get(e.item_id) ?? 0) + c(e.amount_usd));
+  }
+
+  // Shared-cost allocation per self-sourced batch.
+  const sharedByItem = new Map<string, Cents>();
+  const itemsByBatch = new Map<string, RawInvItem[]>();
+  for (const it of input.items) {
+    if (!it.batch_id || it.archived_at) continue;
+    const l = itemsByBatch.get(it.batch_id);
+    if (l) l.push(it); else itemsByBatch.set(it.batch_id, [it]);
+  }
+  for (const [batchId, list] of itemsByBatch) {
+    const b = batchById.get(batchId);
+    if (!b || b.sourcing_type !== "self_sourced_batch") continue;
+    const alloc = allocateSharedExpenses(
+      batchSharedCents(b),
+      list.map((i) => ({ goodsCents: goodsCost(i).cents, manualCents: toCents(i.manual_shared_allocation_usd) })),
+      (b.shared_expense_allocation_method as SharedAllocationMethod) ?? "proportional"
+    );
+    list.forEach((i, idx) => sharedByItem.set(i.id, alloc.perItem[idx]));
+  }
+
+  return input.items.map((it) => {
+    const batch = it.batch_id ? batchById.get(it.batch_id) : undefined;
+    const product = it.product_id ? productById.get(it.product_id) : undefined;
+    const method: SourcingMethod = !it.batch_id
+      ? "individual"
+      : batch?.sourcing_type === "self_sourced_batch" ? "self_sourced_batch" : "supplier_batch";
+    const g = goodsCost(it);
+    const shared = sharedByItem.get(it.id) ?? 0;
+    const directCap = capByItem.get(it.id) ?? 0;
+    const landed = g.cents + shared + directCap;
+    const selling = (sellByItem.get(it.id) ?? 0) + c(it.item_expense_usd);
+    const status = deriveStatus(it, product, batch);
+    const attr = it.product_id ? input.attribution.get(it.product_id) : undefined;
+    const dispositionRecovery = c(it.disposition_recovery_usd);
+    const sold = status === "sold";
+    const realizedMerch = attr?.realizedMerchandiseCents ?? 0;
+    const feeAdj = attr?.feeAdjustmentCents ?? 0;
+    const netProceeds = (attr?.netProceedsCents ?? 0) + dispositionRecovery;
+    const cogs = sold ? landed : 0;
+    const purchaseDate = it.purchase_date ?? batch?.purchase_date ?? null;
+    const listedDate = product ? (product.published_at ?? product.created_at) : null;
+    const currentPrice = product && status !== "sold" ? productPriceCents(product) : null;
+    const planned = toCents(it.planned_retail_price_usd);
+    const firstSale = attr?.firstSaleDate ? toYmd(attr.firstSaleDate) : null;
+
+    return {
+      id: it.id,
+      code: it.inventory_code,
+      name: it.item_name ?? product?.name ?? "Untitled item",
+      category: it.category ?? product?.category ?? null,
+      method,
+      batchId: it.batch_id,
+      tripId: method === "individual" ? it.sourcing_trip_id : batch?.sourcing_trip_id ?? null,
+      purchaseDate,
+      receivedDate: it.received_date ?? batch?.received_date ?? null,
+      country: it.country ?? batch?.country ?? null,
+      vendor: it.vendor ?? batch?.vendor ?? null,
+      currency: it.purchase_currency,
+      originalAmount: num(it.purchase_price_original),
+      exchangeRate: num(it.exchange_rate),
+      goodsCents: g.cents,
+      costBasis: g.basis,
+      convertedCents: g.convertedCents,
+      sharedCents: shared,
+      directCapCents: directCap,
+      landedCents: landed,
+      sellingExpenseCents: selling,
+      productId: it.product_id,
+      productName: product?.name ?? null,
+      productPublicId: product?.public_id ?? null,
+      productSlug: product?.slug ?? null,
+      status,
+      listedDate: listedDate ? toYmd(listedDate) : null,
+      plannedRetailCents: planned,
+      currentPriceCents: currentPrice,
+      projectedPriceCents: currentPrice ?? planned,
+      grossMerchandiseCents: attr?.grossMerchandiseCents ?? 0,
+      realizedMerchandiseCents: realizedMerch,
+      feeAdjustmentCents: feeAdj,
+      dispositionRecoveryCents: dispositionRecovery,
+      netProceedsCents: netProceeds,
+      realizedCogsCents: cogs,
+      realizedGrossProfitCents: sold ? realizedMerch - cogs : realizedMerch,
+      realizedContributionCents: netProceeds - cogs - (sold ? selling : 0) - (DISPOSED.has(status) ? landed : 0),
+      firstSaleDate: firstSale,
+      saleCount: attr?.saleCount ?? 0,
+      hadRefund: !!attr?.events.some((e) => e.kind === "refund"),
+      daysSincePurchase: daysBetween(purchaseDate, input.today),
+      daysSinceListing: listedDate && isUnsoldHeld(status) ? daysBetween(toYmd(listedDate), input.today) : null,
+      daysToSell: sold ? daysBetween(purchaseDate, firstSale) : null,
+      incomplete: !!attr?.incomplete || g.basis === "none",
+      events: attr?.events ?? [],
+      certificateId: it.certificate_id,
+      notes: it.notes,
+      disposition: it.disposition,
+      dispositionDate: it.disposition_date,
+      archived: !!it.archived_at,
+    };
+  });
+}
+
+function recoveryEventsFor(items: ComputedItem[]): RecoveryEvent[] {
+  const events: RecoveryEvent[] = [];
+  for (const i of items) {
+    for (const e of i.events) {
+      events.push({ date: e.date, amountCents: e.proceedsCents, kind: e.kind, label: `${e.label} — ${i.name}`, orderNumber: e.orderNumber });
+    }
+    if (i.dispositionRecoveryCents > 0) {
+      events.push({ date: i.dispositionDate, amountCents: i.dispositionRecoveryCents, kind: "disposition", label: `Recovery (${i.disposition?.replace(/_/g, " ")}) — ${i.name}` });
+    }
+  }
+  return events;
+}
+
+// ── Investments ────────────────────────────────────────────────────────────
+
+function summarizeInvestment(
+  base: Pick<InvestmentSummary, "key" | "id" | "method" | "name" | "code" | "vendor" | "country" | "tripId" | "purchaseDate" | "batchStatus" | "archived">,
+  items: ComputedItem[],
+  extra: { investmentCents: Cents; sharedTotalCents: Cents; unallocatedCents: Cents; allocationMethod: SharedAllocationMethod | null; itemsPurchased: number; partnerIn: Cents; partnerOut: Cents },
+  pricing: PricingAssumptions,
+  today: string
+): InvestmentSummary {
+  const active = items.filter((i) => !i.archived);
+  const sold = active.filter((i) => i.status === "sold");
+  const held = active.filter((i) => isUnsoldHeld(i.status));
+  const disposed = active.filter((i) => DISPOSED.has(i.status));
+  const sum = (list: ComputedItem[], f: (i: ComputedItem) => number) => list.reduce((s, i) => s + f(i), 0);
+
+  const realizedMerch = sum(items, (i) => i.realizedMerchandiseCents);
+  const cogs = sum(sold, (i) => i.realizedCogsCents);
+  const grossProfit = realizedMerch - cogs;
+  const sellingExp = sum(sold, (i) => i.sellingExpenseCents);
+  const netProceeds = sum(items, (i) => i.netProceedsCents);
+  const writtenOff = sum(disposed, (i) => i.landedCents);
+  const contribution = netProceeds - cogs - sellingExp - writtenOff;
+  const remaining = sum(held, (i) => i.landedCents);
+  const projectedRetail = sum(held, (i) => i.projectedPriceCents ?? 0);
+  const projectedSelling = sum(held, (i) => (i.projectedPriceCents !== null ? Math.round(((i.projectedPriceCents ?? 0) * pricing.variableSellingPct) / 100) + pricing.fixedSellingCents : 0));
+  const pricedHeldCost = sum(held.filter((i) => i.projectedPriceCents !== null), (i) => i.landedCents);
+  const listedDates = active.map((i) => i.listedDate).filter((d): d is string => !!d).sort();
+
+  const recovery = computeRecovery({
+    investmentCents: extra.investmentCents,
+    purchaseDate: base.purchaseDate,
+    availableDate: listedDates[0] ?? null,
+    events: recoveryEventsFor(items),
+    unitFirstSaleDates: Array.from({ length: Math.max(extra.itemsPurchased, active.length) }, (_, k) => active[k]?.firstSaleDate ?? null),
+    today,
+  });
+
+  const purchased = extra.itemsPurchased;
+  return {
+    ...base,
+    availableDate: listedDates[0] ?? null,
+    itemsPurchased: purchased,
+    itemsRecorded: active.length,
+    itemsLinked: active.filter((i) => i.productId).length,
+    itemsSold: sold.length,
+    itemsUnlisted: active.filter((i) => UNLISTED.has(i.status)).length,
+    itemsDisposed: disposed.length,
+    missingItems: Math.max(0, purchased - active.length),
+    sellThroughPct: purchased > 0 ? (sold.length / purchased) * 100 : null,
+    investmentCents: extra.investmentCents,
+    sharedTotalCents: extra.sharedTotalCents,
+    unallocatedCents: extra.unallocatedCents,
+    allocationMethod: extra.allocationMethod,
+    grossMerchandiseCents: sum(items, (i) => i.grossMerchandiseCents),
+    realizedMerchandiseCents: realizedMerch,
+    netProceedsCents: netProceeds,
+    realizedCogsCents: cogs,
+    realizedGrossProfitCents: grossProfit,
+    realizedGrossMarginPct: pctOf(grossProfit, realizedMerch),
+    sellingExpenseCents: sellingExp,
+    realizedContributionCents: contribution,
+    realizedContributionMarginPct: pctOf(contribution, realizedMerch),
+    realizedRoiPct: pctOf(contribution, cogs + writtenOff),
+    remainingCostCents: remaining,
+    writtenOffCents: writtenOff,
+    projectedRetailCents: projectedRetail,
+    projectedContributionCents: projectedRetail - pricedHeldCost - projectedSelling,
+    partnerPaymentInCents: extra.partnerIn,
+    partnerPaymentOutCents: extra.partnerOut,
+    daysToSell: sold.map((i) => i.daysToSell).filter((d): d is number => d !== null),
+    recovery,
+    incomplete: items.some((i) => i.incomplete) || recovery.incomplete,
+    cogsUnderstated: sold.length > 0 && extra.unallocatedCents > Math.max(100, extra.investmentCents * 0.01),
+    itemIds: items.map((i) => i.id),
+  };
+}
+
+export function computeInvestments(
+  batches: RawInvBatch[],
+  items: ComputedItem[],
+  pricing: PricingAssumptions,
+  today: string
+): InvestmentSummary[] {
+  const itemsByBatch = new Map<string, ComputedItem[]>();
+  for (const i of items) {
+    if (!i.batchId) continue;
+    const l = itemsByBatch.get(i.batchId);
+    if (l) l.push(i); else itemsByBatch.set(i.batchId, [i]);
+  }
+
+  const out: InvestmentSummary[] = [];
+  for (const b of batches) {
+    const list = itemsByBatch.get(b.id) ?? [];
+    const active = list.filter((i) => !i.archived);
+    const selfSourced = b.sourcing_type === "self_sourced_batch";
+    const directCap = active.reduce((s, i) => s + i.directCapCents, 0);
+    let investment: Cents;
+    let shared: Cents;
+    let unallocated: Cents;
+    if (selfSourced) {
+      shared = batchSharedCents(b);
+      const allocated = active.reduce((s, i) => s + i.sharedCents, 0);
+      unallocated = shared - allocated;
+      investment = active.reduce((s, i) => s + i.goodsCents, 0) + shared + directCap;
+    } else {
+      // Supplier batch: the batch total is the investment (existing
+      // definition). Anything not yet assigned to a unit is unallocated.
+      shared = 0;
+      const total = c(b.total_batch_cost_usd);
+      unallocated = total - active.reduce((s, i) => s + i.goodsCents, 0);
+      investment = total + directCap;
+    }
+    out.push(summarizeInvestment(
+      {
+        key: `batch:${b.id}`, id: b.id, method: selfSourced ? "self_sourced_batch" : "supplier_batch",
+        name: b.name, code: b.batch_code, vendor: b.vendor, country: b.country, tripId: b.sourcing_trip_id,
+        purchaseDate: b.purchase_date, batchStatus: b.status, archived: !!b.archived_at,
+      },
+      list,
+      {
+        investmentCents: investment, sharedTotalCents: shared, unallocatedCents: unallocated,
+        allocationMethod: selfSourced ? ((b.shared_expense_allocation_method as SharedAllocationMethod) ?? "proportional") : null,
+        itemsPurchased: Math.max(b.item_count ?? 0, active.length),
+        partnerIn: c(b.partner_payment_usd), partnerOut: c(b.payment_to_partner_usd),
+      },
+      pricing,
+      today
+    ));
+  }
+
+  for (const i of items) {
+    if (i.batchId) continue;
+    out.push(summarizeInvestment(
+      {
+        key: `item:${i.id}`, id: i.id, method: "individual", name: i.name, code: i.code, vendor: i.vendor,
+        country: i.country, tripId: i.tripId, purchaseDate: i.purchaseDate, batchStatus: null, archived: i.archived,
+      },
+      [i],
+      {
+        investmentCents: i.archived ? 0 : i.landedCents, sharedTotalCents: 0, unallocatedCents: 0, allocationMethod: null,
+        itemsPurchased: i.archived ? 0 : 1, partnerIn: 0, partnerOut: 0,
+      },
+      pricing,
+      today
+    ));
+  }
+  return out;
+}
+
+// ── Aggregates ─────────────────────────────────────────────────────────────
+
+export interface AggregateMetrics {
+  investments: number;
+  capitalInvestedCents: Cents;
+  itemsPurchased: number;
+  itemsLinked: number;
+  itemsUnlisted: number;
+  itemsSold: number;
+  sellThroughPct: number | null;
+  grossMerchandiseCents: Cents;
+  realizedMerchandiseCents: Cents;
+  netProceedsCents: Cents;
+  realizedCogsCents: Cents;
+  realizedGrossProfitCents: Cents;
+  /** Revenue-weighted (aggregate profit / aggregate revenue), not an average of percentages. */
+  realizedGrossMarginPct: number | null;
+  realizedContributionCents: Cents;
+  realizedContributionMarginPct: number | null;
+  realizedRoiPct: number | null;
+  remainingCostCents: Cents;
+  remainingToRecoverCents: Cents;
+  capitalRecoveryPct: number | null;
+  recoveredCount: number;
+  unrecoveredCount: number;
+  reversedCount: number;
+  avgDaysToBreakEven: number | null;
+  medianDaysToBreakEven: number | null;
+  /** Ages (days) of investments not yet recovered — shown so they aren't silently excluded. */
+  unrecoveredAges: number[];
+  avgDaysToSell: number | null;
+  medianDaysToSell: number | null;
+  medianInvestmentMarginPct: number | null;
+  projectedRetailCents: Cents;
+  projectedContributionCents: Cents;
+  writtenOffCents: Cents;
+  unallocatedCents: Cents;
+  /** Investments whose realized COGS is understated by unallocated cost. */
+  cogsUnderstatedCount: number;
+}
+
+export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
+  const live = list.filter((i) => !i.archived && i.investmentCents > 0);
+  const sum = (f: (i: InvestmentSummary) => number) => live.reduce((s, i) => s + f(i), 0);
+  const invested = sum((i) => i.investmentCents);
+  const proceeds = sum((i) => i.netProceedsCents);
+  const realizedMerch = sum((i) => i.realizedMerchandiseCents);
+  const grossProfit = sum((i) => i.realizedGrossProfitCents);
+  const contribution = sum((i) => i.realizedContributionCents);
+  const cogs = sum((i) => i.realizedCogsCents);
+  const written = sum((i) => i.writtenOffCents);
+  const purchased = sum((i) => i.itemsPurchased);
+  const sold = sum((i) => i.itemsSold);
+  const recovered = live.filter((i) => i.recovery.firstBreakEvenDate);
+  const be = recovered.map((i) => i.recovery.daysPurchaseToBreakEven).filter((d): d is number => d !== null);
+  const dts = live.flatMap((i) => i.daysToSell);
+  const margins = live.map((i) => i.realizedGrossMarginPct).filter((m): m is number => m !== null);
+  return {
+    investments: live.length,
+    capitalInvestedCents: invested,
+    itemsPurchased: purchased,
+    itemsLinked: sum((i) => i.itemsLinked),
+    itemsUnlisted: sum((i) => i.itemsUnlisted),
+    itemsSold: sold,
+    sellThroughPct: purchased > 0 ? (sold / purchased) * 100 : null,
+    grossMerchandiseCents: sum((i) => i.grossMerchandiseCents),
+    realizedMerchandiseCents: realizedMerch,
+    netProceedsCents: proceeds,
+    realizedCogsCents: cogs,
+    realizedGrossProfitCents: grossProfit,
+    realizedGrossMarginPct: pctOf(grossProfit, realizedMerch),
+    realizedContributionCents: contribution,
+    realizedContributionMarginPct: pctOf(contribution, realizedMerch),
+    realizedRoiPct: pctOf(contribution, cogs + written),
+    remainingCostCents: sum((i) => i.remainingCostCents),
+    remainingToRecoverCents: sum((i) => i.recovery.remainingCents),
+    capitalRecoveryPct: pctOf(proceeds, invested),
+    recoveredCount: live.filter((i) => i.recovery.recovered).length,
+    unrecoveredCount: live.filter((i) => !i.recovery.recovered).length,
+    reversedCount: live.filter((i) => i.recovery.status === "reversed").length,
+    avgDaysToBreakEven: mean(be),
+    medianDaysToBreakEven: median(be),
+    unrecoveredAges: live.filter((i) => !i.recovery.recovered).map((i) => i.recovery.ageDays).filter((d): d is number => d !== null),
+    avgDaysToSell: mean(dts),
+    medianDaysToSell: median(dts),
+    medianInvestmentMarginPct: median(margins),
+    projectedRetailCents: sum((i) => i.projectedRetailCents),
+    projectedContributionCents: sum((i) => i.projectedContributionCents),
+    writtenOffCents: written,
+    unallocatedCents: sum((i) => i.unallocatedCents),
+    cogsUnderstatedCount: live.filter((i) => i.cogsUnderstated).length,
+  };
+}
+
+export interface CategoryMetrics {
+  category: string;
+  items: number;
+  sold: number;
+  sellThroughPct: number | null;
+  costCents: Cents;
+  realizedMerchandiseCents: Cents;
+  realizedGrossProfitCents: Cents;
+  realizedGrossMarginPct: number | null;
+  medianDaysToSell: number | null;
+  remainingCostCents: Cents;
+}
+
+/** Per-item comparison by product category (units, not investments). */
+export function byCategory(items: ComputedItem[]): CategoryMetrics[] {
+  const groups = new Map<string, ComputedItem[]>();
+  for (const i of items) {
+    if (i.archived) continue;
+    const k = i.category ?? "uncategorized";
+    const l = groups.get(k);
+    if (l) l.push(i); else groups.set(k, [i]);
+  }
+  return [...groups.entries()].map(([category, list]) => {
+    const sold = list.filter((i) => i.status === "sold");
+    const merch = list.reduce((s, i) => s + i.realizedMerchandiseCents, 0);
+    const gp = list.reduce((s, i) => s + i.realizedGrossProfitCents, 0);
+    return {
+      category,
+      items: list.length,
+      sold: sold.length,
+      sellThroughPct: (sold.length / list.length) * 100,
+      costCents: list.reduce((s, i) => s + i.landedCents, 0),
+      realizedMerchandiseCents: merch,
+      realizedGrossProfitCents: gp,
+      realizedGrossMarginPct: pctOf(gp, merch),
+      medianDaysToSell: median(sold.map((i) => i.daysToSell).filter((d): d is number => d !== null)),
+      remainingCostCents: list.filter((i) => isUnsoldHeld(i.status)).reduce((s, i) => s + i.landedCents, 0),
+    };
+  }).sort((a, b) => b.costCents - a.costCents);
+}
+
+export interface AgingReport {
+  unsoldItems: number;
+  unsoldCostCents: Cents;
+  unlistedCostCents: Cents;
+  listedUnsoldCostCents: Cents;
+  unlistedCount: number;
+  listedUnsoldCount: number;
+  avgAgeDays: number | null;
+  medianAgeDays: number | null;
+  byPurchaseAge: Array<{ key: AgingBucketKey; label: string; count: number; costCents: Cents; itemIds: string[] }>;
+  byListingAge: Array<{ key: AgingBucketKey; label: string; count: number; costCents: Cents; itemIds: string[] }>;
+  /** Listed > 90 days without a sale, highest cost first. */
+  stagnantItemIds: string[];
+  /** Purchased > 30 days ago and still not listed. */
+  unlistedAgingItemIds: string[];
+}
+
+export function agingReport(items: ComputedItem[]): AgingReport {
+  const held = items.filter((i) => !i.archived && isUnsoldHeld(i.status));
+  const bucketize = (pick: (i: ComputedItem) => number | null) =>
+    AGING_BUCKETS.map((b) => {
+      const inB = held.filter((i) => agingBucket(pick(i)) === b.key);
+      return { key: b.key, label: b.label, count: inB.length, costCents: inB.reduce((s, i) => s + i.landedCents, 0), itemIds: inB.map((i) => i.id) };
+    });
+  const unlisted = held.filter((i) => UNLISTED.has(i.status));
+  const listed = held.filter((i) => !UNLISTED.has(i.status));
+  const ages = held.map((i) => i.daysSincePurchase).filter((d): d is number => d !== null);
+  return {
+    unsoldItems: held.length,
+    unsoldCostCents: held.reduce((s, i) => s + i.landedCents, 0),
+    unlistedCostCents: unlisted.reduce((s, i) => s + i.landedCents, 0),
+    listedUnsoldCostCents: listed.reduce((s, i) => s + i.landedCents, 0),
+    unlistedCount: unlisted.length,
+    listedUnsoldCount: listed.length,
+    avgAgeDays: mean(ages),
+    medianAgeDays: median(ages),
+    byPurchaseAge: bucketize((i) => i.daysSincePurchase),
+    byListingAge: bucketize((i) => i.daysSinceListing),
+    stagnantItemIds: listed.filter((i) => (i.daysSinceListing ?? 0) > 90).sort((a, b) => b.landedCents - a.landedCents).map((i) => i.id),
+    unlistedAgingItemIds: unlisted.filter((i) => (i.daysSincePurchase ?? 0) > 30).sort((a, b) => b.landedCents - a.landedCents).map((i) => i.id),
+  };
+}
+
+// ── Trips ──────────────────────────────────────────────────────────────────
+
+export interface TripSummary {
+  trip: RawTrip;
+  investmentIds: string[];
+  individualInvestmentCents: Cents;
+  batchInvestmentCents: Cents;
+  directAcquisitionCents: Cents;
+  inventoryInvestmentCents: Cents;
+  /** business_expenses linked to the trip, business-use portion only. */
+  travelExpenseCents: Cents;
+  personalPortionCents: Cents;
+  totalTripInvestmentCents: Cents;
+  metrics: AggregateMetrics;
+  inventoryRecovery: RecoveryResult;
+  fullTripRecovery: RecoveryResult;
+  /** Contribution after trip expenses ÷ total trip investment. */
+  tripRoiPct: number | null;
+  expenseTypes: Record<string, Cents>;
+}
+
+export function computeTrips(
+  trips: RawTrip[],
+  investments: InvestmentSummary[],
+  items: ComputedItem[],
+  tripExpenses: RawTripExpense[],
+  today: string
+): TripSummary[] {
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  return trips.map((trip) => {
+    const inv = investments.filter((i) => i.tripId === trip.id && !i.archived);
+    const exps = tripExpenses.filter((e) => e.sourcing_trip_id === trip.id);
+    const travel = exps.reduce((s, e) => s + c(e.deductible_amount_usd ?? e.amount_usd), 0);
+    const personal = exps.reduce((s, e) => s + c(e.amount_usd), 0) - travel;
+    const expenseTypes: Record<string, Cents> = {};
+    for (const e of exps) {
+      const k = e.trip_expense_type ?? "other";
+      expenseTypes[k] = (expenseTypes[k] ?? 0) + c(e.deductible_amount_usd ?? e.amount_usd);
+    }
+    const inventoryCents = inv.reduce((s, i) => s + i.investmentCents, 0);
+    const tripItems = inv.flatMap((i) => i.itemIds.map((id) => itemById.get(id)).filter((x): x is ComputedItem => !!x));
+    const events = recoveryEventsFor(tripItems);
+    const units = tripItems.filter((i) => !i.archived).map((i) => i.firstSaleDate);
+    const metrics = aggregate(inv);
+    const purchaseDate = trip.start_date ?? inv.map((i) => i.purchaseDate).filter((d): d is string => !!d).sort()[0] ?? null;
+    const available = inv.map((i) => i.availableDate).filter((d): d is string => !!d).sort()[0] ?? null;
+    const base = { purchaseDate, availableDate: available, events, unitFirstSaleDates: units, today };
+    return {
+      trip,
+      investmentIds: inv.map((i) => i.key),
+      individualInvestmentCents: inv.filter((i) => i.method === "individual").reduce((s, i) => s + i.investmentCents, 0),
+      batchInvestmentCents: inv.filter((i) => i.method !== "individual").reduce((s, i) => s + i.investmentCents, 0),
+      directAcquisitionCents: tripItems.reduce((s, i) => s + i.directCapCents + i.sharedCents, 0),
+      inventoryInvestmentCents: inventoryCents,
+      travelExpenseCents: travel,
+      personalPortionCents: personal,
+      totalTripInvestmentCents: inventoryCents + travel,
+      metrics,
+      inventoryRecovery: computeRecovery({ ...base, investmentCents: inventoryCents }),
+      fullTripRecovery: computeRecovery({ ...base, investmentCents: inventoryCents + travel }),
+      tripRoiPct: pctOf(metrics.realizedContributionCents - travel, inventoryCents + travel),
+      expenseTypes,
+    };
+  });
+}
+
+// ── Reconciliation ─────────────────────────────────────────────────────────
+
+export interface CostReconciliation {
+  investmentCents: Cents;
+  soldCents: Cents;
+  heldCents: Cents;
+  disposedCents: Cents;
+  unallocatedCents: Cents;
+  /** investment − (sold + held + disposed + unallocated). 0 when everything is accounted for. */
+  differenceCents: Cents;
+}
+
+/** Every acquisition dollar must land in exactly one bucket. */
+export function reconcileCosts(inv: InvestmentSummary, items: ComputedItem[]): CostReconciliation {
+  const active = items.filter((i) => !i.archived && inv.itemIds.includes(i.id));
+  const sold = active.filter((i) => i.status === "sold").reduce((s, i) => s + i.landedCents, 0);
+  const held = active.filter((i) => isUnsoldHeld(i.status)).reduce((s, i) => s + i.landedCents, 0);
+  const disposed = active.filter((i) => DISPOSED.has(i.status)).reduce((s, i) => s + i.landedCents, 0);
+  return {
+    investmentCents: inv.investmentCents,
+    soldCents: sold,
+    heldCents: held,
+    disposedCents: disposed,
+    unallocatedCents: inv.unallocatedCents,
+    differenceCents: inv.investmentCents - sold - held - disposed - inv.unallocatedCents,
+  };
+}

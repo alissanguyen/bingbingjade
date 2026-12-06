@@ -2,6 +2,21 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { InvestmentsNav } from "@/app/inventory-investments/_components/InvestmentsNav";
+import { Pill, fmtCents, fmtDays, fmtPct } from "@/app/inventory-investments/_components/ui";
+import type { RecoveryStatus } from "@/lib/inventory-investments/recovery";
+
+export interface BatchPerformance {
+  investmentCents: number;
+  recoveryPct: number | null;
+  remainingCents: number;
+  surplusCents: number;
+  status: RecoveryStatus;
+  daysToBreakEven: number | null;
+  ageDays: number | null;
+  unallocatedCents: number;
+  realizedGrossProfitCents: number;
+}
 
 interface Batch {
   id: string;
@@ -14,6 +29,7 @@ interface Batch {
   total_batch_cost_usd: number | null;
   item_count: number | null;
   created_at: string;
+  archived_at?: string | null;
   // Absent on a freshly created batch (POST response) — treated as 0
   linked_item_count?: number;
   linked_product_count?: number;
@@ -73,9 +89,13 @@ interface BatchSummary {
   net_profit: number;
 }
 
-export function InventoryBatchesClient({ initialBatches }: { initialBatches: Batch[] }) {
+export function InventoryBatchesClient({ initialBatches, performance = {}, openCreate = false }: {
+  initialBatches: Batch[];
+  performance?: Record<string, BatchPerformance>;
+  openCreate?: boolean;
+}) {
   const [batches, setBatches] = useState<Batch[]>(initialBatches);
-  const [showCreate, setShowCreate] = useState(false);
+  const [showCreate, setShowCreate] = useState(openCreate);
   const [form, setForm] = useState({ ...BLANK_FORM });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +106,7 @@ export function InventoryBatchesClient({ initialBatches }: { initialBatches: Bat
 
   useEffect(() => {
     setSummaryLoading(true);
-    fetch(`/api/admin/inventory-batches/summary?period=${period}`)
+    fetch(`/api/admin/inventory-batches/summary?period=${period}&sourcing_type=supplier_batch`)
       .then((r) => r.json())
       .then((d) => setSummary(d))
       .finally(() => setSummaryLoading(false));
@@ -141,14 +161,10 @@ export function InventoryBatchesClient({ initialBatches }: { initialBatches: Bat
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
       <div className="mx-auto max-w-4xl px-4 sm:px-6 py-8">
 
+        <InvestmentsNav title="Supplier Batches" subtitle="Inventory bought through suppliers or partners. One batch cost is allocated across its products." />
+
         {/* Header */}
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Inventory Batches</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-              Track purchase batches and allocate costs to products
-            </p>
-          </div>
+        <div className="flex items-center justify-end mb-4">
           <button
             onClick={() => setShowCreate(true)}
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg transition-colors"
@@ -198,8 +214,8 @@ export function InventoryBatchesClient({ initialBatches }: { initialBatches: Bat
                 <p className="text-[11px] text-gray-400 uppercase tracking-wide mb-0.5">Revenue</p>
                 <p className="text-base font-bold text-emerald-700 dark:text-emerald-400">{fmtUSD(summary.revenue)}</p>
               </div>
-              <div>
-                <p className="text-[11px] text-gray-400 uppercase tracking-wide mb-0.5">Net Profit</p>
+              <div title="Revenue minus everything spent on batches in this period (sold and unsold stock): a capital-recovery view. Realized profit on sold items is on each batch and in Inventory Investments → Analytics.">
+                <p className="text-[11px] text-gray-400 uppercase tracking-wide mb-0.5">Revenue − Spent</p>
                 <p className={`text-base font-bold ${summary.net_profit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>
                   {fmtUSD(summary.net_profit)}
                 </p>
@@ -306,7 +322,7 @@ export function InventoryBatchesClient({ initialBatches }: { initialBatches: Bat
           </div>
         ) : (
           <div className="space-y-3">
-            {filteredBatches.map((b) => (
+            {filteredBatches.filter((b) => !b.archived_at).map((b) => (
               <Link
                 key={b.id}
                 href={`/inventory-batches/${b.id}`}
@@ -331,12 +347,34 @@ export function InventoryBatchesClient({ initialBatches }: { initialBatches: Bat
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-bold text-gray-900 dark:text-gray-100">{fmtUSD(b.total_batch_cost_usd)}</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500">total cost</p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500">total investment</p>
                     {b.item_count != null && (
                       <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">{b.item_count} items</p>
                     )}
                   </div>
                 </div>
+                {performance[b.id] && performance[b.id].status !== "no_investment" && (() => {
+                  const p = performance[b.id];
+                  const width = Math.max(0, Math.min(100, p.recoveryPct ?? 0));
+                  const color = p.status === "recovered" ? "bg-emerald-500" : p.status === "reversed" ? "bg-red-400" : "bg-amber-400";
+                  return (
+                    <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <div className="w-28 h-1.5 rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden">
+                          <div className={`h-full rounded-full ${color}`} style={{ width: `${width}%` }} />
+                        </div>
+                        <span className="text-xs text-gray-500 dark:text-gray-400">{fmtPct(p.recoveryPct, 0)} capital recovered</span>
+                      </div>
+                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                        {p.status === "recovered"
+                          ? `Broke even${p.daysToBreakEven !== null ? ` in ${fmtDays(p.daysToBreakEven)}` : ""} · ${fmtCents(p.surplusCents)} surplus`
+                          : `${fmtCents(p.remainingCents)} to recover · ${fmtDays(p.ageDays)} old`}
+                      </span>
+                      {p.status === "reversed" && <Pill tone="red">Recovery reversed by refunds</Pill>}
+                      {Math.abs(p.unallocatedCents) > 100 && <Pill tone="amber">{fmtCents(p.unallocatedCents)} unallocated</Pill>}
+                    </div>
+                  );
+                })()}
                 {(() => {
                   const linked = b.linked_product_count ?? 0;
                   const sold = b.sold_count ?? 0;

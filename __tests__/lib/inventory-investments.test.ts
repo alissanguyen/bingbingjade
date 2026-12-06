@@ -1,0 +1,543 @@
+/**
+ * Inventory Investments — financial engine tests.
+ *
+ * Covers currency conversion (CNY 6.45 / VND 25,000 / USD), shared-cost
+ * allocation reconciliation, pricing calculator formulas, chronological
+ * capital-recovery reconstruction (incl. reversal after refunds), order-line
+ * attribution, and the realized-vs-projected split.
+ */
+
+import { describe, it, expect } from "vitest";
+import {
+  convertToUsdCents, tryConvertToUsdCents, validateExchangeRate, validateAmount, goodsCost,
+  allocateCents, allocateSharedExpenses, toCents, toScaled,
+} from "@/lib/inventory-investments/money";
+import { calculatePricing } from "@/lib/inventory-investments/pricing";
+import { computeRecovery, agingBucket, median, daysBetween } from "@/lib/inventory-investments/recovery";
+import { attributeToProducts, rowProceeds } from "@/lib/inventory-investments/attribution";
+import {
+  computeItems, computeInvestments, aggregate, agingReport, reconcileCosts, computeTrips, deriveStatus,
+  type RawInvItem, type RawInvBatch, type RawProduct,
+} from "@/lib/inventory-investments/metrics";
+import type { ReportRow } from "@/lib/sales-report/types";
+
+// ── Fixtures ────────────────────────────────────────────────────────────────
+
+function item(p: Partial<RawInvItem> & { id: string }): RawInvItem {
+  return {
+    batch_id: null, product_id: null, inventory_code: null, item_name: p.id, category: null, sourcing_trip_id: null,
+    purchase_date: "2026-01-01", received_date: null, country: null, vendor: null, purchase_currency: null,
+    purchase_price_original: null, exchange_rate: null, actual_usd_cost: null, assigned_inventory_cost_usd: 0,
+    item_expense_usd: 0, manual_shared_allocation_usd: null, planned_retail_price_usd: null, target_margin_pct: null,
+    disposition: null, disposition_date: null, disposition_recovery_usd: 0, certificate_id: null, notes: null,
+    archived_at: null, created_at: "2026-01-01T00:00:00Z",
+    ...p,
+  };
+}
+
+function batch(p: Partial<RawInvBatch> & { id: string }): RawInvBatch {
+  return {
+    name: p.id, batch_code: null, vendor: null, country: null, sourcing_type: "supplier_batch", sourcing_trip_id: null,
+    status: "received", purchase_date: "2026-01-01", received_date: "2026-01-10", goods_cost_usd: 0, freight_cost_usd: 0,
+    insurance_cost_usd: 0, duties_cost_usd: 0, certification_cost_usd: 0, misc_cost_usd: 0, total_batch_cost_usd: 0,
+    partner_payment_usd: 0, payment_to_partner_usd: 0, item_count: null, shared_expense_allocation_method: "proportional",
+    archived_at: null, created_at: "2026-01-01T00:00:00Z",
+    ...p,
+  };
+}
+
+function product(p: Partial<RawProduct> & { id: string }): RawProduct {
+  return {
+    name: p.id, public_id: null, slug: null, status: "available", category: "bangle", price_display_usd: 0,
+    sale_price_usd: null, created_at: "2026-01-15T00:00:00Z", published_at: null, is_published: true,
+    ...p,
+  };
+}
+
+function row(p: Partial<ReportRow> & { eventId: string; orderId: string; type: ReportRow["type"] }): ReportRow {
+  return {
+    orderNumber: null, transactionId: null, originalOrderDate: null, transactionDate: "2026-02-01T18:00:00Z",
+    orderStatusKey: null, orderStatus: "", paymentStatus: "", paymentMethodKey: "stripe", paymentMethod: "Card",
+    refundMethod: null, currency: "usd", products: "", skus: "", quantity: null, location: null,
+    destination: { country: null, state: null, city: null, postal: null },
+    productSubtotal: null, discount: null, productRevenue: null, shipping: null, insurance: null,
+    customerFeeCharged: null, customerFeeRefunded: null, netCustomerFee: null, otherRevenue: null, revenueExTax: null,
+    taxable: "No", taxableAmount: null, salesTax: null, taxJurisdiction: null, taxRate: null, totalInclTax: null,
+    storeCreditUsed: 0, depositsApplied: 0, paymentIn: 0, paymentOut: 0, stripeFee: null, otherProcessorFee: null,
+    feeReversal: null, netProcessingFee: 0, feeRecoveryDiff: null, disputeAmount: 0, disputeFee: 0, retainedFee: null,
+    netCash: null, netProceedsExTax: null, refundId: null, refundDate: null, refundReason: null, refundedProduct: null,
+    refundedShipping: null, refundedTax: null, totalRefund: null, flags: [], note: "", stripeReconciled: false,
+    ...p,
+  };
+}
+
+const NO_SELLING = { variableSellingPct: 0, fixedSellingCents: 0 };
+const TODAY = "2026-06-01";
+
+// ── Currency conversion ─────────────────────────────────────────────────────
+
+describe("currency conversion", () => {
+  it("CNY at 6.45", () => {
+    expect(convertToUsdCents(1000, "CNY", 6.45)).toBe(15504); // $155.04
+    expect(convertToUsdCents(1200, "CNY", 6.45)).toBe(18605); // $186.05
+  });
+
+  it("VND at 25,000", () => {
+    expect(convertToUsdCents(2_500_000, "VND", 25_000)).toBe(10000); // $100.00
+    expect(convertToUsdCents("2,500,000", "VND", "25000")).toBe(10000);
+  });
+
+  it("USD passes through unchanged regardless of rate", () => {
+    expect(convertToUsdCents(123.45, "USD", 1)).toBe(12345);
+    expect(convertToUsdCents(123.45, "USD", 999)).toBe(12345);
+  });
+
+  it("per-purchase rate override", () => {
+    expect(convertToUsdCents(1000, "CNY", 7.1)).toBe(14085); // 140.845… → 140.85
+  });
+
+  it("is exact where floating point would drift", () => {
+    // 0.1 + 0.2 style traps: 3 CNY @ 6.45 = 0.4651… → 0.47
+    expect(convertToUsdCents(3, "CNY", 6.45)).toBe(47);
+    expect(convertToUsdCents(0.29, "USD", 1)).toBe(29);
+    expect(toScaled(1.005, 2)).toBe(BigInt(101)); // half-up, not 100
+    expect(toCents("19.999")).toBe(2000);
+  });
+
+  it("rejects invalid, zero and negative rates", () => {
+    expect(validateExchangeRate(0)).not.toBeNull();
+    expect(validateExchangeRate(-6.45)).not.toBeNull();
+    expect(validateExchangeRate("abc")).not.toBeNull();
+    expect(validateExchangeRate(Infinity)).not.toBeNull();
+    expect(validateExchangeRate(6.45)).toBeNull();
+    expect(validateExchangeRate(6.45, "USD")).not.toBeNull();
+    expect(validateAmount(-1)).not.toBeNull();
+    expect(() => convertToUsdCents(100, "CNY", 0)).toThrow();
+    expect(tryConvertToUsdCents(100, "CNY", -1)).toBeNull();
+    expect(tryConvertToUsdCents(100, "EUR", 1)).toBeNull();
+  });
+
+  it("actual USD override wins but the converted estimate and original are kept", () => {
+    const g = goodsCost({ purchase_price_original: 1000, purchase_currency: "CNY", exchange_rate: 6.45, actual_usd_cost: 150, assigned_inventory_cost_usd: 0 });
+    expect(g).toEqual({ cents: 15000, basis: "actual_usd", convertedCents: 15504 });
+  });
+
+  it("historical rate on the row is used — a new global default can't change it", () => {
+    const stored = { purchase_price_original: 1000, purchase_currency: "CNY", exchange_rate: 6.45, actual_usd_cost: null, assigned_inventory_cost_usd: null };
+    // Global default later changes to 7.2 — the row still carries 6.45.
+    expect(goodsCost(stored).cents).toBe(15504);
+  });
+
+  it("legacy supplier rows keep their assigned cost", () => {
+    expect(goodsCost({ purchase_price_original: null, purchase_currency: null, exchange_rate: null, actual_usd_cost: null, assigned_inventory_cost_usd: "412.50" }))
+      .toEqual({ cents: 41250, basis: "assigned", convertedCents: null });
+  });
+
+  it("mixed currencies within one batch convert per item", () => {
+    const items = [
+      item({ id: "a", batch_id: "b", purchase_currency: "CNY", purchase_price_original: 1000, exchange_rate: 6.45 }),
+      item({ id: "c", batch_id: "b", purchase_currency: "VND", purchase_price_original: 2_500_000, exchange_rate: 25000 }),
+      item({ id: "d", batch_id: "b", purchase_currency: "USD", purchase_price_original: 50, exchange_rate: 1 }),
+    ];
+    const computed = computeItems({
+      items, batches: [batch({ id: "b", sourcing_type: "self_sourced_batch" })], products: [], expenses: [],
+      attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    expect(computed.map((i) => i.goodsCents)).toEqual([15504, 10000, 5000]);
+  });
+});
+
+// ── Allocation ──────────────────────────────────────────────────────────────
+
+describe("expense allocation", () => {
+  it("equal split reconciles to the cent", () => {
+    const parts = allocateCents(10000, [1, 1, 1]);
+    expect(parts.reduce((s, x) => s + x, 0)).toBe(10000);
+    expect(parts).toEqual([3334, 3333, 3333]);
+  });
+
+  it("proportional split by goods cost reconciles", () => {
+    const r = allocateSharedExpenses(10001, [{ goodsCents: 100, manualCents: null }, { goodsCents: 200, manualCents: null }, { goodsCents: 700, manualCents: null }], "proportional");
+    expect(r.perItem.reduce((s, x) => s + x, 0)).toBe(10001);
+    expect(r.unallocated).toBe(0);
+    expect(r.perItem[2]).toBeGreaterThan(r.perItem[1]);
+  });
+
+  it("manual allocation reports the unallocated remainder", () => {
+    const r = allocateSharedExpenses(10000, [{ goodsCents: 1, manualCents: 3000 }, { goodsCents: 1, manualCents: 2000 }], "manual");
+    expect(r.allocated).toBe(5000);
+    expect(r.unallocated).toBe(5000);
+    expect(r.overAllocated).toBe(false);
+  });
+
+  it("flags manual over-allocation instead of hiding it", () => {
+    const r = allocateSharedExpenses(1000, [{ goodsCents: 1, manualCents: 800 }, { goodsCents: 1, manualCents: 800 }], "manual");
+    expect(r.overAllocated).toBe(true);
+    expect(r.unallocated).toBe(-600);
+  });
+
+  it("zero weights fall back to equal", () => {
+    expect(allocateCents(100, [0, 0])).toEqual([50, 50]);
+  });
+
+  it("self-sourced batch: shared costs not double counted; direct item costs added once", () => {
+    const b = batch({ id: "b", sourcing_type: "self_sourced_batch", freight_cost_usd: 30, duties_cost_usd: 10, shared_expense_allocation_method: "equal" });
+    const items = [
+      item({ id: "x", batch_id: "b", purchase_currency: "USD", purchase_price_original: 100, exchange_rate: 1 }),
+      item({ id: "y", batch_id: "b", purchase_currency: "USD", purchase_price_original: 300, exchange_rate: 1 }),
+    ];
+    const computed = computeItems({
+      items, batches: [b], products: [],
+      expenses: [
+        { item_id: "x", classification: "capitalized", amount_usd: 15 },
+        { item_id: "x", classification: "selling", amount_usd: 5 },
+        { item_id: "y", classification: "operating", amount_usd: 99 },
+      ],
+      attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    expect(computed.find((i) => i.id === "x")?.landedCents).toBe(10000 + 2000 + 1500);
+    expect(computed.find((i) => i.id === "y")?.landedCents).toBe(30000 + 2000);
+    expect(computed.find((i) => i.id === "x")?.sellingExpenseCents).toBe(500);
+    const [inv] = computeInvestments([b], computed, NO_SELLING, TODAY);
+    // goods 400 + shared 40 + direct 15 = 455 — operating expense excluded
+    expect(inv.investmentCents).toBe(45500);
+    expect(reconcileCosts(inv, computed).differenceCents).toBe(0);
+  });
+});
+
+// ── Pricing calculator ─────────────────────────────────────────────────────
+
+describe("pricing calculator", () => {
+  it("computes contribution, margin, ROI, multiplier and suggestion", () => {
+    const r = calculatePricing({ landedCostCents: 20000, retailPriceCents: 60000, targetMarginPct: 50, variableSellingPct: 3, fixedSellingCents: 1000 });
+    expect(r.sellingExpenseCents).toBe(1800 + 1000);
+    expect(r.contributionProfitCents).toBe(60000 - 20000 - 2800);
+    expect(r.contributionMarginPct).toBeCloseTo(62, 5);
+    expect(r.roiPct).toBeCloseTo(186, 5);
+    expect(r.multiplier).toBe(3);
+    expect(r.breakEvenPriceCents).toBe(Math.ceil(21000 / 0.97));
+    expect(r.suggestedPriceCents).toBe(Math.ceil(21000 / 0.47));
+    expect(r.errors).toEqual([]);
+  });
+
+  it("rejects impossible margin targets", () => {
+    const r = calculatePricing({ landedCostCents: 100, retailPriceCents: null, targetMarginPct: 98, variableSellingPct: 5, fixedSellingCents: 0 });
+    expect(r.suggestedPriceCents).toBeNull();
+    expect(r.errors.length).toBeGreaterThan(0);
+  });
+});
+
+// ── Capital recovery ───────────────────────────────────────────────────────
+
+describe("capital recovery", () => {
+  const purchase = "2026-01-01";
+  const day = (n: number) => daysBetween("2026-01-01", "2026-01-01") === 0 && new Date(Date.UTC(2026, 0, 1 + n)).toISOString().slice(0, 10);
+
+  it("no sales", () => {
+    const r = computeRecovery({ investmentCents: 100000, purchaseDate: purchase, availableDate: null, events: [], today: TODAY });
+    expect(r.status).toBe("no_sales");
+    expect(r.recoveryPct).toBe(0);
+    expect(r.remainingCents).toBe(100000);
+  });
+
+  it("spec example: $1,000 batch, three sales, then a $200 refund", () => {
+    const events = [
+      { date: day(10) as string, amountCents: 40000, kind: "sale" as const },
+      { date: day(20) as string, amountCents: 35000, kind: "sale" as const },
+      { date: day(35) as string, amountCents: 30000, kind: "sale" as const },
+    ];
+    const r = computeRecovery({ investmentCents: 100000, purchaseDate: purchase, availableDate: null, events, today: TODAY });
+    expect(r.cumulativeCents).toBe(105000);
+    expect(r.recoveryPct).toBeCloseTo(105, 10);
+    expect(r.remainingCents).toBe(0);
+    expect(r.surplusCents).toBe(5000);
+    expect(r.firstBreakEvenDate).toBe(day(35));
+    expect(r.daysPurchaseToBreakEven).toBe(35);
+    expect(r.status).toBe("recovered");
+
+    const after = computeRecovery({
+      investmentCents: 100000, purchaseDate: purchase, availableDate: null, today: TODAY,
+      events: [...events, { date: day(50) as string, amountCents: -20000, kind: "refund" }],
+    });
+    expect(after.cumulativeCents).toBe(85000);
+    expect(after.recoveryPct).toBeCloseTo(85, 10);
+    expect(after.remainingCents).toBe(15000);
+    expect(after.firstBreakEvenDate).toBe(day(35)); // preserved
+    expect(after.recovered).toBe(false);
+    expect(after.status).toBe("reversed");
+    expect(after.reversedDate).toBe(day(50));
+  });
+
+  it("exactly at break-even counts as recovered", () => {
+    const r = computeRecovery({ investmentCents: 50000, purchaseDate: purchase, availableDate: null, today: TODAY, events: [{ date: "2026-02-01", amountCents: 50000, kind: "sale" }] });
+    expect(r.recovered).toBe(true);
+    expect(r.surplusCents).toBe(0);
+  });
+
+  it("partial refund after break-even, then recovers again", () => {
+    const r = computeRecovery({
+      investmentCents: 1000, purchaseDate: purchase, availableDate: "2026-01-20", today: TODAY,
+      events: [
+        { date: "2026-02-01", amountCents: 1100, kind: "sale" },
+        { date: "2026-02-05", amountCents: -300, kind: "refund" },
+        { date: "2026-03-01", amountCents: 400, kind: "sale" },
+      ],
+    });
+    expect(r.firstBreakEvenDate).toBe("2026-02-01");
+    expect(r.latestRecoveryDate).toBe("2026-03-01");
+    expect(r.status).toBe("recovered");
+    expect(r.daysAvailableToBreakEven).toBe(12);
+    expect(r.timeline.filter((p) => p.fellBelow)).toHaveLength(1);
+  });
+
+  it("break-even date comes from event order, not today's totals", () => {
+    const r = computeRecovery({
+      investmentCents: 1000, purchaseDate: purchase, availableDate: null, today: TODAY,
+      // supplied out of order
+      events: [
+        { date: "2026-04-01T10:00:00Z", amountCents: 600, kind: "sale" },
+        { date: "2026-03-01T10:00:00Z", amountCents: 500, kind: "sale" },
+      ],
+    });
+    expect(r.firstBreakEvenDate).toBe("2026-04-01");
+  });
+
+  it("units sold at break-even", () => {
+    const r = computeRecovery({
+      investmentCents: 1000, purchaseDate: purchase, availableDate: null, today: TODAY,
+      events: [{ date: "2026-02-01", amountCents: 600, kind: "sale" }, { date: "2026-02-10", amountCents: 600, kind: "sale" }],
+      unitFirstSaleDates: ["2026-02-01", "2026-02-10", null, "2026-05-01"],
+    });
+    expect(r.unitsSoldAtBreakEven).toBe(2);
+    expect(r.pctSoldAtBreakEven).toBe(50);
+  });
+
+  it("undated proceeds count today but flag the timeline incomplete", () => {
+    const r = computeRecovery({ investmentCents: 1000, purchaseDate: purchase, availableDate: null, today: TODAY, events: [{ date: null, amountCents: 1200, kind: "sale" }] });
+    expect(r.recovered).toBe(true);
+    expect(r.firstBreakEvenDate).toBeNull();
+    expect(r.incomplete).toBe(true);
+  });
+
+  it("a corrected (higher) acquisition cost changes recovery without inventing dates", () => {
+    const events = [{ date: "2026-02-01", amountCents: 1000, kind: "sale" as const }];
+    expect(computeRecovery({ investmentCents: 900, purchaseDate: purchase, availableDate: null, events, today: TODAY }).recovered).toBe(true);
+    const corrected = computeRecovery({ investmentCents: 1500, purchaseDate: purchase, availableDate: null, events, today: TODAY });
+    expect(corrected.recovered).toBe(false);
+    expect(corrected.firstBreakEvenDate).toBeNull();
+  });
+});
+
+// ── Attribution ────────────────────────────────────────────────────────────
+
+describe("order-line attribution", () => {
+  const lines = [
+    { order_id: "o1", product_id: "p1", line_total: 300, price_usd: 300, quantity: 1 },
+    { order_id: "o1", product_id: "p2", line_total: 100, price_usd: 100, quantity: 1 },
+    { order_id: "o1", product_id: null, line_total: 100, price_usd: 100, quantity: 1 }, // add-on, not an investment
+  ];
+
+  it("excludes sales tax / shipping and nets the processing fee against the customer-paid fee", () => {
+    const p = rowProceeds(row({ eventId: "s", orderId: "o1", type: "sale", productRevenue: 50000, shipping: 2000, salesTax: 4500, netCustomerFee: 1500, netProcessingFee: 1600 }));
+    expect(p?.merchandise).toBe(50000);
+    expect(p?.feeAdj).toBe(-100);
+  });
+
+  it("splits a multi-investment order by line share — never the whole order to each", () => {
+    const rows = [row({ eventId: "s", orderId: "o1", type: "sale", productRevenue: 45000, netCustomerFee: 0, netProcessingFee: 1000 })];
+    const a = attributeToProducts(rows, lines, new Set(["p1", "p2"]));
+    expect(a.get("p1")?.realizedMerchandiseCents).toBe(27000);
+    expect(a.get("p2")?.realizedMerchandiseCents).toBe(9000);
+    // the add-on keeps its 9000 share; nothing double counted
+    expect((a.get("p1")?.realizedMerchandiseCents ?? 0) + (a.get("p2")?.realizedMerchandiseCents ?? 0)).toBe(36000);
+    expect(a.get("p1")?.feeAdjustmentCents).toBe(-600);
+  });
+
+  it("partial and full refunds reduce proceeds; unknown refund splits are conservative and flagged", () => {
+    const rows = [
+      row({ eventId: "s", orderId: "o2", type: "sale", productRevenue: 10000 }),
+      row({ eventId: "r", orderId: "o2", type: "refund", transactionDate: "2026-03-01T00:00:00Z", productRevenue: null, otherRevenue: -4000, totalRefund: -4000 }),
+    ];
+    const a = attributeToProducts(rows, [{ order_id: "o2", product_id: "p9", line_total: 100, price_usd: 100, quantity: 1 }], new Set(["p9"]));
+    expect(a.get("p9")?.realizedMerchandiseCents).toBe(6000);
+    expect(a.get("p9")?.grossMerchandiseCents).toBe(10000);
+    expect(a.get("p9")?.incomplete).toBe(true);
+  });
+
+  it("ignores rows with no order (account fees, unlinked payments)", () => {
+    expect(rowProceeds(row({ eventId: "f", orderId: "", type: "account_fee" }))).toBeNull();
+  });
+});
+
+// ── Investments, lifecycle, portfolio ──────────────────────────────────────
+
+describe("investment metrics", () => {
+  const sale = (pid: string, cents: number, date: string) => ({
+    productId: pid, grossMerchandiseCents: cents, realizedMerchandiseCents: cents, feeAdjustmentCents: 0, netProceedsCents: cents,
+    firstSaleDate: date, lastSaleDate: date, saleCount: 1, incomplete: false,
+    events: [{ date, kind: "sale" as const, label: "Sale", orderId: "o", orderNumber: "BBJ-1", merchandiseCents: cents, feeAdjustmentCents: 0, proceedsCents: cents, estimated: false }],
+  });
+
+  it("supplier batch: realized COGS only on sold units; unallocated cost stays visible", () => {
+    const b = batch({ id: "b", total_batch_cost_usd: 1000, item_count: 3, partner_payment_usd: 200 });
+    const items = [
+      item({ id: "i1", batch_id: "b", product_id: "p1", assigned_inventory_cost_usd: 400 }),
+      item({ id: "i2", batch_id: "b", product_id: "p2", assigned_inventory_cost_usd: 400 }),
+    ];
+    const products = [product({ id: "p1", status: "sold", price_display_usd: 900 }), product({ id: "p2", price_display_usd: 800 })];
+    const computed = computeItems({ items, batches: [b], products, expenses: [], attribution: new Map([["p1", sale("p1", 90000, "2026-02-01T00:00:00Z")]]), pricing: NO_SELLING, today: TODAY });
+    const [inv] = computeInvestments([b], computed, NO_SELLING, TODAY);
+    expect(inv.investmentCents).toBe(100000);
+    expect(inv.realizedCogsCents).toBe(40000);
+    expect(inv.realizedGrossProfitCents).toBe(50000);
+    expect(inv.remainingCostCents).toBe(40000);
+    expect(inv.unallocatedCents).toBe(20000);
+    expect(inv.missingItems).toBe(1);
+    expect(inv.recovery.recoveryPct).toBeCloseTo(90, 10);
+    expect(inv.projectedRetailCents).toBe(80000);
+    // partner money is tracked, never treated as sales proceeds
+    expect(inv.partnerPaymentInCents).toBe(20000);
+    expect(inv.netProceedsCents).toBe(90000);
+    expect(reconcileCosts(inv, computed).differenceCents).toBe(0);
+  });
+
+  it("linking a product after its historical sale picks up the sale", () => {
+    const computed = computeItems({
+      items: [item({ id: "late", product_id: "p5", purchase_currency: "USD", purchase_price_original: 100, exchange_rate: 1 })],
+      batches: [], products: [product({ id: "p5", status: "sold" })], expenses: [],
+      attribution: new Map([["p5", sale("p5", 30000, "2025-12-01T00:00:00Z")]]), pricing: NO_SELLING, today: TODAY,
+    });
+    expect(computed[0].realizedMerchandiseCents).toBe(30000);
+    expect(computed[0].status).toBe("sold");
+  });
+
+  it("write-offs move cost out of remaining inventory and into realized loss; supplier refunds recover capital", () => {
+    const computed = computeItems({
+      items: [item({ id: "w", purchase_currency: "USD", purchase_price_original: 200, exchange_rate: 1, disposition: "returned_to_supplier", disposition_date: "2026-03-01", disposition_recovery_usd: 150 })],
+      batches: [], products: [], expenses: [], attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    const [inv] = computeInvestments([], computed, NO_SELLING, TODAY);
+    expect(inv.remainingCostCents).toBe(0);
+    expect(inv.writtenOffCents).toBe(20000);
+    expect(inv.realizedContributionCents).toBe(15000 - 20000);
+    expect(inv.recovery.cumulativeCents).toBe(15000);
+    expect(reconcileCosts(inv, computed).differenceCents).toBe(0);
+  });
+
+  it("product system stays authoritative for availability", () => {
+    expect(deriveStatus(item({ id: "a", product_id: "p" }), product({ id: "p", status: "available" }), undefined)).toBe("listed");
+    expect(deriveStatus(item({ id: "a", product_id: "p" }), product({ id: "p", status: "reserved" }), undefined)).toBe("reserved");
+    expect(deriveStatus(item({ id: "a", product_id: "p" }), product({ id: "p", is_published: false }), undefined)).toBe("unlisted");
+    expect(deriveStatus(item({ id: "a" }), undefined, undefined)).toBe("purchased");
+    expect(deriveStatus(item({ id: "a", archived_at: "2026-01-01" }), product({ id: "p", status: "sold" }), undefined)).toBe("archived");
+  });
+
+  it("portfolio margin is revenue-weighted, not an average of percentages", () => {
+    const items = [
+      item({ id: "a", product_id: "pa", purchase_currency: "USD", purchase_price_original: 10, exchange_rate: 1 }),
+      item({ id: "b", product_id: "pb", purchase_currency: "USD", purchase_price_original: 900, exchange_rate: 1 }),
+    ];
+    const products = [product({ id: "pa", status: "sold" }), product({ id: "pb", status: "sold" })];
+    const computed = computeItems({
+      items, batches: [], products, expenses: [], pricing: NO_SELLING, today: TODAY,
+      attribution: new Map([["pa", sale("pa", 10000, "2026-02-01")], ["pb", sale("pb", 100000, "2026-02-01")]]),
+    });
+    const agg = aggregate(computeInvestments([], computed, NO_SELLING, TODAY));
+    // (90 + 100) / (100 + 1000) = 17.27%, not mean(90%, 10%) = 50%
+    expect(agg.realizedGrossMarginPct).toBeCloseTo((19000 / 110000) * 100, 8);
+    expect(agg.recoveredCount).toBe(2);
+  });
+
+  it("trip break-even: inventory-only vs. full trip including travel; personal share excluded", () => {
+    const computed = computeItems({
+      items: [item({ id: "t1", product_id: "pt", sourcing_trip_id: "trip", purchase_currency: "USD", purchase_price_original: 1000, exchange_rate: 1 })],
+      batches: [], products: [product({ id: "pt", status: "sold" })], expenses: [], pricing: NO_SELLING, today: TODAY,
+      attribution: new Map([["pt", sale("pt", 120000, "2026-02-01")]]),
+    });
+    const inv = computeInvestments([], computed, NO_SELLING, TODAY);
+    const [trip] = computeTrips(
+      [{ id: "trip", name: "China", trip_code: null, start_date: "2026-01-01", end_date: "2026-01-10", countries: ["CN"], status: "completed", archived_at: null }],
+      inv, computed,
+      [{ id: "e", sourcing_trip_id: "trip", expense_date: "2026-01-02", amount_usd: 600, deductible_amount_usd: 300, trip_expense_type: "accommodation" }],
+      TODAY
+    );
+    expect(trip.travelExpenseCents).toBe(30000);
+    expect(trip.personalPortionCents).toBe(30000);
+    expect(trip.inventoryRecovery.recovered).toBe(true);
+    expect(trip.fullTripRecovery.recovered).toBe(false);
+    expect(trip.totalTripInvestmentCents).toBe(130000);
+  });
+
+  it("aging buckets and stagnant detection", () => {
+    expect(agingBucket(0)).toBe("0-30");
+    expect(agingBucket(31)).toBe("31-60");
+    expect(agingBucket(400)).toBe("365+");
+    expect(median([5, 1, 3, 2])).toBe(2.5);
+    const computed = computeItems({
+      items: [
+        item({ id: "old", product_id: "po", purchase_date: "2025-01-01", purchase_currency: "USD", purchase_price_original: 500, exchange_rate: 1 }),
+        item({ id: "new", purchase_date: "2026-05-20", purchase_currency: "USD", purchase_price_original: 50, exchange_rate: 1 }),
+      ],
+      batches: [], products: [product({ id: "po", published_at: "2025-02-01T00:00:00Z" })], expenses: [],
+      attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    const a = agingReport(computed);
+    expect(a.unsoldCostCents).toBe(55000);
+    expect(a.stagnantItemIds).toEqual(["old"]);
+    expect(a.byPurchaseAge.find((b) => b.key === "365+")?.costCents).toBe(50000);
+    expect(a.unlistedCount).toBe(1);
+  });
+});
+
+// ── Bulk import parsing & CSV safety ───────────────────────────────────────
+
+import { parseImport, parseGrid } from "@/lib/inventory-investments/parse";
+import { itemsCsv } from "@/lib/inventory-investments/csv";
+
+describe("bulk import parsing", () => {
+  it("parses tab-separated paste with aliases in any column order", () => {
+    const p = parseImport("Price\tName\tCurrency\tCert\n1,200\tLavender bangle\tcny\tNGTC-1\n800\tPendant\tVND\t");
+    expect(p.missingRequired).toEqual([]);
+    expect(p.rows).toEqual([
+      { purchase_price_original: "1,200", item_name: "Lavender bangle", purchase_currency: "CNY", certificate_id: "NGTC-1" },
+      { purchase_price_original: "800", item_name: "Pendant", purchase_currency: "VND" },
+    ]);
+  });
+
+  it("handles quoted CSV fields with commas, quotes and newlines", () => {
+    const g = parseGrid('item_name,notes\n"Bangle, 56mm","said ""icy""\nline two"\n');
+    expect(g).toEqual([["item_name", "notes"], ["Bangle, 56mm", 'said "icy"\nline two']]);
+  });
+
+  it("reports missing required and unknown columns", () => {
+    const p = parseImport("foo,item_name\nx,y");
+    expect(p.missingRequired).toEqual(["purchase_price_original"]);
+    expect(p.unknownColumns).toEqual(["foo"]);
+  });
+});
+
+describe("CSV export safety", () => {
+  it("escapes formula-looking text so spreadsheets don't execute it", () => {
+    const computed = computeItems({
+      items: [item({ id: "x", item_name: "=HYPERLINK(\"http://evil\")", purchase_currency: "USD", purchase_price_original: 10, exchange_rate: 1 })],
+      batches: [], products: [], expenses: [], attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    const csv = itemsCsv(computed);
+    expect(csv).toContain(`"'=HYPERLINK(""http://evil"")"`);
+    expect(csv).not.toMatch(/,=HYPERLINK/);
+  });
+});
+
+describe("COGS completeness", () => {
+  it("flags a supplier batch whose sold units carry no allocated cost", () => {
+    const b = batch({ id: "b", total_batch_cost_usd: 1000, item_count: 2 });
+    const computed = computeItems({
+      items: [item({ id: "i1", batch_id: "b", product_id: "p1", assigned_inventory_cost_usd: 0 })],
+      batches: [b], products: [product({ id: "p1", status: "sold" })], expenses: [], pricing: NO_SELLING, today: TODAY,
+      attribution: new Map([["p1", { productId: "p1", grossMerchandiseCents: 50000, realizedMerchandiseCents: 50000, feeAdjustmentCents: 0, netProceedsCents: 50000, firstSaleDate: "2026-02-01", lastSaleDate: "2026-02-01", saleCount: 1, incomplete: false, events: [] }]]),
+    });
+    const inv = computeInvestments([b], computed, NO_SELLING, TODAY);
+    expect(inv[0].cogsUnderstated).toBe(true);
+    expect(aggregate(inv).cogsUnderstatedCount).toBe(1);
+  });
+});

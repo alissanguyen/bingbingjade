@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { isCurrency, validateExchangeRate } from "@/lib/inventory-investments/money";
+import { auditInventory } from "@/lib/inventory-investments/service";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +48,34 @@ export async function POST(req: NextRequest) {
     item_count:            body.item_count != null ? (Number(body.item_count) || null) : null,
   };
 
+  // Inventory Investments fields (migration_134). Omitted → DB defaults,
+  // so existing callers keep creating supplier batches exactly as before.
+  const sourcingType = body.sourcing_type ?? "supplier_batch";
+  if (sourcingType !== "supplier_batch" && sourcingType !== "self_sourced_batch") {
+    return NextResponse.json({ error: "Invalid sourcing_type." }, { status: 400 });
+  }
+  insert.sourcing_type = sourcingType;
+  for (const k of ["sourcing_trip_id", "description", "country", "purchase_date_end"] as const) {
+    if (k in body) insert[k] = (typeof body[k] === "string" ? (body[k] as string).trim() : body[k]) || null;
+  }
+  if (body.default_currency != null && body.default_currency !== "") {
+    if (!isCurrency(body.default_currency)) return NextResponse.json({ error: "Unsupported currency." }, { status: 400 });
+    insert.default_currency = body.default_currency;
+  }
+  if (body.default_exchange_rate != null && body.default_exchange_rate !== "") {
+    const err = validateExchangeRate(body.default_exchange_rate);
+    if (err) return NextResponse.json({ error: err }, { status: 400 });
+    insert.default_exchange_rate = Number(body.default_exchange_rate);
+  }
+  if (body.shared_expense_allocation_method) {
+    if (!["equal", "proportional", "manual"].includes(String(body.shared_expense_allocation_method))) {
+      return NextResponse.json({ error: "Invalid allocation method." }, { status: 400 });
+    }
+    insert.shared_expense_allocation_method = body.shared_expense_allocation_method;
+  }
+  // A self-sourced batch's goods cost is the sum of its items — never typed in.
+  if (sourcingType === "self_sourced_batch") insert.goods_cost_usd = 0;
+
   const { data, error } = await supabaseAdmin
     .from("inventory_batches")
     .insert(insert)
@@ -53,5 +83,6 @@ export async function POST(req: NextRequest) {
     .single();
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  await auditInventory("inventory_batch.created", "inventory_batch", data.id, null, data);
   return NextResponse.json({ batch: data }, { status: 201 });
 }

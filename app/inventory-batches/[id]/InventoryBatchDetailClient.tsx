@@ -4,6 +4,9 @@ import { useState, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { productSlug } from "@/lib/slug";
+import type { CostReconciliation, InvestmentSummary } from "@/lib/inventory-investments/metrics";
+import { InvestmentsNav } from "@/app/inventory-investments/_components/InvestmentsNav";
+import { Kpi, KpiGrid, RecoveryKpis, RecoveryTimeline, IncompleteNote, fmtCents, fmtPct } from "@/app/inventory-investments/_components/ui";
 
 interface BatchItem {
   id: string;
@@ -93,12 +96,15 @@ export function InventoryBatchDetailClient({
   revenue,
   soldCount,
   totalCount,
+  performance,
 }: {
   batch: Batch;
   items: BatchItem[];
   revenue: number;
   soldCount: number;
   totalCount: number;
+  /** Inventory Investments engine output (capital recovery + realized profitability). */
+  performance?: { inv: InvestmentSummary; reconciliation: CostReconciliation } | null;
 }) {
   const [batch, setBatch] = useState(initialBatch);
   const [items, setItems] = useState(initialItems);
@@ -193,7 +199,11 @@ export function InventoryBatchDetailClient({
     setDeleting(true);
     try {
       const res = await fetch(`/api/admin/inventory-batches/${batch.id}`, { method: "DELETE" });
-      if (!res.ok) { showToast("err", "Delete failed."); return; }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast("err", data.error ?? "Delete failed.");
+        return;
+      }
       window.location.href = "/inventory-batches";
     } finally {
       setDeleting(false);
@@ -355,10 +365,12 @@ export function InventoryBatchDetailClient({
 
       <div className="mx-auto max-w-4xl px-4 sm:px-6 py-8">
 
+        <InvestmentsNav title="Supplier Batch" />
+
         {/* Back */}
         <Link href="/inventory-batches" className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 mb-5 transition-colors">
           <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-          All Batches
+          All Supplier Batches
         </Link>
 
         {/* Header */}
@@ -557,7 +569,7 @@ export function InventoryBatchDetailClient({
               </div>
             )}
             <div className="flex justify-between text-sm border-t border-gray-100 dark:border-gray-800 pt-1.5 mt-1.5">
-              <span className="text-gray-600 dark:text-gray-300 font-medium">Gross Profit</span>
+              <span className="text-gray-600 dark:text-gray-300 font-medium" title="Sales revenue minus the ENTIRE batch cost (sold and unsold items). This is a capital-recovery view, not profit on what has sold. See Capital Recovery & Realized Profitability below.">Revenue vs. Total Batch Cost</span>
               <span className={`font-semibold ${grossProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>{fmtUSD(grossProfit)}</span>
             </div>
 
@@ -577,13 +589,39 @@ export function InventoryBatchDetailClient({
                   </div>
                 )}
                 <div className="flex justify-between text-sm border-t border-gray-100 dark:border-gray-800 pt-1.5 mt-1.5">
-                  <span className="text-gray-600 dark:text-gray-300 font-medium">Net Profit</span>
+                  <span className="text-gray-600 dark:text-gray-300 font-medium">Net after Partner Payments</span>
                   <span className={`font-semibold ${netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>{fmtUSD(netProfit)}</span>
                 </div>
               </>
             )}
           </div>
         </div>
+
+        {performance && (
+          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4 mb-5 space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Capital Recovery &amp; Realized Profitability</h2>
+              <IncompleteNote show={performance.inv.incomplete} />
+            </div>
+            <RecoveryKpis r={performance.inv.recovery} />
+            <RecoveryTimeline r={performance.inv.recovery} purchaseDate={batch.purchase_date} />
+            <KpiGrid cols={4}>
+              <Kpi label="Realized Merchandise" value={fmtCents(performance.inv.realizedMerchandiseCents)} sub="after discounts & refunds, ex. tax" />
+              <Kpi label="Realized COGS" value={fmtCents(performance.inv.realizedCogsCents)} sub={performance.inv.cogsUnderstated ? "understated: allocate the batch cost to items" : "assigned cost of sold items"} tone={performance.inv.cogsUnderstated ? "warn" : null} />
+              <Kpi label="Realized Gross Profit" value={fmtCents(performance.inv.realizedGrossProfitCents)} sub={`${fmtPct(performance.inv.realizedGrossMarginPct)} margin`} tone={performance.inv.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
+              <Kpi label="Realized Contribution" value={fmtCents(performance.inv.realizedContributionCents)} sub="net proceeds − COGS − item expenses" tone={performance.inv.realizedContributionCents >= 0 ? "good" : "bad"} />
+              <Kpi label="Remaining at Cost" value={fmtCents(performance.inv.remainingCostCents)} sub="unsold items" />
+              <Kpi label="Unallocated Cost" value={fmtCents(performance.inv.unallocatedCents)} tone={Math.abs(performance.inv.unallocatedCents) > 100 ? "warn" : null} />
+              <Kpi label="Projected Retail" value={fmtCents(performance.inv.projectedRetailCents)} sub="projected" />
+              <Kpi label="Projected Contribution" value={fmtCents(performance.inv.projectedContributionCents)} sub="projected" />
+            </KpiGrid>
+            <p className="text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+              Cost reconciliation: {fmtCents(performance.reconciliation.investmentCents)} = sold {fmtCents(performance.reconciliation.soldCents)} + held {fmtCents(performance.reconciliation.heldCents)} + written off {fmtCents(performance.reconciliation.disposedCents)} + unallocated {fmtCents(performance.reconciliation.unallocatedCents)}
+              {performance.reconciliation.differenceCents === 0 ? " ✓" : ` · difference ${fmtCents(performance.reconciliation.differenceCents)}`}
+              . Partner payments are shown above and never count as sales proceeds.
+            </p>
+          </div>
+        )}
 
         {/* Missing items banner */}
         {missingItemCount > 0 && (

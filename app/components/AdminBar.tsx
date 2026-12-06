@@ -98,7 +98,7 @@ export function AdminBar({
     { href: "/accounting-admin", label: "Finance Snapshot" },
     { href: "/full-detailed-accounting", label: "Full Accounting Details" },
     { href: "/sales-tax-reports", label: "Sales & Tax Reports" },
-    { href: "/inventory-batches", label: "Inventory Batches" },
+    { href: "/inventory-investments", label: "Inventory Investments" },
     { href: "/store-credits-admin", label: "Store Credits" },
   ];
 

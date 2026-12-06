@@ -1,0 +1,185 @@
+/**
+ * Inventory Investments API — authorization, validation, idempotency, and
+ * migration security checks.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
+import fs from "node:fs";
+import path from "node:path";
+
+// Chainable Supabase mock: every builder method returns the builder; awaiting
+// it (or .single()/.maybeSingle()) resolves to the result registered for
+// "table:op". Records every call so tests can assert nothing was written.
+type Result = { data: unknown; error: unknown; count?: number };
+const results = new Map<string, Result>();
+const calls: { table: string; op: string; payload?: unknown }[] = [];
+function builder(table: string) {
+  let op = "select";
+  const b: Record<string, unknown> = {};
+  const resolve = () => Promise.resolve(results.get(`${table}:${op}`) ?? { data: null, error: null });
+  for (const m of ["select", "eq", "neq", "in", "is", "not", "or", "ilike", "order", "limit", "range", "gte", "lte"]) {
+    b[m] = (...args: unknown[]) => { if (m === "select" && op === "select") calls.push({ table, op: "select", payload: args[0] }); return b; };
+  }
+  for (const m of ["insert", "update", "delete", "upsert"]) {
+    b[m] = (payload?: unknown) => { op = m; calls.push({ table, op: m, payload }); return b; };
+  }
+  b.single = resolve;
+  b.maybeSingle = resolve;
+  b.then = (ok: (v: Result) => unknown, err: (e: unknown) => unknown) => resolve().then(ok, err);
+  return b;
+}
+vi.mock("@/lib/supabase-admin", () => ({
+  supabaseAdmin: {
+    from: (table: string) => builder(table),
+    storage: { from: () => ({ createSignedUploadUrl: () => Promise.resolve({ data: { signedUrl: "https://signed" }, error: null }) }) },
+  },
+}));
+vi.mock("@/lib/audit", () => ({ logAudit: vi.fn() }));
+// generateReport (export route) pulls in server-only modules; not exercised here.
+vi.mock("server-only", () => ({}));
+let mockSession: unknown = null;
+vi.mock("@/lib/approved-auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/approved-auth")>();
+  return { ...actual, getSessionUser: () => Promise.resolve(mockSession) };
+});
+
+const items = await import("@/app/api/admin/inventory-investments/items/route");
+const item = await import("@/app/api/admin/inventory-investments/items/[id]/route");
+const itemExpenses = await import("@/app/api/admin/inventory-investments/items/[id]/expenses/route");
+const trips = await import("@/app/api/admin/inventory-investments/trips/route");
+const trip = await import("@/app/api/admin/inventory-investments/trips/[id]/route");
+const tripExpenses = await import("@/app/api/admin/inventory-investments/trips/[id]/expenses/route");
+const settings = await import("@/app/api/admin/inventory-investments/settings/route");
+const search = await import("@/app/api/admin/inventory-investments/product-search/route");
+const docs = await import("@/app/api/admin/inventory-investments/documents/route");
+const doc = await import("@/app/api/admin/inventory-investments/documents/[id]/route");
+const exportRoute = await import("@/app/api/admin/inventory-investments/export/route");
+
+const req = (method: string, body?: unknown, url = "http://localhost/api/x") =>
+  new NextRequest(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "Content-Type": "application/json" } });
+const ctx = { params: Promise.resolve({ id: "00000000-0000-4000-8000-000000000001" }) };
+const ADMIN = { type: "admin" };
+const PARTNER = { type: "approved", user: { id: "p1", role: "partner", email: "p@x.com", full_name: "P", access_level: "senior" } };
+
+beforeEach(() => {
+  results.clear();
+  calls.length = 0;
+  mockSession = null;
+});
+
+describe("authorization — every endpoint is admin-only", () => {
+  const endpoints: [string, () => Promise<Response>][] = [
+    ["POST items", () => items.POST(req("POST", { rows: [] }))],
+    ["PATCH item", () => item.PATCH(req("PATCH", {}), ctx)],
+    ["DELETE item", () => item.DELETE(req("DELETE"), ctx)],
+    ["POST item expense", () => itemExpenses.POST(req("POST", {}), ctx)],
+    ["DELETE item expense", () => itemExpenses.DELETE(req("DELETE", undefined, "http://localhost/x?expenseId=e"), ctx)],
+    ["POST trip", () => trips.POST(req("POST", { name: "x" }))],
+    ["PATCH trip", () => trip.PATCH(req("PATCH", { name: "x" }), ctx)],
+    ["DELETE trip", () => trip.DELETE(req("DELETE"), ctx)],
+    ["POST trip expense", () => tripExpenses.POST(req("POST", {}), ctx)],
+    ["DELETE trip expense", () => tripExpenses.DELETE(req("DELETE", undefined, "http://localhost/x?expenseId=e"), ctx)],
+    ["PATCH settings", () => settings.PATCH(req("PATCH", { cny_per_usd: 7 }))],
+    ["GET product search", () => search.GET(req("GET", undefined, "http://localhost/x?q=bangle"))],
+    ["POST document", () => docs.POST(req("POST", {}))],
+    ["GET document", () => doc.GET(req("GET"), ctx)],
+    ["DELETE document", () => doc.DELETE(req("DELETE"), ctx)],
+    ["GET export", () => exportRoute.GET(req("GET", undefined, "http://localhost/x?kind=items"))],
+  ];
+
+  for (const [name, call] of endpoints) {
+    it(`${name}: anonymous → 401, no data touched`, async () => {
+      const res = await call();
+      expect(res.status).toBe(401);
+      expect(calls).toEqual([]);
+    });
+    it(`${name}: partner session → 401`, async () => {
+      mockSession = PARTNER;
+      const res = await call();
+      expect(res.status).toBe(401);
+      expect(calls).toEqual([]);
+    });
+  }
+});
+
+describe("bulk item creation", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    client_row_id: "11111111-1111-4111-8111-111111111111", item_name: "Lavender bangle", purchase_price_original: "1200",
+    purchase_currency: "CNY", exchange_rate: "6.45", purchase_date: "2026-11-12", ...over,
+  });
+
+  it("rejects the whole submission when any row is invalid — nothing is inserted", async () => {
+    mockSession = ADMIN;
+    const res = await items.POST(req("POST", { rows: [row(), row({ client_row_id: "22222222-2222-4222-8222-222222222222", exchange_rate: "-1" })] }));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.rowErrors).toEqual([{ index: 1, errors: expect.arrayContaining([expect.stringMatching(/greater than zero/)]) }]);
+    expect(calls.filter((c) => c.op === "insert")).toEqual([]);
+  });
+
+  it("is idempotent: rows already saved by an earlier attempt aren't inserted again", async () => {
+    mockSession = ADMIN;
+    results.set("inventory_batch_items:select", { data: [{ id: "x", client_row_id: "11111111-1111-4111-8111-111111111111" }], error: null });
+    const res = await items.POST(req("POST", { rows: [row()] }));
+    expect(res.status).toBe(201);
+    expect((await res.json()).skippedExisting).toBe(1);
+    expect(calls.filter((c) => c.op === "insert")).toEqual([]);
+  });
+
+  it("stores the original amount, currency and historical rate with the mirrored USD cost", async () => {
+    mockSession = ADMIN;
+    results.set("inventory_batch_items:insert", { data: [{ id: "new", inventory_code: "INV-000001", client_row_id: "11111111-1111-4111-8111-111111111111" }], error: null });
+    const res = await items.POST(req("POST", { rows: [row()] }));
+    expect(res.status).toBe(201);
+    const insert = calls.find((c) => c.op === "insert" && c.table === "inventory_batch_items");
+    expect(insert?.payload).toEqual([expect.objectContaining({
+      purchase_price_original: 1200, purchase_currency: "CNY", exchange_rate: 6.45, assigned_inventory_cost_usd: 186.05,
+    })]);
+  });
+
+  it("refuses to link a product that already backs another inventory record", async () => {
+    mockSession = ADMIN;
+    results.set("products:select", { data: [{ id: "prod1", public_id: "ABC123" }], error: null });
+    results.set("inventory_batch_items:select", { data: [{ id: "other", product_id: "prod1", inventory_code: "INV-000009", batch_id: null }], error: null });
+    const res = await items.POST(req("POST", { rows: [row({ product_public_id: "ABC123" })] }));
+    expect(res.status).toBe(409);
+    expect(calls.filter((c) => c.op === "insert")).toEqual([]);
+  });
+});
+
+describe("validation", () => {
+  it("settings rejects zero / negative exchange rates", async () => {
+    mockSession = ADMIN;
+    expect((await settings.PATCH(req("PATCH", { cny_per_usd: 0 }))).status).toBe(400);
+    expect((await settings.PATCH(req("PATCH", { vnd_per_usd: -25000 }))).status).toBe(400);
+    expect(calls.filter((c) => c.op === "update")).toEqual([]);
+  });
+
+  it("documents reject executable / unexpected file types", async () => {
+    mockSession = ADMIN;
+    const res = await docs.POST(req("POST", { entity_type: "item", entity_id: "x", file_name: "evil.html", content_type: "text/html", size_bytes: 10 }));
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("migration_134 security", () => {
+  const sql = fs.readFileSync(path.join(process.cwd(), "supabase/migration_134.sql"), "utf8")
+    .split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+
+  it("enables RLS (service-role only) on every new table", () => {
+    const tables = [...sql.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+)/g)].map((m) => m[1]);
+    expect(tables.length).toBeGreaterThan(0);
+    for (const t of tables) {
+      expect(sql).toMatch(new RegExp(`ALTER TABLE public\\.${t} ENABLE ROW LEVEL SECURITY`));
+      expect(sql).toMatch(new RegExp(`ON public\\.${t} USING \\(false\\) WITH CHECK \\(false\\)`));
+    }
+  });
+
+  it("creates the documents bucket as private", () => {
+    expect(sql).toMatch(/VALUES \('inventory-documents', 'inventory-documents', false\)/);
+  });
+
+  it("is additive: no DROP TABLE / DROP COLUMN / DELETE outside the commented rollback", () => {
+    expect(sql).not.toMatch(/\bDROP TABLE\b|\bDROP COLUMN\b|\bDELETE FROM\b|\bTRUNCATE\b/i);
+  });
+});

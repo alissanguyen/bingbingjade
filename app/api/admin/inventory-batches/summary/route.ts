@@ -25,9 +25,13 @@ export async function GET(req: NextRequest) {
     if (period === "1y") cutoff.setFullYear(cutoff.getFullYear() - 1);
   }
 
-  const { data: allBatches } = await supabaseAdmin
+  // Optional ?sourcing_type= filter (migration_134). Omitted → all batches, as before.
+  const sourcingType = req.nextUrl.searchParams.get("sourcing_type");
+  let batchQuery = supabaseAdmin
     .from("inventory_batches")
     .select("id, total_batch_cost_usd, item_count, purchase_date, created_at");
+  if (sourcingType === "supplier_batch" || sourcingType === "self_sourced_batch") batchQuery = batchQuery.eq("sourcing_type", sourcingType);
+  const { data: allBatches } = await batchQuery;
 
   const batches = (allBatches ?? []).filter((b) => {
     if (!cutoff) return true;
