@@ -51,7 +51,7 @@ const STATUS_GROUP: Record<StatusFilter, (s: ItemStatus, archived: boolean) => b
 export function ItemsClient({ rows, trips, settings, existingCertificates, openEntry }: {
   rows: ItemRow[];
   trips: { id: string; name: string }[];
-  settings: { cnyPerUsd: number; vndPerUsd: number };
+  settings: { cnyPerUsd: number; vndPerUsd: number; fixedSellingUsd?: number };
   existingCertificates: string[];
   openEntry: boolean;
 }) {

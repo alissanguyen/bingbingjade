@@ -1,6 +1,9 @@
 "use client";
 
 import { useState, useRef } from "react";
+import { useRouter } from "next/navigation";
+import { ProductLinker } from "@/app/inventory-investments/_components/ProductLinker";
+import { allocateCents } from "@/lib/inventory-investments/money";
 import Link from "next/link";
 import Image from "next/image";
 import { productSlug } from "@/lib/slug";
@@ -17,6 +20,11 @@ interface BatchItem {
   notes: string | null;
   certificate_id: string | null;
   created_at: string;
+  item_name?: string | null;
+  planned_retail_price_usd?: number | null;
+  inventory_code?: string | null;
+  /** Product ever published (linking alone is not publishing). */
+  isPublished?: boolean;
   productName: string | null;
   productPublicId: string | null;
   productSku: string | null;
@@ -97,7 +105,10 @@ export function InventoryBatchDetailClient({
   soldCount,
   totalCount,
   performance,
+  defaultItemExpenseUsd = 20,
 }: {
+  /** Configured default selling expense for new units (estimated shipping + packaging). */
+  defaultItemExpenseUsd?: number;
   batch: Batch;
   items: BatchItem[];
   revenue: number;
@@ -106,7 +117,21 @@ export function InventoryBatchDetailClient({
   /** Inventory Investments engine output (capital recovery + realized profitability). */
   performance?: { inv: InvestmentSummary; reconciliation: CostReconciliation } | null;
 }) {
+  const router = useRouter();
   const [batch, setBatch] = useState(initialBatch);
+  const defaultExpense = String(defaultItemExpenseUsd);
+  const blankItemForm = () => ({ product_id: "", assigned_inventory_cost_usd: "", item_expense_usd: defaultExpense, allocation_method: "proportional", notes: "", certificate_id: "", item_name: "", planned_retail_price_usd: "" });
+
+  // Line-item editing (modal), selection + bulk actions, bulk add
+  const [editItem, setEditItem] = useState<BatchItem | null>(null);
+  const [editItemForm, setEditItemForm] = useState<Record<string, string>>({});
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkExpense, setBulkExpense] = useState("");
+  const [bulkMethod, setBulkMethod] = useState("");
+  const [showBulkAdd, setShowBulkAdd] = useState(false);
+  const [bulkCerts, setBulkCerts] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [items, setItems] = useState(initialItems);
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState<Record<string, string>>({});
@@ -116,14 +141,7 @@ export function InventoryBatchDetailClient({
 
   // Add item form
   const [showAddItem, setShowAddItem] = useState(false);
-  const [itemForm, setItemForm] = useState({
-    product_id: "",
-    assigned_inventory_cost_usd: "",
-    item_expense_usd: "",
-    allocation_method: "manual",
-    notes: "",
-    certificate_id: "",
-  });
+  const [itemForm, setItemForm] = useState(blankItemForm);
   const [savingItem, setSavingItem] = useState(false);
 
   // Inline certificate ID editing
@@ -254,17 +272,21 @@ export function InventoryBatchDetailClient({
         body: JSON.stringify({
           product_id: itemForm.product_id || null,
           assigned_inventory_cost_usd: parseFloat(itemForm.assigned_inventory_cost_usd || "0") || 0,
-          item_expense_usd: parseFloat(itemForm.item_expense_usd || "0") || 0,
+          // Blank → server default; an explicit 0 stays 0.
+          item_expense_usd: itemForm.item_expense_usd === "" ? undefined : parseFloat(itemForm.item_expense_usd) || 0,
           allocation_method: itemForm.allocation_method,
           notes: itemForm.notes || null,
           certificate_id: itemForm.certificate_id.trim(),
+          item_name: itemForm.item_name.trim() || null,
+          planned_retail_price_usd: itemForm.planned_retail_price_usd === "" ? undefined : parseFloat(itemForm.planned_retail_price_usd),
         }),
       });
       const data = await res.json();
       if (!res.ok) { showToast("err", data.error ?? "Failed to add item."); return; }
       setItems((prev) => [...prev, data.item]);
       setShowAddItem(false);
-      setItemForm({ product_id: "", assigned_inventory_cost_usd: "", item_expense_usd: "", allocation_method: "manual", notes: "", certificate_id: "" });
+      setItemForm(blankItemForm());
+      router.refresh();
       setSearchQuery("");
       showToast("ok", "Item added.");
     } finally {
@@ -297,11 +319,19 @@ export function InventoryBatchDetailClient({
     showToast("ok", "Expense saved.");
   }
 
-  async function handleCalculateAllocated() {
+  async function handleCalculateAllocated(partial = false) {
     setIsCalculating(true);
     try {
-      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/allocate`, { method: "POST" });
+      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/allocate${partial ? "?partial=1" : ""}`, { method: "POST" });
       const data = await res.json();
+      if (res.status === 409 && data.code === "unpriced" && !partial) {
+        const names = (data.unpriced ?? []).slice(0, 6).map((u: { label: string }) => u.label).join(", ");
+        if (confirm(`${data.error}\n${names}${(data.unpriced?.length ?? 0) > 6 ? "…" : ""}\n\nLink products or set planned retail prices to include them.\n\nOr allocate the batch cost across the priced items only? The unpriced items stay "allocation pending" at $0, and the priced items absorb the whole cost until you recalculate.`)) {
+          setIsCalculating(false);
+          return handleCalculateAllocated(true);
+        }
+        return;
+      }
       if (!res.ok) { showToast("err", data.error ?? "Allocation failed."); return; }
       const updatedMap = new Map<string, number>(
         (data.items ?? []).map((i: { id: string; assigned_inventory_cost_usd: number }) => [i.id, i.assigned_inventory_cost_usd])
@@ -311,9 +341,124 @@ export function InventoryBatchDetailClient({
           updatedMap.has(item.id) ? { ...item, assigned_inventory_cost_usd: updatedMap.get(item.id)! } : item
         )
       );
-      showToast("ok", `Allocated costs for ${data.items?.length ?? 0} proportional item${data.items?.length === 1 ? "" : "s"}.`);
+      showToast("ok", `Allocated costs for ${data.items?.length ?? 0} proportional item${data.items?.length === 1 ? "" : "s"}${data.pendingIds?.length ? ` (${data.pendingIds.length} still pending)` : ""}.`);
+      router.refresh();
     } finally {
       setIsCalculating(false);
+    }
+  }
+
+  function openEdit(item: BatchItem) {
+    setEditItem(item);
+    setEditItemForm({
+      item_name: item.item_name ?? "",
+      certificate_id: item.certificate_id ?? "",
+      allocation_method: item.allocation_method,
+      assigned_inventory_cost_usd: String(item.assigned_inventory_cost_usd ?? 0),
+      item_expense_usd: String(item.item_expense_usd ?? 0),
+      planned_retail_price_usd: item.planned_retail_price_usd != null ? String(item.planned_retail_price_usd) : "",
+      notes: item.notes ?? "",
+    });
+  }
+
+  /** PATCH one line item in place; merges the returned row (no re-create, same inventory id). */
+  async function patchItem(itemId: string, body: Record<string, unknown>, okMsg: string) {
+    const res = await fetch(`/api/admin/inventory-batches/${batch.id}/items/${itemId}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast("err", data.error ?? "Save failed."); return null; }
+    const updated = { ...data.item, isSold: data.item.isSold } as BatchItem;
+    setItems((prev) => prev.map((i) => (i.id === itemId ? { ...i, ...updated } : i)));
+    setEditItem((cur) => (cur && cur.id === itemId ? { ...cur, ...updated } : cur));
+    showToast("ok", okMsg);
+    router.refresh();
+    return updated;
+  }
+
+  async function saveEdit() {
+    if (!editItem) return;
+    const f = editItemForm;
+    if (!f.certificate_id.trim()) { showToast("err", "Certificate ID is required."); return; }
+    const body: Record<string, unknown> = {};
+    const num = (v: string) => (v.trim() === "" ? 0 : Number(v));
+    if ((editItem.item_name ?? "") !== f.item_name) body.item_name = f.item_name;
+    if ((editItem.certificate_id ?? "") !== f.certificate_id) body.certificate_id = f.certificate_id;
+    if (editItem.allocation_method !== f.allocation_method) body.allocation_method = f.allocation_method;
+    if (Number(editItem.assigned_inventory_cost_usd) !== num(f.assigned_inventory_cost_usd)) body.assigned_inventory_cost_usd = num(f.assigned_inventory_cost_usd);
+    if (Number(editItem.item_expense_usd) !== num(f.item_expense_usd)) body.item_expense_usd = num(f.item_expense_usd);
+    const planned = f.planned_retail_price_usd.trim() === "" ? null : Number(f.planned_retail_price_usd);
+    if ((editItem.planned_retail_price_usd ?? null) !== planned) body.planned_retail_price_usd = planned;
+    if ((editItem.notes ?? "") !== f.notes) body.notes = f.notes;
+    if (Object.keys(body).length === 0) { setEditItem(null); return; }
+    setSavingEdit(true);
+    try {
+      if (await patchItem(editItem.id, body, "Item saved.")) setEditItem(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function toggleSelected(id: string) {
+    setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  }
+
+  async function applyBulk(field: "item_expense_usd" | "allocation_method") {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    const value = field === "item_expense_usd" ? bulkExpense : bulkMethod;
+    if (value === "") { showToast("err", field === "item_expense_usd" ? "Enter an expense amount ($0 allowed)." : "Choose a method."); return; }
+    const next = field === "item_expense_usd" ? Number(value) : value;
+    if (field === "item_expense_usd" && (!Number.isFinite(next as number) || (next as number) < 0)) { showToast("err", "Expense must be zero or positive."); return; }
+    const sel = items.filter((i) => selected.has(i.id));
+    const differing = sel.filter((i) => (field === "item_expense_usd" ? Number(i.item_expense_usd) !== next : i.allocation_method !== next));
+    if (differing.length === 0) { showToast("ok", "Nothing to change."); return; }
+    const label = field === "item_expense_usd" ? `selling expense to ${fmtUSD(next as number)}` : `allocation method to ${ALLOC_LABELS[next as string] ?? next}`;
+    if (!confirm(`Set ${label} on ${differing.length} item${differing.length === 1 ? "" : "s"}? This overwrites their current values.`)) return;
+    setBulkBusy(true);
+    try {
+      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/items`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item_ids: differing.map((i) => i.id), [field]: next }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast("err", data.error ?? "Bulk update failed."); return; }
+      const byId = new Map((data.items ?? []).map((r: { id: string }) => [r.id, r]));
+      setItems((prev) => prev.map((i) => (byId.has(i.id) ? { ...i, ...(byId.get(i.id) as object) } : i)));
+      showToast("ok", `Updated ${data.items?.length ?? 0} item${data.items?.length === 1 ? "" : "s"}.`);
+      router.refresh();
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function handleBulkAdd() {
+    const rows = bulkCerts.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const [cert, ...rest] = l.split(/[,\t]/);
+      return { certificate_id: cert.trim(), item_name: rest.join(",").trim() || undefined };
+    });
+    if (rows.length === 0) { showToast("err", "Enter at least one certificate number."); return; }
+    const certs = rows.map((r) => r.certificate_id);
+    const dupes = certs.filter((c, i) => certs.indexOf(c) !== i);
+    const existing = new Set(items.map((i) => i.certificate_id));
+    const already = certs.filter((c) => existing.has(c));
+    if (dupes.length) { showToast("err", `Repeated certificate: ${[...new Set(dupes)].join(", ")}`); return; }
+    if (already.length && !confirm(`${already.length} certificate number(s) already in this batch (${already.slice(0, 5).join(", ")}). Add anyway?`)) return;
+    setBulkBusy(true);
+    try {
+      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/items`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: rows.map((r) => ({ ...r, client_row_id: crypto.randomUUID(), allocation_method: "proportional" })) }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast("err", data.error ?? "Bulk add failed — nothing was saved."); return; }
+      setItems((prev) => [...prev, ...(data.items ?? [])]);
+      setBulkCerts("");
+      setShowBulkAdd(false);
+      showToast("ok", `Added ${data.items?.length ?? 0} item${data.items?.length === 1 ? "" : "s"} (Proportional, ${fmtUSD(defaultItemExpenseUsd)} est. selling expense each).`);
+      router.refresh();
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -353,6 +498,24 @@ export function InventoryBatchDetailClient({
   const soldPct     = totalCount > 0 ? Math.round((soldCount / totalCount) * 100) : 0;
 
   const hasProportionalItems = items.some((i) => i.allocation_method === "proportional");
+
+  // Physical inventory is counted whether or not it's linked to a product.
+  const purchasedCount = Math.max(batch.item_count ?? 0, items.length);
+  const linkedCount = items.filter((i) => i.product_id).length;
+  const unlinkedCount = items.length - linkedCount;
+  const publishedCount = items.filter((i) => i.isPublished).length;
+  const soldItemCount = items.filter((i) => i.isSold).length;
+  const pctOf = (n: number) => (purchasedCount > 0 ? Math.round((n / purchasedCount) * 100) : 0);
+  // $0 assigned on a batch that has cost = allocation pending, not free.
+  const batchTotal = Number(batch.total_batch_cost_usd) || 0;
+  const isCostPending = (i: BatchItem) => batchTotal > 0 && Number(i.assigned_inventory_cost_usd) === 0;
+  const pendingItems = items.filter(isCostPending);
+  const missingUnits = Math.max(0, (batch.item_count ?? 0) - items.length);
+  const unallocatedCents = Math.max(0, Math.round(batchTotal * 100) - Math.round(items.reduce((s, i) => s + Number(i.assigned_inventory_cost_usd), 0) * 100));
+  const pendingShares = pendingItems.length + missingUnits > 0 ? allocateCents(unallocatedCents, Array.from({ length: pendingItems.length + missingUnits }, () => 1)) : [];
+  const pendingShareById = new Map(pendingItems.map((i, k) => [i.id, pendingShares[k] / 100]));
+  const pendingSellingTotal = items.filter((i) => !i.isSold).reduce((s, i) => s + Number(i.item_expense_usd ?? 0), 0);
+  const allSelected = items.length > 0 && items.every((i) => selected.has(i.id));
   const missingItemCount = batch.item_count && items.length < batch.item_count ? batch.item_count - items.length : 0;
 
   return (
@@ -564,7 +727,7 @@ export function InventoryBatchDetailClient({
             )}
             {pendingItemExpenses > 0 && (
               <div className="flex justify-between text-xs text-gray-400 dark:text-gray-500">
-                <span>Pending expenses (unsold items)</span>
+                <span>Pending est. selling expenses (unsold items)</span>
                 <span>− {fmtUSD(pendingItemExpenses)}</span>
               </div>
             )}
@@ -612,8 +775,8 @@ export function InventoryBatchDetailClient({
               <Kpi label="Realized COGS" value={fmtCents(performance.inv.realizedCogsCents)} sub={performance.inv.cogsUnderstated ? "understated: allocate the batch cost to items" : "assigned cost of sold items"} tone={performance.inv.cogsUnderstated ? "warn" : null} />
               <Kpi label="Realized Gross Profit" value={fmtCents(performance.inv.realizedGrossProfitCents)} sub={`${fmtPct(performance.inv.realizedGrossMarginPct)} margin`} tone={performance.inv.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
               <Kpi label="Realized Contribution" value={fmtCents(performance.inv.realizedContributionCents)} sub="net proceeds − COGS − item expenses" tone={performance.inv.realizedContributionCents >= 0 ? "good" : "bad"} />
-              <Kpi label="Remaining at Cost" value={fmtCents(performance.inv.remainingCostCents)} sub="unsold items" />
-              <Kpi label="Unallocated Cost" value={fmtCents(performance.inv.unallocatedCents)} tone={Math.abs(performance.inv.unallocatedCents) > 100 ? "warn" : null} />
+              <Kpi label="Capital Held" value={fmtCents(performance.inv.heldCapitalCents)} sub={performance.inv.heldCapitalCents !== performance.inv.remainingCostCents ? `${fmtCents(performance.inv.remainingCostCents)} allocated + ${fmtCents(performance.inv.heldCapitalCents - performance.inv.remainingCostCents)} unallocated` : "unsold items"} />
+              <Kpi label="Unallocated Cost" value={fmtCents(performance.inv.unallocatedCents)} tone={Math.abs(performance.inv.unallocatedCents) > 100 ? "warn" : null} sub={`avg ${fmtCents(performance.inv.avgAcquisitionCostCents)} / item · ${performance.inv.itemsCostPending} pending`} />
               <Kpi label="Projected Retail" value={fmtCents(performance.inv.projectedRetailCents)} sub="projected" />
               <Kpi label="Projected Contribution" value={fmtCents(performance.inv.projectedContributionCents)} sub="projected" />
             </KpiGrid>
@@ -630,8 +793,8 @@ export function InventoryBatchDetailClient({
           <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 mb-5 flex items-start gap-3">
             <svg className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
             <p className="text-sm text-amber-700 dark:text-amber-400">
-              <span className="font-semibold">{missingItemCount} product{missingItemCount === 1 ? "" : "s"} not yet added</span>
-              {" "}— batch was set to {batch.item_count} items but only {items.length} {items.length === 1 ? "has" : "have"} been linked.
+              <span className="font-semibold">{missingItemCount} item{missingItemCount === 1 ? "" : "s"} not yet recorded</span>
+              {" "}— the batch was set to {batch.item_count} items but only {items.length} {items.length === 1 ? "has" : "have"} been entered.
             </p>
           </div>
         )}
@@ -640,22 +803,91 @@ export function InventoryBatchDetailClient({
         <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
           <div className="px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3 flex-wrap">
             <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-              Products in Batch ({items.length})
+              Inventory in Batch ({items.length})
             </h2>
             <div className="flex items-center gap-3 flex-wrap">
               {hasProportionalItems && (
                 <button
                   type="button"
-                  onClick={handleCalculateAllocated}
+                  onClick={() => handleCalculateAllocated()}
                   disabled={isCalculating}
                   className="text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 transition-colors"
                 >
                   {isCalculating ? "Calculating…" : "Calculate Allocated Cost"}
                 </button>
               )}
-              <button onClick={() => { setShowAddItem(true); setSearchQuery(""); setItemForm({ product_id: "", assigned_inventory_cost_usd: "", item_expense_usd: "", allocation_method: "manual", notes: "", certificate_id: "" }); }} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">+ Add product</button>
+              <button onClick={() => { setShowBulkAdd((v) => !v); setShowAddItem(false); }} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">+ Add several</button>
+              <button onClick={() => { setShowAddItem(true); setShowBulkAdd(false); setSearchQuery(""); setItemForm(blankItemForm()); }} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">+ Add item</button>
             </div>
           </div>
+
+          {/* Physical inventory counts — independent of product links */}
+          <div className="px-5 py-3 border-b border-gray-100 dark:border-gray-800 space-y-2">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+              {[
+                ["Purchased", purchasedCount, null],
+                ["Linked", linkedCount, `${pctOf(linkedCount)}% linked`],
+                ["Unlinked", unlinkedCount, null],
+                ["Published", publishedCount, `${pctOf(publishedCount)}% listed`],
+                ["Sold", soldItemCount, `${pctOf(soldItemCount)}% sell-through`],
+                ["Pending sell. exp.", fmtUSD(pendingSellingTotal), "est., unsold items"],
+              ].map(([label, value, sub]) => (
+                <div key={label as string}>
+                  <p className="text-[10px] uppercase tracking-wide text-gray-400">{label}</p>
+                  <p className="text-sm font-semibold text-gray-900 dark:text-gray-100 tabular-nums">{value}</p>
+                  {sub && <p className="text-[10px] text-gray-400">{sub}</p>}
+                </div>
+              ))}
+            </div>
+            {unlinkedCount > 0 && (
+              <p className="rounded-lg border border-violet-200 dark:border-violet-900 bg-violet-50 dark:bg-violet-950/30 px-3 py-2 text-xs text-violet-700 dark:text-violet-300">
+                ⚠ {unlinkedCount} inventory item{unlinkedCount === 1 ? "" : "s"} not yet linked to a product. They still count as owned inventory. Use <strong>Link product</strong> on each row when the listing exists.
+              </p>
+            )}
+            {pendingItems.length > 0 && (
+              <p className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                Acquisition cost allocation pending for {pendingItems.length} item{pendingItems.length === 1 ? "" : "s"}: {fmtUSD(unallocatedCents / 100)} unallocated (about {fmtUSD(unallocatedCents / 100 / Math.max(1, pendingItems.length + missingUnits))} per item on average). Items need a linked product price or a planned retail price before Proportional allocation can run. $0 here means &ldquo;not allocated yet&rdquo;, not free.
+              </p>
+            )}
+          </div>
+
+          {/* Bulk add by certificate */}
+          {showBulkAdd && (
+            <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60 space-y-2">
+              <label className={labelCls}>One item per line: certificate number, then an optional description</label>
+              <textarea value={bulkCerts} onChange={(e) => setBulkCerts(e.target.value)} rows={6} className={`${inputCls} font-mono text-xs`} placeholder={"9435, Lavender bangle 56mm\n9436\n9437, Icy pendant"} />
+              <p className="text-xs text-gray-400">Each item is created with <strong>Proportional</strong> allocation and a {fmtUSD(defaultItemExpenseUsd)} estimated selling expense (shipping + packaging). Edit any item afterwards. Saving is all-or-nothing.</p>
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setShowBulkAdd(false)} className="text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700">Cancel</button>
+                <button type="button" disabled={bulkBusy} onClick={handleBulkAdd} className="text-xs text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50">{bulkBusy ? "Adding…" : `Add ${bulkCerts.split("\n").filter((l) => l.trim()).length || ""} items`}</button>
+              </div>
+            </div>
+          )}
+
+          {/* Bulk actions on selected rows */}
+          {items.length > 0 && (
+            <div className="px-5 py-2 border-b border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-2 text-xs">
+              <label className="flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
+                <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.id)))} />
+                Select all
+              </label>
+              {selected.size > 0 && (
+                <>
+                  <span className="text-gray-400">{selected.size} selected ·</span>
+                  <span className="text-gray-500">Selling exp. $</span>
+                  <input type="number" min="0" step="0.01" value={bulkExpense} onChange={(e) => setBulkExpense(e.target.value)} placeholder={defaultExpense} className="w-20 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-1.5 py-0.5" />
+                  <button disabled={bulkBusy} onClick={() => applyBulk("item_expense_usd")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
+                  <span className="text-gray-300">|</span>
+                  <select value={bulkMethod} onChange={(e) => setBulkMethod(e.target.value)} className="rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-1.5 py-0.5">
+                    <option value="">Allocation method…</option>
+                    {Object.entries(ALLOC_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                  <button disabled={bulkBusy} onClick={() => applyBulk("allocation_method")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
+                  <button onClick={() => setSelected(new Set())} className="text-gray-400 hover:text-gray-600 ml-1">Clear</button>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Add item form */}
           {showAddItem && (
@@ -664,7 +896,7 @@ export function InventoryBatchDetailClient({
 
                 {/* Product search */}
                 <div className="col-span-2">
-                  <label className={labelCls}>Product (Ship Now only — search by name or SKU)</label>
+                  <label className={labelCls}>Product <span className="font-normal text-gray-400">(optional; link later if the listing doesn&apos;t exist yet)</span></label>
                   <div className="relative" ref={searchWrapperRef}>
                     <input
                       value={searchQuery}
@@ -709,32 +941,43 @@ export function InventoryBatchDetailClient({
                   </div>
                 </div>
 
-                <div className="col-span-2">
+                <div>
                   <label className={labelCls}>Certificate ID <span className="text-red-400">*</span></label>
                   <input required value={itemForm.certificate_id} onChange={setItem("certificate_id")} placeholder="e.g. NGTC 2026-0123456" className={inputCls} />
+                </div>
+                <div>
+                  <label className={labelCls}>Description <span className="font-normal text-gray-400">(internal)</span></label>
+                  <input value={itemForm.item_name} onChange={setItem("item_name")} placeholder="e.g. Lavender bangle 56mm" className={inputCls} />
                 </div>
 
                 <div>
                   <label className={labelCls}>Assigned Cost</label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">$</span>
-                    <input required={itemForm.allocation_method === "manual"} type="number" min="0" step="0.01" value={itemForm.assigned_inventory_cost_usd} onChange={setItem("assigned_inventory_cost_usd")} placeholder="0.00" className={`${inputCls} pl-7`} />
+                    <input required={itemForm.allocation_method === "manual"} disabled={itemForm.allocation_method === "proportional"} type="number" min="0" step="0.01" value={itemForm.assigned_inventory_cost_usd} onChange={setItem("assigned_inventory_cost_usd")} placeholder="0.00" className={`${inputCls} pl-7`} />
                   </div>
                 </div>
                 <div>
                   <label className={labelCls}>Allocation Method</label>
                   <select value={itemForm.allocation_method} onChange={setItem("allocation_method")} className={inputCls}>
-                    <option value="manual">Manual</option>
                     <option value="proportional">Proportional</option>
+                    <option value="manual">Manual</option>
                     <option value="equal">Equal</option>
                     <option value="legacy">Legacy</option>
                   </select>
                 </div>
                 <div>
-                  <label className={labelCls}>Item Expense <span className="text-gray-400 font-normal">(e.g. shipping absorbed)</span></label>
+                  <label className={labelCls}>Planned Retail <span className="text-gray-400 font-normal">(internal; used for allocation if unlisted)</span></label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">$</span>
-                    <input type="number" min="0" step="0.01" value={itemForm.item_expense_usd} onChange={setItem("item_expense_usd")} placeholder="0.00" className={`${inputCls} pl-7`} />
+                    <input type="number" min="0" step="0.01" value={itemForm.planned_retail_price_usd} onChange={setItem("planned_retail_price_usd")} placeholder="optional" className={`${inputCls} pl-7`} />
+                  </div>
+                </div>
+                <div>
+                  <label className={labelCls}>Selling Expense <span className="text-gray-400 font-normal">(est. shipping + packaging when sold)</span></label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">$</span>
+                    <input type="number" min="0" step="0.01" value={itemForm.item_expense_usd} onChange={setItem("item_expense_usd")} placeholder={defaultExpense} className={`${inputCls} pl-7`} />
                   </div>
                 </div>
                 <div className="col-span-2">
@@ -751,12 +994,13 @@ export function InventoryBatchDetailClient({
 
           {items.length === 0 ? (
             <div className="px-5 py-8 text-center text-sm text-gray-400 dark:text-gray-500">
-              No products linked to this batch yet.
+              No inventory items recorded in this batch yet.
             </div>
           ) : (
             <div className="divide-y divide-gray-50 dark:divide-gray-800">
               {items.map((item) => (
                 <div key={item.id} className="flex flex-wrap sm:flex-nowrap items-start sm:items-center gap-x-2.5 sm:gap-x-3 gap-y-1.5 sm:gap-y-2 px-3 sm:px-5 py-2.5 sm:py-3">
+                  <input type="checkbox" aria-label="Select item" checked={selected.has(item.id)} onChange={() => toggleSelected(item.id)} className="order-0 mt-1 sm:mt-0 shrink-0" />
                   {(() => {
                     const thumb = item.productImageUrl ? (
                       <Image src={item.productImageUrl} alt={item.productName ?? ""} width={40} height={40} className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg object-cover" unoptimized />
@@ -779,8 +1023,20 @@ export function InventoryBatchDetailClient({
                   })()}
                   <div className="order-2 min-w-0 flex-1">
                     <p className="text-xs sm:text-sm font-medium leading-snug text-gray-900 dark:text-gray-100 line-clamp-2 sm:line-clamp-none sm:truncate">
-                      {item.productName ?? <span className="text-gray-400 font-mono text-xs">{item.product_id ?? "Unknown"}</span>}
+                      {item.productName ?? item.item_name ?? <span className="text-gray-500 dark:text-gray-400">Unlinked inventory item</span>}
+                      {!item.product_id && (
+                        <>
+                          <span className="ml-2 inline-block rounded-full border border-violet-200 dark:border-violet-900 bg-violet-50 dark:bg-violet-950/40 px-1.5 py-px text-[10px] font-medium text-violet-700 dark:text-violet-300 align-middle">Unlinked</span>
+                          <button onClick={() => openEdit(item)} className="ml-2 text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline align-middle">Link product</button>
+                        </>
+                      )}
+                      {item.product_id && !item.isPublished && (
+                        <span className="ml-2 inline-block rounded-full border border-gray-200 dark:border-gray-700 px-1.5 py-px text-[10px] text-gray-500 align-middle" title="Linked to a product that has never been published">Draft, not published</span>
+                      )}
                     </p>
+                    {!item.product_id && item.certificate_id && (
+                      <p className="text-xs font-mono font-semibold text-gray-700 dark:text-gray-300">Cert {item.certificate_id}</p>
+                    )}
                     <p className="text-[11px] sm:text-xs text-gray-400 dark:text-gray-500">
                       {(item.productSku ?? item.productPublicId) && <span className="font-mono mr-1.5">{item.productSku ?? item.productPublicId}</span>}
                       {ALLOC_LABELS[item.allocation_method] ?? item.allocation_method}
@@ -811,7 +1067,12 @@ export function InventoryBatchDetailClient({
                   </div>
                   <div className="order-4 sm:order-3 w-full sm:w-auto flex items-start justify-between sm:justify-end gap-3 pl-[42px] sm:pl-0 sm:shrink-0">
                     <div className="flex flex-col items-start sm:items-end sm:w-20">
-                      {item.salePriceUsd != null ? (
+                      {!item.product_id ? (
+                        <>
+                          <p className="text-xs sm:text-sm font-semibold text-gray-500 dark:text-gray-400">{fmtUSD(item.planned_retail_price_usd ?? null)}</p>
+                          <p className="text-[10px] text-gray-400">{item.planned_retail_price_usd != null ? "planned" : "no price yet"}</p>
+                        </>
+                      ) : item.salePriceUsd != null ? (
                         <>
                           <p className="text-xs sm:text-sm font-semibold text-emerald-600 dark:text-emerald-400">{fmtUSD(item.salePriceUsd)}</p>
                           {item.listPriceUsd != null && (
@@ -821,10 +1082,17 @@ export function InventoryBatchDetailClient({
                       ) : (
                         <p className="text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300">{fmtUSD(item.listPriceUsd)}</p>
                       )}
-                      <p className="text-[10px] text-gray-400 dark:text-gray-500">{item.salePriceUsd != null ? "sale price" : "list price"}</p>
+                      {item.product_id && <p className="text-[10px] text-gray-400 dark:text-gray-500">{item.salePriceUsd != null ? "sale price" : "list price"}</p>}
                     </div>
                     <div className="flex flex-col items-end gap-0.5 shrink-0">
-                      <p className="font-semibold text-gray-800 dark:text-gray-200 text-xs sm:text-sm" title="Assigned inventory cost">{fmtUSD(item.assigned_inventory_cost_usd)}</p>
+                      {isCostPending(item) ? (
+                        <p className="text-xs font-medium text-amber-600 dark:text-amber-400 text-right" title="No acquisition cost allocated yet. This is not a $0 item. The estimate is an equal share of the batch's unallocated cost, shown for reference only.">
+                          Allocation pending
+                          <span className="block text-[10px] font-normal text-gray-400">≈ {fmtUSD(pendingShareById.get(item.id) ?? 0)} est. share</span>
+                        </p>
+                      ) : (
+                        <p className="font-semibold text-gray-800 dark:text-gray-200 text-xs sm:text-sm" title="Assigned inventory cost">{fmtUSD(item.assigned_inventory_cost_usd)}</p>
+                      )}
                       {/* Inline expense editor */}
                       {editingExpenseId === item.id ? (
                         <div className="flex items-center gap-1">
@@ -850,16 +1118,15 @@ export function InventoryBatchDetailClient({
                                 : "text-gray-400 dark:text-gray-500"
                               : "text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400"
                           }`}
-                          title={Number(item.item_expense_usd) > 0 && !item.isSold ? "Will be counted when sold" : "Edit item expense"}
+                          title={!item.isSold ? "Estimated selling expense: counted in projected profit now, deducted only when sold" : "Selling expense (estimate) deducted from this sale's contribution"}
                         >
-                          {Number(item.item_expense_usd) > 0
-                            ? `−${fmtUSD(item.item_expense_usd)} exp.${!item.isSold ? " (pending)" : ""}`
-                            : "+ expense"}
+                          {`−${fmtUSD(item.item_expense_usd)} est. sell. exp.${!item.isSold ? " (pending)" : ""}`}
                         </button>
                       )}
                     </div>
                   </div>
-                  <button onClick={() => handleRemoveItem(item.id)} className="order-3 sm:order-4 text-xs text-gray-300 dark:text-gray-600 hover:text-red-400 dark:hover:text-red-400 shrink-0 ml-1 mt-0.5 sm:mt-0">✕</button>
+                  <button onClick={() => openEdit(item)} className="order-3 sm:order-4 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-600 shrink-0 ml-1 mt-0.5 sm:mt-0">Edit</button>
+                  <button onClick={() => handleRemoveItem(item.id)} className="order-3 sm:order-4 text-xs text-gray-300 dark:text-gray-600 hover:text-red-400 dark:hover:text-red-400 shrink-0 ml-1 mt-0.5 sm:mt-0" title="Remove from batch">✕</button>
                 </div>
               ))}
             </div>
@@ -867,6 +1134,61 @@ export function InventoryBatchDetailClient({
         </div>
 
       </div>
+
+      {editItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={() => setEditItem(null)}>
+          <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-gray-900 dark:text-gray-100">Edit inventory item</h2>
+                <p className="text-xs text-gray-400 font-mono">{editItem.inventory_code ?? editItem.id.slice(0, 8)}{editItem.certificate_id ? ` · Cert ${editItem.certificate_id}` : ""}</p>
+              </div>
+              <button onClick={() => setEditItem(null)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">✕</button>
+            </div>
+            <div className="px-5 py-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="col-span-2"><label className={labelCls}>Description (internal)</label><input value={editItemForm.item_name ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, item_name: e.target.value }))} placeholder="e.g. Lavender bangle 56mm" className={inputCls} /></div>
+                <div><label className={labelCls}>Certificate ID *</label><input value={editItemForm.certificate_id ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, certificate_id: e.target.value }))} className={`${inputCls} font-mono`} /></div>
+                <div><label className={labelCls}>Allocation method</label>
+                  <select value={editItemForm.allocation_method} onChange={(e) => setEditItemForm((f) => ({ ...f, allocation_method: e.target.value }))} className={inputCls}>
+                    {Object.entries(ALLOC_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                </div>
+                <div><label className={labelCls}>Allocated cost ($){editItemForm.allocation_method === "proportional" && <span className="font-normal text-gray-400"> (set by Calculate)</span>}</label>
+                  <input type="number" min="0" step="0.01" disabled={editItemForm.allocation_method === "proportional"} value={editItemForm.assigned_inventory_cost_usd ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, assigned_inventory_cost_usd: e.target.value }))} className={inputCls} />
+                </div>
+                <div><label className={labelCls}>Selling expense ($, est.)</label>
+                  <input type="number" min="0" step="0.01" value={editItemForm.item_expense_usd ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, item_expense_usd: e.target.value }))} className={inputCls} />
+                </div>
+                <div><label className={labelCls}>Planned retail ($, internal)</label>
+                  <input type="number" min="0" step="0.01" value={editItemForm.planned_retail_price_usd ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, planned_retail_price_usd: e.target.value }))} placeholder="optional" className={inputCls} />
+                </div>
+                <div className="col-span-2"><label className={labelCls}>Notes</label><input value={editItemForm.notes ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, notes: e.target.value }))} className={inputCls} /></div>
+              </div>
+              <p className="text-xs text-gray-400">The selling expense is an estimate (shipping + packaging). It counts in projected profit while unsold and is deducted only when the item sells. It is never part of acquisition cost. The planned retail price never changes the live product&apos;s price.</p>
+              <div className="flex justify-end gap-3">
+                <button onClick={() => setEditItem(null)} className="text-sm text-gray-500 hover:text-gray-700 dark:hover:text-gray-200">Cancel</button>
+                <button onClick={saveEdit} disabled={savingEdit} className="px-4 py-1.5 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg disabled:opacity-50">{savingEdit ? "Saving…" : "Save item"}</button>
+              </div>
+
+              <div className="pt-4 border-t border-gray-100 dark:border-gray-800">
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-2">Linked product</p>
+                {editItem.product_id ? (
+                  <p className="text-sm text-gray-800 dark:text-gray-200 mb-2">{editItem.productName ?? editItem.product_id}{!editItem.isPublished && <span className="text-xs text-gray-400"> · draft, not published</span>}</p>
+                ) : (
+                  <p className="text-sm text-gray-500 mb-2">Not linked yet. Search for the product listing to link it. The inventory record stays the same, with the same id, cost and history.</p>
+                )}
+                <ProductLinker
+                  currentProductId={editItem.product_id}
+                  busy={savingEdit}
+                  onLink={(pid) => { void patchItem(editItem.id, { product_id: pid }, editItem.product_id ? "Product replaced." : "Product linked."); }}
+                  onUnlink={(reason) => { void patchItem(editItem.id, { product_id: null, reason }, "Product unlinked."); }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

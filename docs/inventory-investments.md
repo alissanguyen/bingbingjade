@@ -28,6 +28,11 @@ No new environment variables are needed.
 | Received / Purchase / Listed → Break-Even | Days from the received date (headline), the purchase date, or the first listing date to the same break-even date. Missing start date → N/A; break-even before the start date → "recovered before receipt/listing"; not yet recovered → elapsed days, never 0 |
 | Received date (batch) | The batch's received date; if blank, the earliest unit-level received date (labelled). Never the purchase date |
 | First listed | The product's `published_at` (set once on first publish; renewals don't change it). No publish time, or one equal to `created_at` (migration_073 backfill) → creation date flagged as an estimate. Drafts are never "listed" |
+| Purchased / linked / published / sold | Four separate counts. A unit is owned inventory from the moment it is recorded, linked or not. Linking to a product is not publishing |
+| Allocation pending | A supplier unit with $0 assigned cost while the batch has cost. Not "free". Shown as pending, with an estimated equal share of the unallocated cost for held-capital reporting only |
+| Capital held | Allocated cost of unsold units + the unsold share of unallocated cost (pending units and units not yet recorded). Reconciles with sold + written off + unallocated |
+| Selling expense (item) | Estimated shipping + packaging when sold (default from Overview → Defaults, $20). Projected while unsold, deducted from contribution when sold, never part of acquisition cost |
+| Linking completion | Linked units ÷ purchased units |
 | Listing completion | Units ever listed ÷ units purchased |
 | Listed sell-through | Sold units that were listed ÷ units ever listed (units sold without a listing are reported separately) |
 | Total sell-through | Sold units ÷ units purchased |
@@ -36,6 +41,9 @@ No new environment variables are needed.
 Money events come from the Sales & Tax report engine (`lib/sales-report`). For the most accurate fees and refund splits, run **Sync Stripe** on the Sales & Tax Reports page first.
 
 ## Known limitations
+
+- **Item selling expense is an estimate.** Actual per-order fulfillment costs (labels, supplies) live in Full Accounting (`order_fulfillment_costs`) and are deliberately not mixed into inventory contribution, which also excludes shipping charged to customers. So nothing is deducted twice in either report.
+- **Proportional allocation needs prices.** Units with no linked product and no planned retail price stay "allocation pending" until one is set (or you explicitly allocate across priced units only).
 
 - **Received dates** are optional. Batches without one show "N/A" for receipt-based measures until you add it on the batch (or per unit). Self-sourced units can each have their own received date.
 - **Sale dated before listing.** A few historical units have a sale recorded before their listing date (usually a listing published after an off-site sale). They are counted as "before start" and left out of selling-time medians.

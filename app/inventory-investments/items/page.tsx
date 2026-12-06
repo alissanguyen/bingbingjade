@@ -62,7 +62,7 @@ export default async function IndividualItemsPage({ searchParams }: { searchPara
           <ItemsClient
             rows={rows}
             trips={ds.trips.filter((t) => !t.archived_at).map((t) => ({ id: t.id, name: t.name }))}
-            settings={{ cnyPerUsd: ds.settings.cnyPerUsd, vndPerUsd: ds.settings.vndPerUsd }}
+            settings={{ cnyPerUsd: ds.settings.cnyPerUsd, vndPerUsd: ds.settings.vndPerUsd, fixedSellingUsd: ds.settings.fixedSellingUsd }}
             existingCertificates={(certRows ?? []).map((c) => c.certificate_id as string)}
             openEntry={sp.new === "1" || sp.bulk === "1"}
           />

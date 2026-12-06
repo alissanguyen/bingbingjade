@@ -388,29 +388,37 @@ export function InventoryBatchesClient({ initialBatches, performance = {}, openC
                   );
                 })()}
                 {(() => {
+                  // Physical inventory counts whether or not it's linked to a product.
+                  const recorded = b.linked_item_count ?? 0;
                   const linked = b.linked_product_count ?? 0;
+                  const unlinked = Math.max(0, recorded - linked);
+                  const purchased = Math.max(b.item_count ?? 0, recorded);
                   const sold = b.sold_count ?? 0;
-                  const soldPct = linked > 0 ? Math.round((sold / linked) * 100) : 0;
-                  const linkedItems = b.linked_item_count ?? 0;
-                  const missing = b.item_count && linkedItems < b.item_count ? b.item_count - linkedItems : 0;
-                  if (linked === 0 && missing === 0) return null;
+                  const soldPct = purchased > 0 ? Math.round((sold / purchased) * 100) : 0;
+                  const missing = b.item_count && recorded < b.item_count ? b.item_count - recorded : 0;
+                  if (purchased === 0) return null;
                   return (
                     <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
-                      {linked > 0 ? (
-                        <div className="flex items-center gap-2">
-                          <div className="w-28 h-1.5 rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden">
-                            <div className="h-full rounded-full bg-emerald-500" style={{ width: `${soldPct}%` }} />
-                          </div>
-                          <span className="text-xs text-gray-500 dark:text-gray-400">
-                            {soldPct}% sold ({sold}/{linked})
-                          </span>
+                      <div className="flex items-center gap-2">
+                        <div className="w-28 h-1.5 rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden">
+                          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${soldPct}%` }} />
                         </div>
-                      ) : <span />}
-                      {missing > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
-                          ⚠ {missing} product{missing === 1 ? "" : "s"} not yet added
+                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                          {soldPct}% sold ({sold}/{purchased}) · {linked}/{purchased} linked
                         </span>
-                      )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {unlinked > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-violet-300 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/40 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">
+                            ⚠ {unlinked} inventory item{unlinked === 1 ? "" : "s"} not yet linked to a product
+                          </span>
+                        )}
+                        {missing > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">
+                            ⚠ {missing} item{missing === 1 ? "" : "s"} not yet recorded
+                          </span>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}

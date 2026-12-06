@@ -161,7 +161,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
 
       <Card title="Portfolio (filtered)">
         <KpiGrid cols={6}>
-          <Kpi label="Capital Invested" value={fmtCents(agg.capitalInvestedCents)} />
+          <Kpi label="Capital Invested" value={fmtCents(agg.capitalInvestedCents)} sub={`held ${fmtCents(agg.heldCapitalCents)} incl. unallocated`} />
           <Kpi label="Revenue" value={fmtCents(agg.realizedMerchandiseCents)} />
           <Kpi label="Net Proceeds" value={fmtCents(agg.netProceedsCents)} />
           <Kpi label="Realized COGS" value={fmtCents(agg.realizedCogsCents)} tone={agg.cogsUnderstatedCount ? "warn" : null} sub={agg.cogsUnderstatedCount ? `understated (${agg.cogsUnderstatedCount} unallocated)` : undefined} />
@@ -286,7 +286,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
       <div id="aging" className="grid gap-6 lg:grid-cols-2">
         <Card title="Inventory Aging — Since Purchase">
           <KpiGrid cols={3}>
-            <Kpi label="Unsold at Cost" value={fmtCents(aging.unsoldCostCents)} sub={`${aging.unsoldItems} units`} />
+            <Kpi label="Unsold Capital" value={fmtCents(aging.unsoldCostCents)} sub={`${aging.unsoldItems} units · incl. unallocated share`} title="Allocated cost plus, for items still awaiting cost allocation, an equal share of their batch's unallocated cost" />
             <Kpi label="Median Age" value={fmtDays(aging.medianAgeDays)} sub={`avg ${fmtDays(aging.avgAgeDays)}`} />
             <Kpi label="Unlisted" value={fmtCents(aging.unlistedCostCents)} sub={`${aging.unlistedCount} units`} tone={aging.unlistedCount ? "warn" : null} />
           </KpiGrid>

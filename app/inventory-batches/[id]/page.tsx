@@ -1,10 +1,10 @@
 import { notFound, redirect } from "next/navigation";
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { resolveFirstImageUrl } from "@/lib/storage";
 import { InventoryBatchDetailClient } from "./InventoryBatchDetailClient";
 import { requireAdminPage } from "@/app/inventory-investments/_components/guard";
 import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
+import { BATCH_ITEM_SELECT, shapeBatchItem, type BatchItemRow } from "@/lib/inventory-investments/batch-items";
 import { reconcileCosts } from "@/lib/inventory-investments/metrics";
 
 export const dynamic = "force-dynamic";
@@ -24,33 +24,17 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
     supabaseAdmin.from("inventory_batches").select("*").eq("id", id).single(),
     supabaseAdmin
       .from("inventory_batch_items")
-      .select("id, product_id, assigned_inventory_cost_usd, item_expense_usd, allocation_method, notes, certificate_id, created_at, products(id, name, public_id, sku, slug, images, price_display_usd, sale_price_usd)")
+      .select(BATCH_ITEM_SELECT)
       .eq("batch_id", id)
+      .is("archived_at", null)
       .order("created_at"),
   ]);
 
   if (!batch) notFound();
   if (batch.sourcing_type === "self_sourced_batch") redirect(`/inventory-investments/batches/${id}`);
 
-  // Resolve product thumbnails + public_id
-  type RawItem = typeof items extends (infer T)[] | null ? T : never;
-  const resolvedItems = await Promise.all(
-    (items ?? []).map(async (item: RawItem) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const product = Array.isArray((item as any).products) ? (item as any).products[0] : (item as any).products;
-      const imageUrl = product?.images ? await resolveFirstImageUrl(product.images as string[]) : null;
-      return {
-        ...item,
-        productName: product?.name ?? null,
-        productPublicId: product?.public_id ?? null,
-        productSku: product?.sku ?? null,
-        productSlug: product?.slug ?? null,
-        productImageUrl: imageUrl,
-        listPriceUsd: product?.price_display_usd != null ? Number(product.price_display_usd) : null,
-        salePriceUsd: product?.sale_price_usd != null ? Number(product.sale_price_usd) : null,
-      };
-    })
-  );
+  // Unlinked units are real inventory: they're shaped the same way, just without product fields.
+  const resolvedItems = await Promise.all(((items ?? []) as unknown as BatchItemRow[]).map(shapeBatchItem));
 
   // Revenue: sum order_items.price_usd for non-cancelled orders containing batch products
   const productIds = resolvedItems.map((i) => i.product_id).filter((id): id is string => !!id);
@@ -111,6 +95,7 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
         performance={performance}
         batch={batch}
         items={finalItems}
+        defaultItemExpenseUsd={ds.settings.fixedSellingUsd}
         revenue={revenue}
         soldCount={soldCount}
         totalCount={productIds.length}

@@ -183,3 +183,100 @@ describe("migration_134 security", () => {
     expect(sql).not.toMatch(/\bDROP TABLE\b|\bDROP COLUMN\b|\bDELETE FROM\b|\bTRUNCATE\b/i);
   });
 });
+
+// ── Supplier batch line items ───────────────────────────────────────────────
+
+const batchItems = await import("@/app/api/admin/inventory-batches/[id]/items/route");
+const batchItem = await import("@/app/api/admin/inventory-batches/[id]/items/[itemId]/route");
+const allocate = await import("@/app/api/admin/inventory-batches/[id]/allocate/route");
+const bctx = { params: Promise.resolve({ id: "b1" }) };
+const ictx = { params: Promise.resolve({ id: "b1", itemId: "i1" }) };
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+describe("supplier batch line items", () => {
+  beforeEach(() => {
+    mockSession = ADMIN;
+    results.set("inventory_batches:select", { data: { id: "b1", sourcing_type: "supplier_batch", total_batch_cost_usd: 1217.92 }, error: null });
+    results.set("accounting_settings:select", { data: { default_fixed_selling_usd: 20 }, error: null });
+    results.set("inventory_batch_items:insert", { data: [], error: null });
+  });
+
+  it("new items default to Proportional and the $20 estimated selling expense", async () => {
+    const res = await batchItems.POST(req("POST", { certificate_id: "9435" }), bctx);
+    expect(res.status).toBe(201);
+    const insert = calls.find((c) => c.op === "insert" && c.table === "inventory_batch_items");
+    expect(insert?.payload).toEqual([expect.objectContaining({ allocation_method: "proportional", item_expense_usd: 20, product_id: null })]);
+  });
+
+  it("an explicit $0 expense is kept, not replaced by the default", async () => {
+    await batchItems.POST(req("POST", { certificate_id: "9435", item_expense_usd: 0 }), bctx);
+    const insert = calls.find((c) => c.op === "insert");
+    expect(insert?.payload).toEqual([expect.objectContaining({ item_expense_usd: 0 })]);
+  });
+
+  it("bulk-creating 11 items → 11 rows, $220 pending selling expense, all Proportional", async () => {
+    const items = Array.from({ length: 11 }, (_, k) => ({ client_row_id: uuid(k + 1), certificate_id: String(9435 + k) }));
+    const res = await batchItems.POST(req("POST", { items }), bctx);
+    expect(res.status).toBe(201);
+    const rows = calls.find((c) => c.op === "insert")?.payload as { item_expense_usd: number; allocation_method: string }[];
+    expect(rows).toHaveLength(11);
+    expect(rows.reduce((s, r) => s + r.item_expense_usd, 0)).toBe(220);
+    expect(rows.every((r) => r.allocation_method === "proportional")).toBe(true);
+  });
+
+  it("bulk create is idempotent per client_row_id", async () => {
+    results.set("inventory_batch_items:select", { data: [{ client_row_id: uuid(1) }], error: null });
+    const res = await batchItems.POST(req("POST", { items: [{ client_row_id: uuid(1), certificate_id: "9435" }] }), bctx);
+    expect((await res.json()).skippedExisting).toBe(1);
+    expect(calls.filter((c) => c.op === "insert")).toEqual([]);
+  });
+
+  it("editing updates the same row in place and only the changed fields", async () => {
+    results.set("inventory_batch_items:select", { data: { id: "i1", batch_id: "b1", product_id: null, item_expense_usd: 20, allocation_method: "proportional" }, error: null });
+    results.set("inventory_batch_items:update", { data: { id: "i1", product_id: null, item_expense_usd: 15, allocation_method: "proportional" }, error: null });
+    const res = await batchItem.PATCH(req("PATCH", { item_expense_usd: 15 }), ictx);
+    expect(res.status).toBe(200);
+    const upd = calls.find((c) => c.op === "update");
+    expect(upd?.payload).toMatchObject({ item_expense_usd: 15 });
+    expect(upd?.payload).not.toHaveProperty("allocation_method");
+    expect(calls.filter((c) => c.op === "insert" || c.op === "delete")).toEqual([]);
+  });
+
+  it("linking a product doesn't reset the item's expense or allocation method", async () => {
+    results.set("inventory_batch_items:select", { data: { id: "i1", batch_id: "b1", product_id: null }, error: null });
+    results.set("inventory_batch_items:update", { data: { id: "i1", product_id: "p9" }, error: null });
+    await batchItem.PATCH(req("PATCH", { product_id: "p9" }), ictx);
+    const upd = calls.find((c) => c.op === "update")?.payload as Record<string, unknown>;
+    expect(Object.keys(upd).sort()).toEqual(["product_id", "updated_at"]);
+  });
+
+  it("rejects negative expenses and unknown allocation methods", async () => {
+    results.set("inventory_batch_items:select", { data: { id: "i1", batch_id: "b1" }, error: null });
+    expect((await batchItem.PATCH(req("PATCH", { item_expense_usd: -5 }), ictx)).status).toBe(400);
+    expect((await batchItem.PATCH(req("PATCH", { allocation_method: "magic" }), ictx)).status).toBe(400);
+    expect((await batchItems.PATCH(req("PATCH", { item_ids: [uuid(1)], item_expense_usd: -1 }), bctx)).status).toBe(400);
+  });
+
+  it("bulk update applies one value to the selected items of this batch only", async () => {
+    results.set("inventory_batch_items:update", { data: [{ id: uuid(1) }, { id: uuid(2) }], error: null });
+    const res = await batchItems.PATCH(req("PATCH", { item_ids: [uuid(1), uuid(2)], allocation_method: "manual" }), bctx);
+    expect(res.status).toBe(200);
+    expect(calls.find((c) => c.op === "update")?.payload).toMatchObject({ allocation_method: "manual" });
+  });
+
+  it("allocation refuses when proportional items have no price (no fabricated cost)", async () => {
+    results.set("inventory_batch_items:select", { data: Array.from({ length: 11 }, (_, k) => ({ id: `d${k}`, product_id: null, allocation_method: "proportional", assigned_inventory_cost_usd: 0, planned_retail_price_usd: null, item_name: null, certificate_id: String(9435 + k) })), error: null });
+    const res = await allocate.POST(req("POST"), bctx);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("no_prices");
+    expect(calls.filter((c) => c.op === "update")).toEqual([]);
+  });
+
+  it("new endpoints are admin-only", async () => {
+    mockSession = PARTNER;
+    expect((await batchItems.PATCH(req("PATCH", { item_ids: [uuid(1)] }), bctx)).status).toBe(401);
+    expect((await allocate.POST(req("POST"), bctx)).status).toBe(401);
+    mockSession = null;
+    expect((await batchItems.POST(req("POST", { items: [] }), bctx)).status).toBe(401);
+  });
+});

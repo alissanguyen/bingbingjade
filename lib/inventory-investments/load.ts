@@ -55,7 +55,8 @@ export async function loadSettings(): Promise<InvestmentSettings> {
     cnyPerUsd: Number(row.cny_per_usd ?? DEFAULT_RATES.CNY),
     vndPerUsd: Number(row.vnd_per_usd ?? DEFAULT_RATES.VND),
     variableSellingPct: Number(row.default_variable_selling_pct ?? 0),
-    fixedSellingUsd: Number(row.default_fixed_selling_usd ?? 0),
+    // Default item selling expense (est. shipping + packaging when sold).
+    fixedSellingUsd: Number(row.default_fixed_selling_usd ?? 20),
   };
 }
 

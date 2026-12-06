@@ -85,6 +85,8 @@ export async function POST(req: NextRequest) {
     const acq = merged.acquisition_expense_usd;
     delete merged.acquisition_expense_usd;
     const { data, errors } = validateItemPayload(merged, "create");
+    // New units default to the configured estimated selling expense ($20); an explicit 0 is kept.
+    if (!("item_expense_usd" in data)) data.item_expense_usd = settings.fixedSellingUsd;
     if (publicId) {
       const pid = productByPublicId.get(publicId);
       if (!pid) errors.push(`No product with public id "${publicId}".`); else data.product_id = pid;

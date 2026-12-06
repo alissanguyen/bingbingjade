@@ -111,7 +111,7 @@ export function SelfSourcedBatchDetailClient({ batch, inv, items, reconciliation
           <Kpi label="Realized Gross Profit" value={fmtCents(inv.realizedGrossProfitCents)} sub={`${fmtPct(inv.realizedGrossMarginPct)} margin`} tone={inv.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
           <Kpi label="Net Proceeds" value={fmtCents(inv.netProceedsCents)} />
           <Kpi label="Realized Contribution" value={fmtCents(inv.realizedContributionCents)} sub={`ROI ${fmtPct(inv.realizedRoiPct, 0)}`} tone={inv.realizedContributionCents >= 0 ? "good" : "bad"} />
-          <Kpi label="Remaining at Cost" value={fmtCents(inv.remainingCostCents)} />
+          <Kpi label="Remaining at Cost" value={fmtCents(inv.remainingCostCents)} sub={`+ ${fmtCents(inv.pendingSellingExpenseCents)} est. selling exp. pending`} />
           <Kpi label="Projected Retail" value={fmtCents(inv.projectedRetailCents)} sub="projected" />
           <Kpi label="Projected Contribution" value={fmtCents(inv.projectedContributionCents)} sub="projected" />
         </KpiGrid>

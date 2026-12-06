@@ -698,3 +698,113 @@ describe("investments CSV basis", () => {
     expect(purchase[1].split(",")[0]).toBe("31");
   });
 });
+
+// ── Unlinked inventory, pending allocation, selling-expense defaults ───────
+
+describe("unlinked physical inventory (Dreamy Pastel scenario)", () => {
+  const b = batch({ id: "dp", total_batch_cost_usd: 1217.92, item_count: 11, received_date: "2026-12-03" });
+  const rows = Array.from({ length: 11 }, (_, k) => item({
+    id: `dp${k}`, batch_id: "dp", certificate_id: String(9435 + k), assigned_inventory_cost_usd: 0, item_expense_usd: 20,
+  }));
+  const run = (items: RawInvItem[], products: RawProduct[] = []) => {
+    const computed = computeItems({ items, batches: [b], products, expenses: [], attribution: new Map(), pricing: NO_SELLING, today: TODAY });
+    return { computed, inv: computeInvestments([b], computed, NO_SELLING, TODAY)[0] };
+  };
+
+  it("counts 11 owned items with none linked, published or sold", () => {
+    const { inv } = run(rows);
+    expect(inv.itemsPurchased).toBe(11);
+    expect(inv.itemsLinked).toBe(0);
+    expect(inv.itemsUnlinked).toBe(11);
+    expect(inv.itemsHistoricallyListed).toBe(0);
+    expect(inv.itemsSold).toBe(0);
+    expect(inv.linkingCompletionPct).toBe(0);
+    expect(inv.listingCompletionPct).toBe(0);
+    expect(inv.sellThroughPct).toBe(0);
+  });
+
+  it("treats $0 assigned cost as pending allocation, not free: capital held = full batch cost", () => {
+    const { inv, computed } = run(rows);
+    expect(inv.investmentCents).toBe(121792);
+    expect(inv.unallocatedCents).toBe(121792);
+    expect(inv.remainingCostCents).toBe(0); // allocated cost held — none yet
+    expect(inv.heldCapitalCents).toBe(121792); // allocated + unallocated, no double count
+    expect(inv.avgAcquisitionCostCents).toBe(11072);
+    expect(inv.itemsCostPending).toBe(11);
+    expect(computed.every((i) => i.costPending)).toBe(true);
+    expect(computed.reduce((s, i) => s + i.capitalCents, 0)).toBe(121792);
+    expect(agingReport(computed).unsoldCostCents).toBe(121792);
+    expect(reconcileCosts(inv, computed).differenceCents).toBe(0);
+  });
+
+  it("pending selling expense is $220, projected only — not capitalized, not realized", () => {
+    const { inv, computed } = run(rows);
+    expect(inv.pendingSellingExpenseCents).toBe(22000);
+    expect(computed.every((i) => i.landedCents === 0)).toBe(true);
+    expect(inv.realizedContributionCents).toBe(0);
+    expect(inv.investmentCents).toBe(121792);
+  });
+
+  it("linking one item: linked 1, unlinked 10, purchased still 11; a draft product isn't published", () => {
+    const linked = rows.map((r, k) => (k === 0 ? { ...r, product_id: "draft1" } : r));
+    const { inv } = run(linked, [product({ id: "draft1", is_published: false, published_at: null })]);
+    expect(inv.itemsPurchased).toBe(11);
+    expect(inv.itemsLinked).toBe(1);
+    expect(inv.itemsUnlinked).toBe(10);
+    expect(inv.itemsHistoricallyListed).toBe(0);
+  });
+
+  it("units not yet recorded keep their share of unallocated capital", () => {
+    const { inv, computed } = run(rows.slice(0, 5));
+    expect(inv.missingItems).toBe(6);
+    expect(inv.heldCapitalCents).toBe(121792);
+    // 5 recorded units take 5 of 11 equal shares; the other 6 shares stay with the unrecorded units.
+    const shares = allocateCents(121792, Array.from({ length: 11 }, () => 1));
+    expect(computed.reduce((s, i) => s + i.pendingCostShareCents, 0)).toBe(shares.slice(0, 5).reduce((s, x) => s + x, 0));
+  });
+
+  it("projected contribution uses each item's own selling expense ($0 respected)", () => {
+    const priced = [
+      item({ id: "a", batch_id: "x", product_id: "pa", assigned_inventory_cost_usd: 100, item_expense_usd: 20 }),
+      item({ id: "c", batch_id: "x", product_id: "pc", assigned_inventory_cost_usd: 100, item_expense_usd: 0 }),
+    ];
+    const bx = batch({ id: "x", total_batch_cost_usd: 200, item_count: 2 });
+    const computed = computeItems({ items: priced, batches: [bx], products: [product({ id: "pa", price_display_usd: 300 }), product({ id: "pc", price_display_usd: 300 })], expenses: [], attribution: new Map(), pricing: { variableSellingPct: 0, fixedSellingCents: 9999 }, today: TODAY });
+    const [i] = computeInvestments([bx], computed, { variableSellingPct: 0, fixedSellingCents: 9999 }, TODAY);
+    expect(i.projectedContributionCents).toBe(60000 - 20000 - 2000);
+  });
+});
+
+// ── Supplier proportional allocation (Calculate Allocated Cost) ────────────
+
+import { allocateProportional } from "@/lib/inventory-investments/allocation";
+
+describe("proportional allocation", () => {
+  const u = (id: string, method: string, assignedCents: number, priceCents: number | null) => ({ id, method, assignedCents, priceCents, label: id });
+
+  it("pool excludes manually assigned cost and reconciles to the batch total", () => {
+    const r = allocateProportional(100000, [u("m", "manual", 30000, null), u("a", "proportional", 0, 10000), u("b", "proportional", 0, 20000), u("c", "proportional", 0, 40000)]);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.poolCents).toBe(70000);
+    expect(r.updates.reduce((s, x) => s + x.cents, 0) + 30000).toBe(100000);
+    expect(r.updates.find((x) => x.id === "c")?.cents).toBe(40000);
+  });
+
+  it("refuses to silently load the whole cost onto priced items when some are unpriced", () => {
+    const r = allocateProportional(121792, [u("linked", "proportional", 0, 50000), ...Array.from({ length: 10 }, (_, k) => u(`un${k}`, "proportional", 0, null))]);
+    expect(r).toMatchObject({ ok: false, reason: "unpriced" });
+    if (!r.ok) expect(r.unpriced).toHaveLength(10);
+  });
+
+  it("all unpriced (Dreamy Pastel) → allocation stays pending, nothing fabricated", () => {
+    const r = allocateProportional(121792, Array.from({ length: 11 }, (_, k) => u(`d${k}`, "proportional", 0, null)), true);
+    expect(r).toMatchObject({ ok: false, reason: "no_prices" });
+  });
+
+  it("planned retail counts as a price; explicit partial leaves unpriced items pending at $0", () => {
+    const r = allocateProportional(1000, [u("p", "proportional", 0, 300), u("q", "proportional", 0, 100), u("x", "proportional", 0, null)], true);
+    expect(r.ok && r.updates).toEqual([{ id: "p", cents: 750 }, { id: "q", cents: 250 }, { id: "x", cents: 0 }]);
+    expect(r.ok && r.pendingIds).toEqual(["x"]);
+  });
+});

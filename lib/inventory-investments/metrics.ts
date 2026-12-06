@@ -27,7 +27,7 @@
  * planned prices of unsold units.
  */
 
-import { allocateSharedExpenses, goodsCost, toCents, type Cents, type CostBasis, type SharedAllocationMethod } from "./money";
+import { allocateCents, allocateSharedExpenses, goodsCost, toCents, type Cents, type CostBasis, type SharedAllocationMethod } from "./money";
 import {
   computeRecovery, daysBetween, median, mean, toYmd, agingBucket, AGING_BUCKETS, breakEvenStats, durationStats, BREAK_EVEN_BASES,
   type RecoveryEvent, type RecoveryResult, type AgingBucketKey, type BreakEvenBasis, type DurationStats,
@@ -201,6 +201,21 @@ export interface ComputedItem {
   sharedCents: Cents;
   directCapCents: Cents;
   landedCents: Cents;
+  /**
+   * Supplier-batch unit whose share of the batch cost hasn't been allocated
+   * yet (assigned cost is $0 while the batch has cost). Its $0 landed cost
+   * means "not allocated", never "free".
+   */
+  costPending: boolean;
+  /**
+   * For cost-pending units: an equal share of the batch's unallocated cost,
+   * used ONLY to value capital still held (aging, held capital). Never
+   * written back as an allocation and never used for COGS.
+   */
+  pendingCostShareCents: Cents;
+  /** landed + pending share — the unit's capital, for inventory-held figures. */
+  capitalCents: Cents;
+  /** Estimated selling/fulfillment expense (item_expense_usd + 'selling' expenses). Not capitalized. */
   sellingExpenseCents: Cents;
   productId: string | null;
   productName: string | null;
@@ -278,6 +293,22 @@ export interface InvestmentSummary {
   itemsPurchased: number;
   itemsRecorded: number;
   itemsLinked: number;
+  /** Recorded units with no website product yet (still owned inventory). */
+  itemsUnlinked: number;
+  /** Linked ÷ purchased. Linking is not publishing. */
+  linkingCompletionPct: number | null;
+  /** Recorded units whose acquisition cost hasn't been allocated yet. */
+  itemsCostPending: number;
+  /**
+   * Capital still tied up in owned, unsold inventory: allocated cost of held
+   * units + the held share of unallocated cost (held pending units and units
+   * not yet recorded). Never double counts sold units' share.
+   */
+  heldCapitalCents: Cents;
+  /** Total investment ÷ purchased units. */
+  avgAcquisitionCostCents: Cents | null;
+  /** Estimated selling expenses of unsold units — projected, not yet incurred. */
+  pendingSellingExpenseCents: Cents;
   itemsSold: number;
   itemsUnlisted: number;
   itemsDisposed: number;
@@ -460,6 +491,26 @@ export function computeItems(input: EngineInput): ComputedItem[] {
     list.forEach((i, idx) => sharedByItem.set(i.id, alloc.perItem[idx]));
   }
 
+  // Supplier batches: units still waiting for cost allocation each carry an
+  // equal share of the unallocated cost for capital-held reporting only.
+  // Units the batch says were purchased but that aren't recorded yet share
+  // the same pool, so recorded units never absorb their portion.
+  const pendingShareByItem = new Map<string, Cents>();
+  const pendingIds = new Set<string>();
+  for (const [batchId, list] of itemsByBatch) {
+    const b = batchById.get(batchId);
+    if (!b || b.sourcing_type === "self_sourced_batch") continue;
+    const total = c(b.total_batch_cost_usd);
+    if (total <= 0) continue;
+    const pending = list.filter((i) => { const g = goodsCost(i); return g.basis === "assigned" && g.cents === 0; });
+    for (const i of pending) pendingIds.add(i.id);
+    const unallocated = total - list.reduce((sum, i) => sum + goodsCost(i).cents, 0);
+    const missing = Math.max(0, (b.item_count ?? 0) - list.length);
+    if (unallocated <= 0 || pending.length + missing === 0) continue;
+    const shares = allocateCents(unallocated, Array.from({ length: pending.length + missing }, () => 1));
+    pending.forEach((i, k) => pendingShareByItem.set(i.id, shares[k]));
+  }
+
   return input.items.map((it) => {
     const batch = it.batch_id ? batchById.get(it.batch_id) : undefined;
     const product = it.product_id ? productById.get(it.product_id) : undefined;
@@ -510,6 +561,9 @@ export function computeItems(input: EngineInput): ComputedItem[] {
       sharedCents: shared,
       directCapCents: directCap,
       landedCents: landed,
+      costPending: pendingIds.has(it.id),
+      pendingCostShareCents: pendingShareByItem.get(it.id) ?? 0,
+      capitalCents: landed + (pendingShareByItem.get(it.id) ?? 0),
       sellingExpenseCents: selling,
       productId: it.product_id,
       productName: product?.name ?? null,
@@ -592,7 +646,9 @@ function summarizeInvestment(
   const contribution = netProceeds - cogs - sellingExp - writtenOff;
   const remaining = sum(held, (i) => i.landedCents);
   const projectedRetail = sum(held, (i) => i.projectedPriceCents ?? 0);
-  const projectedSelling = sum(held, (i) => (i.projectedPriceCents !== null ? Math.round(((i.projectedPriceCents ?? 0) * pricing.variableSellingPct) / 100) + pricing.fixedSellingCents : 0));
+  // Each priced unsold unit's own estimated selling expense (default $20,
+  // admin-overridable, $0 allowed) plus any variable % — not a global guess.
+  const projectedSelling = sum(held, (i) => (i.projectedPriceCents !== null ? Math.round(((i.projectedPriceCents ?? 0) * pricing.variableSellingPct) / 100) + i.sellingExpenseCents : 0));
   const pricedHeldCost = sum(held.filter((i) => i.projectedPriceCents !== null), (i) => i.landedCents);
   const listedUnits = active.filter((i) => i.listedDate).sort((a, b) => (a.listedDate as string).localeCompare(b.listedDate as string));
   const listedDates = listedUnits.map((i) => i.listedDate as string);
@@ -638,8 +694,8 @@ function summarizeInvestment(
     itemsSoldWithoutListing: sold.length - soldListed.length,
     listingCompletionPct: purchased > 0 ? (historicallyListed.length / purchased) * 100 : null,
     listedSellThroughPct: historicallyListed.length > 0 ? (soldListed.length / historicallyListed.length) * 100 : null,
-    unlistedCostCents: sum(unlisted, (i) => i.landedCents),
-    listedUnsoldCostCents: sum(listedHeld, (i) => i.landedCents),
+    unlistedCostCents: sum(unlisted, (i) => i.capitalCents),
+    listedUnsoldCostCents: sum(listedHeld, (i) => i.capitalCents),
     unlistedAges: unlisted.map((i) => i.daysSincePurchase).filter((d): d is number => d !== null),
     listingAges: listedHeld.map((i) => i.daysSinceListing).filter((d): d is number => d !== null),
     milestones: {
@@ -664,6 +720,20 @@ function summarizeInvestment(
     itemsPurchased: purchased,
     itemsRecorded: active.length,
     itemsLinked: active.filter((i) => i.productId).length,
+    itemsUnlinked: active.filter((i) => !i.productId).length,
+    linkingCompletionPct: purchased > 0 ? (active.filter((i) => i.productId).length / purchased) * 100 : null,
+    itemsCostPending: active.filter((i) => i.costPending).length,
+    heldCapitalCents: (() => {
+      // Held allocated cost + held units' pending shares + the share of units
+      // not yet recorded (they're owned and unsold by definition).
+      const assignedShares = sum(active, (i) => i.pendingCostShareCents);
+      const missingShare = Math.max(0, extra.unallocatedCents - assignedShares);
+      const pool = active.filter((i) => i.costPending).length + Math.max(0, purchased - active.length);
+      const recordedUnallocatedRemainder = pool === 0 ? Math.max(0, extra.unallocatedCents) : 0;
+      return sum(held, (i) => i.capitalCents) + (pool > 0 ? missingShare : 0) + (held.length > 0 ? recordedUnallocatedRemainder : 0);
+    })(),
+    avgAcquisitionCostCents: purchased > 0 ? Math.round(extra.investmentCents / purchased) : null,
+    pendingSellingExpenseCents: sum(held, (i) => i.sellingExpenseCents),
     itemsSold: sold.length,
     itemsUnlisted: active.filter((i) => UNLISTED.has(i.status)).length,
     itemsDisposed: disposed.length,
@@ -790,6 +860,12 @@ export interface AggregateMetrics {
   realizedContributionMarginPct: number | null;
   realizedRoiPct: number | null;
   remainingCostCents: Cents;
+  /** Owned, unsold capital including the held share of unallocated cost. */
+  heldCapitalCents: Cents;
+  pendingSellingExpenseCents: Cents;
+  itemsUnlinked: number;
+  linkingCompletionPct: number | null;
+  itemsCostPending: number;
   remainingToRecoverCents: Cents;
   capitalRecoveryPct: number | null;
   recoveredCount: number;
@@ -864,6 +940,11 @@ export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
     realizedContributionMarginPct: pctOf(contribution, realizedMerch),
     realizedRoiPct: pctOf(contribution, cogs + written),
     remainingCostCents: sum((i) => i.remainingCostCents),
+    heldCapitalCents: sum((i) => i.heldCapitalCents),
+    pendingSellingExpenseCents: sum((i) => i.pendingSellingExpenseCents),
+    itemsUnlinked: sum((i) => i.itemsUnlinked),
+    linkingCompletionPct: purchased > 0 ? (sum((i) => i.itemsLinked) / purchased) * 100 : null,
+    itemsCostPending: sum((i) => i.itemsCostPending),
     remainingToRecoverCents: sum((i) => i.recovery.remainingCents),
     capitalRecoveryPct: pctOf(proceeds, invested),
     recoveredCount: live.filter((i) => i.recovery.recovered).length,
@@ -962,24 +1043,25 @@ export function agingReport(items: ComputedItem[]): AgingReport {
   const bucketize = (pick: (i: ComputedItem) => number | null) =>
     AGING_BUCKETS.map((b) => {
       const inB = held.filter((i) => agingBucket(pick(i)) === b.key);
-      return { key: b.key, label: b.label, count: inB.length, costCents: inB.reduce((s, i) => s + i.landedCents, 0), itemIds: inB.map((i) => i.id) };
+      return { key: b.key, label: b.label, count: inB.length, costCents: inB.reduce((s, i) => s + i.capitalCents, 0), itemIds: inB.map((i) => i.id) };
     });
   const unlisted = held.filter((i) => UNLISTED.has(i.status));
   const listed = held.filter((i) => !UNLISTED.has(i.status));
   const ages = held.map((i) => i.daysSincePurchase).filter((d): d is number => d !== null);
   return {
     unsoldItems: held.length,
-    unsoldCostCents: held.reduce((s, i) => s + i.landedCents, 0),
-    unlistedCostCents: unlisted.reduce((s, i) => s + i.landedCents, 0),
-    listedUnsoldCostCents: listed.reduce((s, i) => s + i.landedCents, 0),
+    // Capital basis: allocated cost + share of unallocated cost for units still pending allocation.
+    unsoldCostCents: held.reduce((s, i) => s + i.capitalCents, 0),
+    unlistedCostCents: unlisted.reduce((s, i) => s + i.capitalCents, 0),
+    listedUnsoldCostCents: listed.reduce((s, i) => s + i.capitalCents, 0),
     unlistedCount: unlisted.length,
     listedUnsoldCount: listed.length,
     avgAgeDays: mean(ages),
     medianAgeDays: median(ages),
     byPurchaseAge: bucketize((i) => i.daysSincePurchase),
     byListingAge: bucketize((i) => i.daysSinceListing),
-    stagnantItemIds: listed.filter((i) => (i.daysSinceListing ?? 0) > 90).sort((a, b) => b.landedCents - a.landedCents).map((i) => i.id),
-    unlistedAgingItemIds: unlisted.filter((i) => (i.daysSincePurchase ?? 0) > 30).sort((a, b) => b.landedCents - a.landedCents).map((i) => i.id),
+    stagnantItemIds: listed.filter((i) => (i.daysSinceListing ?? 0) > 90).sort((a, b) => b.capitalCents - a.capitalCents).map((i) => i.id),
+    unlistedAgingItemIds: unlisted.filter((i) => (i.daysSincePurchase ?? 0) > 30).sort((a, b) => b.capitalCents - a.capitalCents).map((i) => i.id),
   };
 }
 

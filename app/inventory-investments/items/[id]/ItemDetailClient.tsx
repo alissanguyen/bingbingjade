@@ -44,6 +44,7 @@ export function ItemDetailClient({ item, raw, recovery, batch, product, expenses
   const [info, setInfo] = useState({
     item_name: s("item_name") || item.name, category: s("category"), purchase_date: s("purchase_date"), received_date: s("received_date"),
     country: s("country"), vendor: s("vendor"), sourcing_trip_id: s("sourcing_trip_id"), certificate_id: s("certificate_id"), notes: s("notes"),
+    item_expense_usd: s("item_expense_usd") || "0",
   });
   const [cost, setCost] = useState({
     purchase_currency: s("purchase_currency") || "CNY", purchase_price_original: s("purchase_price_original"),
@@ -180,6 +181,7 @@ export function ItemDetailClient({ item, raw, recovery, batch, product, expenses
               </div>
             )}
             <div><label className={labelCls}>Certificate number</label><input value={info.certificate_id} onChange={setI("certificate_id")} className={inputCls} /></div>
+            <div><label className={labelCls} title="Estimated shipping + packaging when sold. Projected while unsold; deducted when sold; never acquisition cost.">Selling expense ($, est.)</label><input type="number" min="0" step="0.01" value={info.item_expense_usd} onChange={setI("item_expense_usd")} className={inputCls} /></div>
             <div className="col-span-2 sm:col-span-3"><label className={labelCls}>Notes</label><textarea rows={2} value={info.notes} onChange={setI("notes")} className={`${inputCls} resize-none`} /></div>
           </div>
           <button className={`${btnPrimary} mt-3`} disabled={busy} onClick={() => patch(info)}>Save details</button>
@@ -244,7 +246,8 @@ export function ItemDetailClient({ item, raw, recovery, batch, product, expenses
           landedCents={item.landedCents}
           initialRetailCents={item.currentPriceCents ?? item.plannedRetailCents}
           initialTargetMargin={raw.target_margin_pct !== null && raw.target_margin_pct !== undefined ? Number(raw.target_margin_pct) : null}
-          defaults={settings}
+          // The item's own estimated selling expense is the fixed selling cost.
+          defaults={{ variableSellingPct: settings.variableSellingPct, fixedSellingUsd: item.sellingExpenseCents / 100 }}
           saving={busy}
           onSavePlanned={(usd, margin) => patch({ planned_retail_price_usd: usd, target_margin_pct: margin }, "Planned retail saved (live product price unchanged).")}
         />

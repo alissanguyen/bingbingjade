@@ -28,6 +28,8 @@ interface Row {
   exchange_rate: string;
   actual_usd_cost: string;
   acquisition_expense_usd: string;
+  /** Estimated selling expense (shipping + packaging when sold). Not acquisition cost. */
+  item_expense_usd: string;
   planned_retail_price_usd: string;
   certificate_id: string;
   notes: string;
@@ -49,23 +51,26 @@ interface Defaults {
 export interface BulkEntryProps {
   batch?: { id: string; currency: string | null; rate: number | null; purchaseDate: string | null };
   trips: { id: string; name: string }[];
-  settings: { cnyPerUsd: number; vndPerUsd: number };
+  settings: { cnyPerUsd: number; vndPerUsd: number; fixedSellingUsd?: number };
   existingCertificates: string[];
   onDone?: () => void;
 }
 
 const uuid = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
-function blankRow(): Row {
+function blankRow(defaultSelling = ""): Row {
   return {
     client_row_id: uuid(), item_name: "", category: "", purchase_price_original: "", purchase_currency: "", exchange_rate: "",
-    actual_usd_cost: "", acquisition_expense_usd: "", planned_retail_price_usd: "", certificate_id: "", notes: "",
+    actual_usd_cost: "", acquisition_expense_usd: "", item_expense_usd: defaultSelling, planned_retail_price_usd: "", certificate_id: "", notes: "",
     product_public_id: "", purchase_date: "",
   };
 }
 
 export function BulkEntry({ batch, trips, settings, existingCertificates, onDone }: BulkEntryProps) {
   const router = useRouter();
+  // New rows start with the configured default selling expense ($20); $0 is a valid override.
+  const defaultSelling = String(settings.fixedSellingUsd ?? 20);
+  const newRow = () => blankRow(defaultSelling);
   const today = new Date().toISOString().slice(0, 10);
   const defaultCurrency = batch?.currency ?? "CNY";
   const rateFor = (cur: string) => (cur === "USD" ? "1" : batch?.currency === cur && batch.rate ? String(batch.rate) : cur === "VND" ? String(settings.vndPerUsd) : String(settings.cnyPerUsd));
@@ -73,7 +78,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
     sourcing_trip_id: "", vendor: "", country: "", purchase_date: batch ? "" : today, received_date: "",
     purchase_currency: defaultCurrency, exchange_rate: rateFor(defaultCurrency), category: "",
   });
-  const [rows, setRows] = useState<Row[]>(() => [blankRow(), blankRow(), blankRow()]);
+  const [rows, setRows] = useState<Row[]>(() => [newRow(), newRow(), newRow()]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [serverRowErrors, setServerRowErrors] = useState<Record<number, string[]>>({});
@@ -137,7 +142,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
       setImportNote(`${source}: missing required column(s) ${p.missingRequired.join(", ")}. Download the template for the expected headers.`);
       return;
     }
-    const newRows = p.rows.map((r) => ({ ...blankRow(), ...Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v ?? ""])) }) as Row);
+    const newRows = p.rows.map((r) => ({ ...newRow(), ...Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v ?? ""])) }) as Row);
     setRows((rs) => [...rs.filter((r) => r.item_name.trim() || r.purchase_price_original.trim()), ...newRows]);
     setImportNote(`${source}: ${newRows.length} row${newRows.length === 1 ? "" : "s"} loaded into the preview below${p.unknownColumns.length ? ` (ignored columns: ${p.unknownColumns.join(", ")})` : ""}. Review, then save.`);
     setPasteOpen(false);
@@ -186,7 +191,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
         return;
       }
       setResult(`Saved ${data.created.length} item${data.created.length === 1 ? "" : "s"}${data.skippedExisting ? ` (${data.skippedExisting} already saved earlier)` : ""}.`);
-      setRows([blankRow(), blankRow(), blankRow()]);
+      setRows([newRow(), newRow(), newRow()]);
       setImportNote(null);
       router.refresh();
       onDone?.();
@@ -242,7 +247,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={btnSecondary} onClick={() => setRows((rs) => [...rs, blankRow()])}>+ Row</button>
+        <button type="button" className={btnSecondary} onClick={() => setRows((rs) => [...rs, newRow()])}>+ Row</button>
         <button type="button" className={btnSecondary} onClick={() => setRows((rs) => [...rs, ...Array.from({ length: 5 }, blankRow)])}>+ 5 rows</button>
         <button type="button" className={btnSecondary} onClick={() => setPasteOpen((o) => !o)}>Paste from spreadsheet</button>
         <button type="button" className={btnSecondary} onClick={() => fileRef.current?.click()}>Import CSV</button>
@@ -271,6 +276,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
               <th className="py-1 px-1 w-20 text-right">≈ USD</th>
               <th className="py-1 px-1 w-20">USD paid</th>
               <th className="py-1 px-1 w-20">Extra cost $</th>
+              <th className="py-1 px-1 w-20" title="Estimated selling expense when sold (shipping + packaging). Not part of acquisition cost.">Sell. exp $</th>
               <th className="py-1 px-1 w-20">Retail $</th>
               <th className="py-1 px-1 w-28">Certificate</th>
               {!batch && <th className="py-1 px-1 w-32">Purchase date</th>}
@@ -308,6 +314,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
                   <td className="py-1 px-1 text-right tabular-nums pt-2 text-gray-700 dark:text-gray-300">{c.usd === null ? "—" : fmtCents(c.usd)}</td>
                   <td className="py-1 px-1"><input inputMode="decimal" value={r.actual_usd_cost} onChange={setRow(i, "actual_usd_cost")} className={cell} title="Actual USD paid (overrides the converted estimate)" /></td>
                   <td className="py-1 px-1"><input inputMode="decimal" value={r.acquisition_expense_usd} onChange={setRow(i, "acquisition_expense_usd")} className={cell} title="Capitalized acquisition cost for this piece (certification, polishing…)" /></td>
+                  <td className="py-1 px-1"><input inputMode="decimal" value={r.item_expense_usd} onChange={setRow(i, "item_expense_usd")} className={cell} title="Estimated selling expense (shipping + packaging). $0 allowed." /></td>
                   <td className="py-1 px-1"><input inputMode="decimal" value={r.planned_retail_price_usd} onChange={setRow(i, "planned_retail_price_usd")} className={cell} /></td>
                   <td className="py-1 px-1"><input value={r.certificate_id} onChange={setRow(i, "certificate_id")} className={cell} /></td>
                   {!batch && <td className="py-1 px-1"><input type="date" value={r.purchase_date} onChange={setRow(i, "purchase_date")} className={cell} /></td>}
@@ -315,7 +322,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
                   <td className="py-1 px-1"><input value={r.notes} onChange={setRow(i, "notes")} className={cell} /></td>
                   <td className="py-1 pl-1 whitespace-nowrap pt-1.5">
                     <button type="button" title="Duplicate row" className="text-gray-400 hover:text-emerald-600 px-1" onClick={() => setRows((rs) => [...rs.slice(0, i + 1), { ...r, client_row_id: uuid(), certificate_id: "" }, ...rs.slice(i + 1)])}>⧉</button>
-                    <button type="button" title="Remove row" className="text-gray-400 hover:text-red-500 px-1" onClick={() => setRows((rs) => (rs.length > 1 ? rs.filter((_, k) => k !== i) : [blankRow()]))}>✕</button>
+                    <button type="button" title="Remove row" className="text-gray-400 hover:text-red-500 px-1" onClick={() => setRows((rs) => (rs.length > 1 ? rs.filter((_, k) => k !== i) : [newRow()]))}>✕</button>
                   </td>
                 </tr>
               );
@@ -328,6 +335,7 @@ export function BulkEntry({ batch, trips, settings, existingCertificates, onDone
         <p className="text-sm text-gray-600 dark:text-gray-300">
           <strong>{totals.count}</strong> item{totals.count === 1 ? "" : "s"} · estimated cost <strong className="tabular-nums">{fmtCents(totals.cost)}</strong>
           <span className="text-xs text-gray-400"> (goods + extra costs; shared batch costs are allocated after saving)</span>
+          <span className="block text-xs text-gray-400">Est. selling expenses when sold: {fmtCents(rows.filter((_, k) => !computed[k].isBlank).reduce((s, r) => s + Math.round((Number(r.item_expense_usd) || 0) * 100), 0))} (projected, not acquisition cost)</span>
         </p>
         <div className="flex items-center gap-3">
           {error && <p className="text-xs text-red-600 dark:text-red-400 max-w-sm">{error}</p>}

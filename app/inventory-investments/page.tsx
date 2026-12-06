@@ -31,6 +31,7 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
   };
   const invHref = (key: string, id: string) => key.startsWith("item:") ? `/inventory-investments/items/${id}` : ds.investments.find((i) => i.key === key)?.method === "supplier_batch" ? `/inventory-batches/${id}` : `/inventory-investments/batches/${id}`;
   const attention = [
+    ...live.filter((i) => i.itemsUnlinked > 0).map((i) => ({ key: i.key + ":ul2", href: invHref(i.key, i.id), tone: "violet" as const, text: `${i.name}: ${i.itemsUnlinked} inventory item${i.itemsUnlinked === 1 ? "" : "s"} not yet linked to a product` })),
     ...live.filter((i) => i.recovery.status === "reversed").map((i) => ({ key: i.key, href: invHref(i.key, i.id), tone: "red" as const, text: `${i.name}: capital recovery reversed by refunds` })),
     ...live.filter((i) => i.unallocatedCents > 100).map((i) => ({ key: i.key + ":u", href: invHref(i.key, i.id), tone: i.cogsUnderstated ? "red" as const : "amber" as const, text: `${i.name}: ${fmtCents(i.unallocatedCents)} of cost not allocated to items${i.cogsUnderstated ? ", so sold items show $0 COGS" : ""}` })),
     ...live.filter((i) => i.unallocatedCents < -100).map((i) => ({ key: i.key + ":o", href: invHref(i.key, i.id), tone: "red" as const, text: `${i.name}: items allocated ${fmtCents(-i.unallocatedCents)} more than the batch cost` })),
@@ -64,7 +65,7 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
           <Card title="Portfolio" actions={<BasisSelector />}>
             <KpiGrid cols={5}>
               <Kpi label="Capital Invested" value={fmtCents(all.capitalInvestedCents)} sub={`${all.investments} investments`} />
-              <Kpi label="Items" value={all.itemsPurchased} sub={`${all.itemsLinked} linked · ${all.itemsUnlisted} unlisted`} />
+              <Kpi label="Items Owned" value={all.itemsPurchased} sub={`${all.itemsLinked} linked (${fmtPct(all.linkingCompletionPct, 0)}) · ${all.itemsUnlinked} unlinked`} tone={all.itemsUnlinked ? "warn" : null} title="Physical inventory, whether or not it's linked to a website product. Linking isn't publishing." />
               <Kpi label="Sold" value={all.itemsSold} sub={`${fmtPct(all.sellThroughPct, 0)} total sell-through`} />
               <Kpi label="Listing Completion" value={fmtPct(all.listingCompletionPct, 0)} sub={`${all.itemsHistoricallyListed} of ${all.itemsPurchased} ever listed`} tone={all.listingCompletionPct !== null && all.listingCompletionPct < 80 ? "warn" : null} />
               <Kpi label="Listed Sell-Through" value={fmtPct(all.listedSellThroughPct, 0)} sub={`${all.itemsSoldListed} of ${all.itemsHistoricallyListed} listed sold${all.itemsSoldWithoutListing ? ` · +${all.itemsSoldWithoutListing} sold unlisted` : ""}`} title="Selling performance of what has actually been listed, so listing delays don't look like weak demand" />
@@ -76,7 +77,8 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
               <Kpi label="Realized Gross Profit" value={fmtCents(all.realizedGrossProfitCents)} sub={`${fmtPct(all.realizedGrossMarginPct)} margin`} tone={all.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
               <Kpi label="Realized Contribution" value={fmtCents(all.realizedContributionCents)} sub={`${fmtPct(all.realizedContributionMarginPct)} · not company net profit`} tone={all.realizedContributionCents >= 0 ? "good" : "bad"} />
               <Kpi label="Capital Recovery" value={fmtPct(all.capitalRecoveryPct)} sub={`${fmtCents(all.remainingToRecoverCents)} still to recover`} />
-              <Kpi label="Inventory at Cost" value={fmtCents(all.remainingCostCents)} sub="unsold, still held" />
+              <Kpi label="Inventory Capital Held" value={fmtCents(all.heldCapitalCents)} sub={all.heldCapitalCents !== all.remainingCostCents ? `${fmtCents(all.remainingCostCents)} allocated + ${fmtCents(all.heldCapitalCents - all.remainingCostCents)} not yet allocated` : "unsold, still held"} title="Owned, unsold inventory at acquisition cost, including the share of batch cost not yet allocated to items. Nothing is counted twice." />
+              <Kpi label="Pending Selling Exp." value={fmtCents(all.pendingSellingExpenseCents)} sub="est. for unsold items · projected only" />
               <Kpi label="Broke Even" value={`${all.recoveredCount} / ${all.investments}`} sub={all.reversedCount ? `${all.reversedCount} reversed` : undefined} />
               <Kpi label={BREAK_EVEN_BASIS_LABEL[basis]} value={fmtDays(all.breakEven[basis].median)} sub={<StatsLine s={all.breakEven[basis]} />} title="Median days. Only investments that have broken even and have the start date recorded are included." />
               <Kpi label="Days to Sell" value={fmtDays(all.medianDaysToSell)} sub={`median · avg ${fmtDays(all.avgDaysToSell)}`} />
