@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { RecoveryResult } from "@/lib/inventory-investments/recovery";
 import { CURRENCIES } from "@/lib/inventory-investments/money";
+import { breakEvenText, ListingProgress } from "../_components/ui";
 import { Card, EmptyState, IncompleteNote, Pill, RecoveryBadge, RecoveryBar, btnPrimary, btnSecondary, fmtCents, fmtDate, fmtDays, fmtPct, inputCls, labelCls } from "../_components/ui";
 
 export interface BatchCard {
@@ -25,6 +26,11 @@ export interface BatchCard {
   unallocatedCents: number;
   recovery: RecoveryResult;
   incomplete: boolean;
+  purchased: number;
+  listed: number;
+  soldListed: number;
+  soldWithoutListing: number;
+  unlistedCostCents: number;
 }
 
 export function SelfSourcedBatchesClient({ cards, trips, settings, openCreate, presetTripId }: {
@@ -136,10 +142,13 @@ export function SelfSourcedBatchesClient({ cards, trips, settings, openCreate, p
               </div>
               <div className="mt-3 flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex-1 min-w-[200px]"><RecoveryBar r={b.recovery} /></div>
-                <span className="text-xs text-gray-500 dark:text-gray-400">
-                  {b.recovery.firstBreakEvenDate ? `Broke even in ${fmtDays(b.recovery.daysPurchaseToBreakEven)}` : `${fmtCents(b.recovery.remainingCents)} to recover · ${fmtDays(b.recovery.ageDays)} old`}
+                <span className="text-xs text-gray-500 dark:text-gray-400" title="Received → Break-Even (headline) · Purchase → Break-Even">
+                  {b.recovery.firstBreakEvenDate
+                    ? `Received → break-even: ${breakEvenText(b.recovery, "received").value} · from purchase ${fmtDays(b.recovery.daysPurchaseToBreakEven)}`
+                    : `${fmtCents(b.recovery.remainingCents)} to recover · ${b.recovery.daysSinceReceived !== null ? `${fmtDays(b.recovery.daysSinceReceived)} since receipt` : "not received yet"}`}
                 </span>
-                {b.unlisted > 0 && <Pill tone="violet">{b.unlisted} unlisted</Pill>}
+                {b.unlisted > 0 && <Pill tone="violet">{b.unlisted} unlisted · {fmtCents(b.unlistedCostCents)}</Pill>}
+                <div className="w-full"><ListingProgress purchased={b.purchased} listed={b.listed} sold={b.sold} soldListed={b.soldListed} soldWithoutListing={b.soldWithoutListing} /></div>
                 {Math.abs(b.unallocatedCents) > 100 && <Pill tone="amber">{fmtCents(b.unallocatedCents)} unallocated</Pill>}
               </div>
             </Link>

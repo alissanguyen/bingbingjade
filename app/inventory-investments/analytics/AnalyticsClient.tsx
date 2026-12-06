@@ -6,8 +6,9 @@ import {
   aggregate, agingReport, byCategory, ITEM_STATUS_LABEL, SOURCING_METHOD_LABEL,
   type ComputedItem, type InvestmentSummary, type ItemStatus, type SourcingMethod,
 } from "@/lib/inventory-investments/metrics";
-import { agingBucket, median, type AgingBucketKey } from "@/lib/inventory-investments/recovery";
-import { Card, Kpi, KpiGrid, Pill, StatusBadge, btnSecondary, fmtCents, fmtDate, fmtDays, fmtPct, inputCls, labelCls } from "../_components/ui";
+import { agingBucket, median, BREAK_EVEN_BASES, BREAK_EVEN_BASIS_LABEL, type AgingBucketKey, type BreakEvenBasis, type DurationStats } from "@/lib/inventory-investments/recovery";
+import { Card, Kpi, KpiGrid, Pill, StatsLine, StatusBadge, breakEvenText, btnSecondary, fmtCents, fmtDate, fmtDays, fmtPct, inputCls, labelCls } from "../_components/ui";
+import { BasisSelector } from "../_components/BasisSelector";
 
 type Preset = "all" | "year" | "quarter" | "month" | "prev_month" | "custom";
 type DateMode = "cohort" | "sales";
@@ -37,6 +38,8 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
   today: string;
 }) {
   const [mode, setMode] = useState<DateMode>("cohort");
+  // Received → Break-Even is the headline; applied to KPIs, tables and the CSV export.
+  const [basis, setBasis] = useState<BreakEvenBasis>("received");
   const [preset, setPreset] = useState<Preset>("all");
   const [custom, setCustom] = useState({ from: "", to: "" });
   const [f, setF] = useState({ method: "", trip: "", country: "", vendor: "", category: "", status: "", recovery: "", age: "", costMin: "", costMax: "", retailMin: "", retailMax: "", archived: false });
@@ -139,7 +142,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
           <label className="flex items-end gap-2 text-xs text-gray-500 pb-2"><input type="checkbox" checked={f.archived} onChange={set("archived")} /> Include archived</label>
           <div className="flex items-end gap-2">
             <a className={btnSecondary} href="/api/admin/inventory-investments/export?kind=items">Units CSV</a>
-            <a className={btnSecondary} href="/api/admin/inventory-investments/export?kind=investments">Investments CSV</a>
+            <a className={btnSecondary} href={`/api/admin/inventory-investments/export?kind=investments&basis=${basis}`}>Investments CSV</a>
           </div>
         </div>
         <p className="text-xs text-gray-400 mt-2">{filteredInv.length} investments · {filteredItems.length} units in scope. Method, trip, country, vendor and recovery filter whole investments. Category, status, price and age filter the unit-level sections.</p>
@@ -164,16 +167,21 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
           <Kpi label="Realized COGS" value={fmtCents(agg.realizedCogsCents)} tone={agg.cogsUnderstatedCount ? "warn" : null} sub={agg.cogsUnderstatedCount ? `understated (${agg.cogsUnderstatedCount} unallocated)` : undefined} />
           <Kpi label="Gross Profit" value={fmtCents(agg.realizedGrossProfitCents)} sub={fmtPct(agg.realizedGrossMarginPct)} />
           <Kpi label="Contribution" value={fmtCents(agg.realizedContributionCents)} sub={`ROI ${fmtPct(agg.realizedRoiPct, 0)}`} />
-          <Kpi label="Sell-Through" value={fmtPct(agg.sellThroughPct, 0)} sub={`${agg.itemsSold} of ${agg.itemsPurchased}`} />
+          <Kpi label="Total Sell-Through" value={fmtPct(agg.sellThroughPct, 0)} sub={`${agg.itemsSold} of ${agg.itemsPurchased}`} />
+          <Kpi label="Listing Completion" value={fmtPct(agg.listingCompletionPct, 0)} sub={`${agg.itemsHistoricallyListed} ever listed`} />
+          <Kpi label="Listed Sell-Through" value={fmtPct(agg.listedSellThroughPct, 0)} sub={`${agg.itemsSoldListed} of ${agg.itemsHistoricallyListed}${agg.itemsSoldWithoutListing ? ` · +${agg.itemsSoldWithoutListing} sold unlisted` : ""}`} />
+          <Kpi label="Unlisted at Cost" value={fmtCents(agg.unlistedCostCents)} sub={`median ${fmtDays(agg.unlistedAge.median)} since purchase`} tone={agg.unlistedCostCents ? "warn" : null} />
           <Kpi label="Capital Recovery" value={fmtPct(agg.capitalRecoveryPct, 0)} sub={`${fmtCents(agg.remainingToRecoverCents)} to go`} />
           <Kpi label="Broke Even" value={`${agg.recoveredCount} of ${agg.investments}`} sub={agg.reversedCount ? `${agg.reversedCount} reversed` : undefined} />
-          <Kpi label="Days to Break Even" value={fmtDays(agg.medianDaysToBreakEven)} sub={`median of ${agg.recoveredCount + agg.reversedCount} · avg ${fmtDays(agg.avgDaysToBreakEven)}`} />
+          <Kpi label={BREAK_EVEN_BASIS_LABEL[basis]} value={fmtDays(agg.breakEven[basis].median)} sub={<StatsLine s={agg.breakEven[basis]} />} />
           <Kpi label="Unrecovered Age" value={fmtDays(median(agg.unrecoveredAges))} sub={`median of ${agg.unrecoveredAges.length} still recovering`} />
           <Kpi label="Projected Contribution" value={fmtCents(agg.projectedContributionCents)} sub={`on ${fmtCents(agg.projectedRetailCents)} retail`} />
         </KpiGrid>
       </Card>
 
-      <Card title="Sourcing Method Comparison">
+      <div className="flex justify-end"><BasisSelector value={basis} onChange={setBasis} /></div>
+
+      <Card title="Sourcing Method Comparison — Profitability">
         <div className="overflow-x-auto -mx-5 px-5">
           <table className="w-full text-sm min-w-[1000px]">
             <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
@@ -182,7 +190,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
               <th className="py-2 px-2 font-medium text-right">Gross Profit</th><th className="py-2 px-2 font-medium text-right">Margin (weighted)</th>
               <th className="py-2 px-2 font-medium text-right">Median Margin / Investment</th><th className="py-2 px-2 font-medium text-right">Median Margin / Unit</th>
               <th className="py-2 px-2 font-medium text-right">ROI</th><th className="py-2 px-2 font-medium text-right">Sell-Through</th>
-              <th className="py-2 px-2 font-medium text-right">Recovery</th><th className="py-2 px-2 font-medium text-right">Days to Break Even</th>
+              <th className="py-2 px-2 font-medium text-right">Recovery</th><th className="py-2 px-2 font-medium text-right">{BREAK_EVEN_BASIS_LABEL[basis]}</th>
               <th className="py-2 px-2 font-medium text-right">Days to Sell</th><th className="py-2 pl-2 font-medium text-right">Unrecovered</th>
             </tr></thead>
             <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
@@ -198,7 +206,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
                   <td className="py-2 px-2 text-right tabular-nums">{fmtPct(a.realizedRoiPct, 0)}</td>
                   <td className="py-2 px-2 text-right tabular-nums">{fmtPct(a.sellThroughPct, 0)}</td>
                   <td className="py-2 px-2 text-right tabular-nums">{fmtPct(a.capitalRecoveryPct, 0)}</td>
-                  <td className="py-2 px-2 text-right tabular-nums">{fmtDays(a.medianDaysToBreakEven)}<span className="block text-xs text-gray-400">avg {fmtDays(a.avgDaysToBreakEven)} · n={a.recoveredCount + a.reversedCount}</span></td>
+                  <td className="py-2 px-2 text-right tabular-nums">{fmtDays(a.breakEven[basis].median)}<StatsLine s={a.breakEven[basis]} /></td>
                   <td className="py-2 px-2 text-right tabular-nums">{fmtDays(a.medianDaysToSell)}<span className="block text-xs text-gray-400">avg {fmtDays(a.avgDaysToSell)}</span></td>
                   <td className="py-2 pl-2 text-right tabular-nums">{fmtCents(a.remainingToRecoverCents)}<span className="block text-xs text-gray-400">{a.unrecoveredCount} inv. · median age {fmtDays(median(a.unrecoveredAges))}</span></td>
                 </tr>
@@ -207,7 +215,43 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
           </table>
         </div>
         <p className="text-xs text-gray-400 mt-3">
-          The weighted margin is total gross profit ÷ total revenue, which is the fair comparison. The median columns show what a typical investment (batch or item) and a typical sold unit earned. Break-even durations only include investments that have actually broken even (n). Unrecovered investments are counted separately with their current age, not left out. A supplier batch is one investment of many units, and an individual item is one investment of one unit, so compare per-unit columns for unit economics.
+          Break-even durations use the selected start date (median, with sample size). Investments without that date, or still recovering, are counted separately and never treated as 0 days. The weighted margin is total gross profit ÷ total revenue, which is the fair comparison. The median columns show what a typical investment (batch or item) and a typical sold unit earned. Break-even durations only include investments that have actually broken even (n). Unrecovered investments are counted separately with their current age, not left out. A supplier batch is one investment of many units, and an individual item is one investment of one unit, so compare per-unit columns for unit economics.
+        </p>
+      </Card>
+
+      <Card title="Sourcing Method Comparison — Lifecycle & Speed">
+        <div className="overflow-x-auto -mx-5 px-5">
+          <table className="w-full text-sm min-w-[1100px]">
+            <thead><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
+              <th className="py-2 pr-2 font-medium">Method</th>
+              {BREAK_EVEN_BASES.map((b) => (
+                <th key={b} className={`py-2 px-2 font-medium text-right ${b === basis ? "text-emerald-600 dark:text-emerald-400" : ""}`}>{BREAK_EVEN_BASIS_LABEL[b]}</th>
+              ))}
+              <th className="py-2 px-2 font-medium text-right">Purchase → Received</th>
+              <th className="py-2 px-2 font-medium text-right">Listing Prep<span className="block normal-case font-normal">received → listed / unit</span></th>
+              <th className="py-2 px-2 font-medium text-right">Selling Time<span className="block normal-case font-normal">listed → sold / unit</span></th>
+              <th className="py-2 px-2 font-medium text-right">Listing Completion</th>
+              <th className="py-2 px-2 font-medium text-right">Sell-Through<span className="block normal-case font-normal">listed · total</span></th>
+              <th className="py-2 pl-2 font-medium text-right">Unlisted at Cost</th>
+            </tr></thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+              {byMethod.map(({ method, agg: a }) => (
+                <tr key={method}>
+                  <td className="py-2 pr-2 font-medium text-gray-900 dark:text-gray-100">{SOURCING_METHOD_LABEL[method]}<span className="block text-xs font-normal text-gray-400">{a.investments} inv. · {a.missingReceivedCount} missing received date</span></td>
+                  {BREAK_EVEN_BASES.map((b) => <DurCell key={b} s={a.breakEven[b]} highlight={b === basis} />)}
+                  <DurCell s={a.purchaseToReceived} />
+                  <DurCell s={a.receivedToListed} unit=" units" />
+                  <DurCell s={a.listedToSold} unit=" units" />
+                  <td className="py-2 px-2 text-right tabular-nums">{fmtPct(a.listingCompletionPct, 0)}<span className="block text-xs text-gray-400">{a.itemsHistoricallyListed} / {a.itemsPurchased}</span></td>
+                  <td className="py-2 px-2 text-right tabular-nums">{fmtPct(a.listedSellThroughPct, 0)} · {fmtPct(a.sellThroughPct, 0)}{a.itemsSoldWithoutListing > 0 && <span className="block text-xs text-gray-400">+{a.itemsSoldWithoutListing} sold unlisted</span>}</td>
+                  <td className="py-2 pl-2 text-right tabular-nums">{fmtCents(a.unlistedCostCents)}<span className="block text-xs text-gray-400">median {fmtDays(a.unlistedAge.median)} old</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-gray-400 mt-3">
+          <strong>Received → Break-Even</strong> (operational) starts when stock is physically on hand. <strong>Purchase → Break-Even</strong> (capital efficiency) starts when the money went out. <strong>Listed → Break-Even</strong> (selling efficiency) starts at the first listing. The break-even date is the same in all three. <strong>Listing completion</strong> = units ever listed ÷ units purchased. <strong>Listed sell-through</strong> = sold listed units ÷ units ever listed, which separates slow listing from slow selling. Units sold without a public listing are shown separately and left out of listed sell-through. &ldquo;Before start&rdquo; counts presales that recovered capital before receipt or listing. A missing received date is never replaced with the purchase date.
         </p>
       </Card>
 
@@ -318,7 +362,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
           <table className="w-full text-sm min-w-[900px]">
             <thead className="sticky top-0 bg-white dark:bg-gray-900"><tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
               <th className="py-2 pr-2 font-medium">Investment</th><th className="py-2 px-2 font-medium text-right">Invested</th><th className="py-2 px-2 font-medium text-right">Proceeds</th>
-              <th className="py-2 px-2 font-medium text-right">Recovery</th><th className="py-2 px-2 font-medium text-right">Break-Even</th><th className="py-2 px-2 font-medium text-right">Gross Margin</th>
+              <th className="py-2 px-2 font-medium text-right">Recovery</th><th className="py-2 px-2 font-medium text-right">{BREAK_EVEN_BASIS_LABEL[basis]}</th><th className="py-2 px-2 font-medium text-right">Gross Margin</th>
               <th className="py-2 pl-2 font-medium text-right">Sold</th>
             </tr></thead>
             <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
@@ -331,7 +375,7 @@ export function AnalyticsClient({ investments, items, trips, tripSummaries, toda
                   <td className="py-1.5 px-2 text-right tabular-nums">{fmtCents(i.investmentCents)}</td>
                   <td className="py-1.5 px-2 text-right tabular-nums">{fmtCents(i.netProceedsCents)}</td>
                   <td className="py-1.5 px-2 text-right tabular-nums">{fmtPct(i.recovery.recoveryPct, 0)}{i.recovery.status === "reversed" && <Pill tone="red">reversed</Pill>}</td>
-                  <td className="py-1.5 px-2 text-right tabular-nums">{i.recovery.firstBreakEvenDate ? `${fmtDays(i.recovery.daysPurchaseToBreakEven)}` : <span className="text-gray-400">{fmtDays(i.recovery.ageDays)} old</span>}</td>
+                  <td className="py-1.5 px-2 text-right tabular-nums">{(() => { const t = breakEvenText(i.recovery, basis); return <>{t.value}{t.sub && <span className="block text-xs text-gray-400">{t.sub}</span>}</>; })()}</td>
                   <td className="py-1.5 px-2 text-right tabular-nums">{fmtPct(i.realizedGrossMarginPct)}</td>
                   <td className="py-1.5 pl-2 text-right tabular-nums">{i.itemsSold}/{i.itemsPurchased}</td>
                 </tr>
@@ -371,3 +415,12 @@ function AgingBars({ buckets, total, onDrill }: { buckets: { key: AgingBucketKey
   );
 }
 
+
+function DurCell({ s, unit = "", highlight = false }: { s: DurationStats; unit?: string; highlight?: boolean }) {
+  return (
+    <td className={`py-2 px-2 text-right tabular-nums ${highlight ? "bg-emerald-50/60 dark:bg-emerald-950/20" : ""}`}>
+      {fmtDays(s.median)}
+      <StatsLine s={s} unit={unit} />
+    </td>
+  );
+}

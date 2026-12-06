@@ -541,3 +541,160 @@ describe("COGS completeness", () => {
     expect(aggregate(inv).cogsUnderstatedCount).toBe(1);
   });
 });
+
+// ── Received-based break-even & listing lifecycle ──────────────────────────
+
+import { breakEvenDuration, breakEvenStats, durationStats } from "@/lib/inventory-investments/recovery";
+import { firstListing } from "@/lib/inventory-investments/metrics";
+
+describe("break-even bases", () => {
+  const events = [{ date: "2026-03-01", amountCents: 1000, kind: "sale" as const }];
+
+  it("only the start of the clock changes — the break-even date is identical", () => {
+    const r = computeRecovery({ investmentCents: 1000, purchaseDate: "2026-01-01", receivedDate: "2026-02-01", availableDate: "2026-02-10", events, today: TODAY });
+    expect(r.firstBreakEvenDate).toBe("2026-03-01");
+    expect(r.daysPurchaseToBreakEven).toBe(59);
+    expect(r.daysReceivedToBreakEven).toBe(28);
+    expect(r.daysAvailableToBreakEven).toBe(19);
+    expect(breakEvenDuration(r, "received")).toEqual({ kind: "days", days: 28 });
+  });
+
+  it("missing received date is reported as missing — never replaced by the purchase date", () => {
+    const r = computeRecovery({ investmentCents: 1000, purchaseDate: "2026-01-01", receivedDate: null, availableDate: null, events, today: TODAY });
+    expect(r.daysReceivedToBreakEven).toBeNull();
+    expect(breakEvenDuration(r, "received")).toEqual({ kind: "missing_date" });
+    expect(breakEvenDuration(r, "purchase")).toEqual({ kind: "days", days: 59 });
+  });
+
+  it("presale: capital recovered before receipt is flagged, not a negative duration", () => {
+    const r = computeRecovery({ investmentCents: 1000, purchaseDate: "2026-01-01", receivedDate: "2026-04-01", availableDate: null, events, today: TODAY });
+    expect(r.recoveredBeforeReceipt).toBe(true);
+    expect(breakEvenDuration(r, "received")).toEqual({ kind: "before_start" });
+  });
+
+  it("unrecovered investments show elapsed time since receipt, never 0 days", () => {
+    const r = computeRecovery({ investmentCents: 5000, purchaseDate: "2026-01-01", receivedDate: "2026-05-02", availableDate: null, events, today: TODAY });
+    expect(breakEvenDuration(r, "received")).toEqual({ kind: "not_recovered", elapsedDays: 30 });
+  });
+
+  it("stats count only valid durations and report missing / pre-start / pending separately", () => {
+    const mk = (received: string | null, amount: number) =>
+      computeRecovery({ investmentCents: 1000, purchaseDate: "2026-01-01", receivedDate: received, availableDate: null, events: [{ date: "2026-03-01", amountCents: amount, kind: "sale" }], today: TODAY });
+    const st = breakEvenStats([mk("2026-02-01", 1000), mk("2026-02-21", 1000), mk(null, 1000), mk("2026-04-01", 1000), mk("2026-02-01", 10)], "received");
+    expect(st).toEqual({ avg: 18, median: 18, n: 2, missing: 1, beforeStart: 1, pending: 1 });
+    expect(durationStats([]).median).toBeNull();
+  });
+});
+
+describe("listing dates", () => {
+  it("published_at is the first listing date and survives renewal", () => {
+    expect(firstListing(product({ id: "p", created_at: "2026-01-01T20:00:00Z", published_at: "2026-02-15T10:00:00Z" })))
+      .toEqual({ date: "2026-02-15", estimated: false });
+  });
+  it("a draft's creation date is not a listing date", () => {
+    expect(firstListing(product({ id: "p", is_published: false, published_at: null }))).toEqual({ date: null, estimated: false });
+  });
+  it("backfilled (published_at = created_at) and missing publish times are flagged as estimates", () => {
+    expect(firstListing(product({ id: "p", created_at: "2026-01-05T20:00:00Z", published_at: "2026-01-05T20:00:00Z" })).estimated).toBe(true);
+    expect(firstListing(product({ id: "p", created_at: "2026-01-05T20:00:00Z", published_at: null, is_published: true })))
+      .toEqual({ date: "2026-01-05", estimated: true });
+  });
+});
+
+describe("listing completion & lifecycle", () => {
+  const saleAttr = (pid: string, first: string, last = first) => ({
+    productId: pid, grossMerchandiseCents: 10000, realizedMerchandiseCents: 10000, feeAdjustmentCents: 0, netProceedsCents: 10000,
+    firstSaleDate: first, lastSaleDate: last, saleCount: first === last ? 1 : 2, incomplete: false,
+    events: [{ date: first, kind: "sale" as const, label: "Sale", orderId: "o", orderNumber: null, merchandiseCents: 10000, feeAdjustmentCents: 0, proceedsCents: 10000, estimated: false }],
+  });
+
+  // Batch of 4: received Feb 1, listed over weeks (staggered), one never listed, one sold via DM with no listing.
+  const b = batch({ id: "b", total_batch_cost_usd: 400, item_count: 4, purchase_date: "2026-01-01", received_date: "2026-02-01" });
+  const items4 = [
+    item({ id: "u1", batch_id: "b", product_id: "p1", assigned_inventory_cost_usd: 100 }),
+    item({ id: "u2", batch_id: "b", product_id: "p2", assigned_inventory_cost_usd: 100 }),
+    item({ id: "u3", batch_id: "b", product_id: "p3", assigned_inventory_cost_usd: 100 }),
+    item({ id: "u4", batch_id: "b", product_id: "p4", assigned_inventory_cost_usd: 100 }),
+  ];
+  const products4 = [
+    product({ id: "p1", status: "sold", published_at: "2026-02-05T20:00:00Z" }),
+    product({ id: "p2", status: "available", published_at: "2026-03-20T20:00:00Z" }),
+    product({ id: "p3", status: "available", is_published: false, published_at: null }),
+    product({ id: "p4", status: "sold", is_published: false, published_at: null }),
+  ];
+  const computed = computeItems({
+    items: items4, batches: [b], products: products4, expenses: [], pricing: NO_SELLING, today: TODAY,
+    // p1 sold, was returned, then resold — counted once, at the resale.
+    attribution: new Map([["p1", saleAttr("p1", "2026-02-10", "2026-03-01")], ["p4", saleAttr("p4", "2026-02-20")]]),
+  });
+  const [inv] = computeInvestments([b], computed, NO_SELLING, TODAY);
+
+  it("separates listing completion from sell-through", () => {
+    expect(inv.itemsHistoricallyListed).toBe(2);
+    expect(inv.listingCompletionPct).toBe(50);
+    expect(inv.itemsSold).toBe(2);
+    expect(inv.sellThroughPct).toBe(50);
+    // sold-without-listing (p4) is excluded from listed sell-through and reported on its own
+    expect(inv.itemsSoldWithoutListing).toBe(1);
+    expect(inv.listedSellThroughPct).toBe(50);
+    expect(inv.unlistedCostCents).toBe(10000);
+    expect(inv.listedUnsoldCostCents).toBe(10000);
+  });
+
+  it("reconstructs staggered listing milestones; pending ones stay null", () => {
+    expect(inv.receivedDate).toBe("2026-02-01");
+    expect(inv.receivedDateSource).toBe("batch");
+    expect(inv.milestones.firstListed).toBe("2026-02-05");
+    expect(inv.milestones.listed50).toBe("2026-03-20");
+    expect(inv.milestones.listed100).toBeNull();
+    expect(inv.milestones.soldOut).toBeNull();
+  });
+
+  it("returned-then-resold unit uses its standing sale and is counted once", () => {
+    const u1 = computed.find((i) => i.id === "u1")!;
+    expect(u1.saleDate).toBe("2026-03-01");
+    expect(u1.daysListedToSold).toBe(24);
+    expect(u1.daysReceivedToListed).toBe(4);
+    expect(inv.unitDurations.listedToSold).toEqual([24, "pending"]);
+    expect(inv.unitDurations.receivedToListed).toEqual([4, 47, "pending", "pending"]);
+  });
+
+  it("batch without its own received date falls back to the earliest unit date, labelled as such", () => {
+    const b2 = batch({ id: "b2", received_date: null, total_batch_cost_usd: 100, item_count: 2 });
+    const c2 = computeItems({
+      items: [item({ id: "a", batch_id: "b2", received_date: "2026-03-10" }), item({ id: "c", batch_id: "b2", received_date: "2026-03-02" })],
+      batches: [b2], products: [], expenses: [], attribution: new Map(), pricing: NO_SELLING, today: TODAY,
+    });
+    const [i2] = computeInvestments([b2], c2, NO_SELLING, TODAY);
+    expect(i2.receivedDate).toBe("2026-03-02");
+    expect(i2.receivedDateSource).toBe("items");
+    const solo = computeInvestments([], computeItems({ items: [item({ id: "s" })], batches: [], products: [], expenses: [], attribution: new Map(), pricing: NO_SELLING, today: TODAY }), NO_SELLING, TODAY);
+    expect(solo[0].receivedDate).toBeNull();
+  });
+
+  it("aggregates listing prep and selling time with sample sizes", () => {
+    const agg = aggregate([inv]);
+    expect(agg.receivedToListed).toMatchObject({ n: 2, pending: 2, median: 25.5 });
+    expect(agg.listedToSold).toMatchObject({ n: 1, pending: 1 });
+    expect(agg.listingCompletionPct).toBe(50);
+    expect(agg.missingReceivedCount).toBe(0);
+  });
+});
+
+describe("investments CSV basis", () => {
+  it("headline column follows the selected basis; missing dates export as N/A, never 0", async () => {
+    const { investmentsCsv } = await import("@/lib/inventory-investments/csv");
+    const b = batch({ id: "b", total_batch_cost_usd: 100, item_count: 1, received_date: null });
+    const computed = computeItems({
+      items: [item({ id: "u", batch_id: "b", product_id: "p", assigned_inventory_cost_usd: 100 })],
+      batches: [b], products: [product({ id: "p", status: "sold", published_at: "2026-01-20T20:00:00Z" })], expenses: [], pricing: NO_SELLING, today: TODAY,
+      attribution: new Map([["p", { productId: "p", grossMerchandiseCents: 20000, realizedMerchandiseCents: 20000, feeAdjustmentCents: 0, netProceedsCents: 20000, firstSaleDate: "2026-02-01T20:00:00Z", lastSaleDate: "2026-02-01T20:00:00Z", saleCount: 1, incomplete: false, events: [{ date: "2026-02-01T20:00:00Z", kind: "sale" as const, label: "Sale", orderId: "o", orderNumber: null, merchandiseCents: 20000, feeAdjustmentCents: 0, proceedsCents: 20000, estimated: false }] }]]),
+    });
+    const inv = computeInvestments([b], computed, NO_SELLING, TODAY);
+    const received = investmentsCsv(inv, "received").split("\r\n");
+    expect(received[0]).toContain("Headline Days to Break-Even (Received → Break-Even)");
+    expect(received[1].split(",")[0]).toBe("N/A (date missing)");
+    const purchase = investmentsCsv(inv, "purchase").split("\r\n");
+    expect(purchase[1].split(",")[0]).toBe("31");
+  });
+});

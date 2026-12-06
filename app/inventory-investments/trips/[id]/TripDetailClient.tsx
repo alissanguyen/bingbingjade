@@ -84,12 +84,12 @@ export function TripDetailClient({ summary, investments, expenses, unlinkedExpen
         <Card title="Inventory Break-Even" actions={<RecoveryBadge r={summary.inventoryRecovery} />}>
           <RecoveryBar r={summary.inventoryRecovery} />
           <p className="text-xs text-gray-500 mt-2">Net proceeds vs. landed inventory cost only.</p>
-          <div className="mt-3"><RecoveryKpis r={summary.inventoryRecovery} purchaseLabel="Trip start" /></div>
+          <div className="mt-3"><RecoveryKpis r={summary.inventoryRecovery} purchaseLabel="Trip start" trip /></div>
         </Card>
         <Card title="Full-Trip Break-Even" actions={<RecoveryBadge r={summary.fullTripRecovery} />}>
           <RecoveryBar r={summary.fullTripRecovery} />
           <p className="text-xs text-gray-500 mt-2">Also includes the business share of travel expenses. Costs already in landed cost are not counted again.</p>
-          <div className="mt-3"><RecoveryKpis r={summary.fullTripRecovery} purchaseLabel="Trip start" /></div>
+          <div className="mt-3"><RecoveryKpis r={summary.fullTripRecovery} purchaseLabel="Trip start" trip /></div>
         </Card>
       </div>
       <Card title="Recovery Timeline (full trip)"><RecoveryTimeline r={summary.fullTripRecovery} purchaseDate={t.start_date} /></Card>

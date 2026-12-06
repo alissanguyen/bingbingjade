@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { InvestmentsNav } from "@/app/inventory-investments/_components/InvestmentsNav";
-import { Pill, fmtCents, fmtDays, fmtPct } from "@/app/inventory-investments/_components/ui";
+import { ListingProgress, Pill, fmtCents, fmtDays, fmtPct } from "@/app/inventory-investments/_components/ui";
 import type { RecoveryStatus } from "@/lib/inventory-investments/recovery";
 
 export interface BatchPerformance {
@@ -13,6 +13,16 @@ export interface BatchPerformance {
   surplusCents: number;
   status: RecoveryStatus;
   daysToBreakEven: number | null;
+  daysReceivedToBreakEven: number | null;
+  receivedDate: string | null;
+  recoveredBeforeReceipt: boolean;
+  daysSinceReceived: number | null;
+  itemsPurchased: number;
+  itemsHistoricallyListed: number;
+  itemsSold: number;
+  itemsSoldListed: number;
+  itemsSoldWithoutListing: number;
+  unlistedCostCents: number;
   ageDays: number | null;
   unallocatedCents: number;
   realizedGrossProfitCents: number;
@@ -365,13 +375,15 @@ export function InventoryBatchesClient({ initialBatches, performance = {}, openC
                         </div>
                         <span className="text-xs text-gray-500 dark:text-gray-400">{fmtPct(p.recoveryPct, 0)} capital recovered</span>
                       </div>
-                      <span className="text-xs text-gray-500 dark:text-gray-400">
+                      <span className="text-xs text-gray-500 dark:text-gray-400" title="Headline is measured from the received date; purchase-based shown for capital efficiency">
                         {p.status === "recovered"
-                          ? `Broke even${p.daysToBreakEven !== null ? ` in ${fmtDays(p.daysToBreakEven)}` : ""} · ${fmtCents(p.surplusCents)} surplus`
-                          : `${fmtCents(p.remainingCents)} to recover · ${fmtDays(p.ageDays)} old`}
+                          ? `Broke even ${!p.receivedDate ? "· received date N/A" : p.recoveredBeforeReceipt ? "before receipt" : `${fmtDays(p.daysReceivedToBreakEven)} after receipt`} (${fmtDays(p.daysToBreakEven)} from purchase) · ${fmtCents(p.surplusCents)} surplus`
+                          : `${fmtCents(p.remainingCents)} to recover · ${p.daysSinceReceived !== null ? `${fmtDays(p.daysSinceReceived)} since receipt` : "received date N/A"} · ${fmtDays(p.ageDays)} since purchase`}
                       </span>
                       {p.status === "reversed" && <Pill tone="red">Recovery reversed by refunds</Pill>}
                       {Math.abs(p.unallocatedCents) > 100 && <Pill tone="amber">{fmtCents(p.unallocatedCents)} unallocated</Pill>}
+                      {p.unlistedCostCents > 0 && <Pill tone="violet">{fmtCents(p.unlistedCostCents)} unlisted</Pill>}
+                      <div className="w-full"><ListingProgress purchased={p.itemsPurchased} listed={p.itemsHistoricallyListed} sold={p.itemsSold} soldListed={p.itemsSoldListed} soldWithoutListing={p.itemsSoldWithoutListing} /></div>
                     </div>
                   );
                 })()}

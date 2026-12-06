@@ -25,12 +25,20 @@ No new environment variables are needed.
 | Realized COGS | Landed cost of units currently sold |
 | Contribution | Net proceeds − realized COGS − item selling expenses − written-off cost. **Not** company net profit (no overhead, payroll or income tax) |
 | Break-even | First date cumulative net proceeds ≥ investment, replayed from dated events. Kept even if refunds later reverse it |
+| Received / Purchase / Listed → Break-Even | Days from the received date (headline), the purchase date, or the first listing date to the same break-even date. Missing start date → N/A; break-even before the start date → "recovered before receipt/listing"; not yet recovered → elapsed days, never 0 |
+| Received date (batch) | The batch's received date; if blank, the earliest unit-level received date (labelled). Never the purchase date |
+| First listed | The product's `published_at` (set once on first publish; renewals don't change it). No publish time, or one equal to `created_at` (migration_073 backfill) → creation date flagged as an estimate. Drafts are never "listed" |
+| Listing completion | Units ever listed ÷ units purchased |
+| Listed sell-through | Sold units that were listed ÷ units ever listed (units sold without a listing are reported separately) |
+| Total sell-through | Sold units ÷ units purchased |
 | Full-trip break-even | Same, against inventory + the business share of linked travel expenses |
 
 Money events come from the Sales & Tax report engine (`lib/sales-report`). For the most accurate fees and refund splits, run **Sync Stripe** on the Sales & Tax Reports page first.
 
 ## Known limitations
 
+- **Received dates** are optional. Batches without one show "N/A" for receipt-based measures until you add it on the batch (or per unit). Self-sourced units can each have their own received date.
+- **Sale dated before listing.** A few historical units have a sale recorded before their listing date (usually a listing published after an off-site sale). They are counted as "before start" and left out of selling-time medians.
 - **One product = one physical unit.** Each product can back only one active inventory unit. Products with several sellable units of their own (e.g. a made-to-order listing) aren't modelled per unit.
 - **Unallocated supplier costs.** When a supplier batch's cost hasn't been allocated to its products, sold units carry $0 COGS and the batch is flagged *COGS understated*. Capital recovery is unaffected. Allocate the cost on the batch page to fix the margin.
 - **Partial refunds without a recorded split** are treated conservatively: the whole refund, excluding tax when tax is known, is counted against merchandise. These are flagged as incomplete.

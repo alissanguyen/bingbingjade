@@ -10,7 +10,7 @@ import { BulkEntry } from "../../_components/BulkEntry";
 import { DocumentsPanel, type DocumentRow } from "../../_components/DocumentsPanel";
 import { AuditList, type AuditRow } from "../../_components/AuditList";
 import {
-  Card, IncompleteNote, Kpi, KpiGrid, Pill, RecoveryKpis, RecoveryTimeline, StatusBadge,
+  Card, IncompleteNote, Kpi, KpiGrid, LifecycleTimeline, ListingKpis, Pill, RecoveryKpis, RecoveryTimeline, StatusBadge, investmentMilestones,
   btnDanger, btnPrimary, btnSecondary, fmtCents, fmtDays, fmtNumber, fmtPct, inputCls, labelCls,
 } from "../../_components/ui";
 
@@ -92,8 +92,14 @@ export function SelfSourcedBatchDetailClient({ batch, inv, items, reconciliation
       {msg && <p className={`text-sm ${msg.ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>{msg.text}</p>}
 
       <Card title="Capital Recovery" actions={<div className="flex gap-2">{archived && <Pill>Archived</Pill>}<IncompleteNote show={inv.incomplete} /></div>}>
-        <RecoveryKpis r={inv.recovery} />
+        <LifecycleTimeline milestones={investmentMilestones(inv)} />
+        <div className="mt-4"><RecoveryKpis r={inv.recovery} /></div>
         <div className="mt-4"><RecoveryTimeline r={inv.recovery} purchaseDate={batch.purchase_date} /></div>
+      </Card>
+
+      <Card title="Listing Progress">
+        <ListingKpis inv={inv} />
+        {!inv.receivedDate && <p className="text-xs text-amber-600 dark:text-amber-400 mt-3">No received date recorded. Add it under Batch Information (or per item) to enable receipt-based measures. The purchase date is never used in its place.</p>}
       </Card>
 
       <Card title="Financial Summary">

@@ -6,7 +6,7 @@ import Image from "next/image";
 import { productSlug } from "@/lib/slug";
 import type { CostReconciliation, InvestmentSummary } from "@/lib/inventory-investments/metrics";
 import { InvestmentsNav } from "@/app/inventory-investments/_components/InvestmentsNav";
-import { Kpi, KpiGrid, RecoveryKpis, RecoveryTimeline, IncompleteNote, fmtCents, fmtPct } from "@/app/inventory-investments/_components/ui";
+import { Kpi, KpiGrid, RecoveryKpis, RecoveryTimeline, IncompleteNote, LifecycleTimeline, ListingKpis, investmentMilestones, fmtCents, fmtPct } from "@/app/inventory-investments/_components/ui";
 
 interface BatchItem {
   id: string;
@@ -603,8 +603,10 @@ export function InventoryBatchDetailClient({
               <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Capital Recovery &amp; Realized Profitability</h2>
               <IncompleteNote show={performance.inv.incomplete} />
             </div>
+            <LifecycleTimeline milestones={investmentMilestones(performance.inv)} />
             <RecoveryKpis r={performance.inv.recovery} />
             <RecoveryTimeline r={performance.inv.recovery} purchaseDate={batch.purchase_date} />
+            <ListingKpis inv={performance.inv} />
             <KpiGrid cols={4}>
               <Kpi label="Realized Merchandise" value={fmtCents(performance.inv.realizedMerchandiseCents)} sub="after discounts & refunds, ex. tax" />
               <Kpi label="Realized COGS" value={fmtCents(performance.inv.realizedCogsCents)} sub={performance.inv.cogsUnderstated ? "understated: allocate the batch cost to items" : "assigned cost of sold items"} tone={performance.inv.cogsUnderstated ? "warn" : null} />

@@ -48,6 +48,11 @@ export interface TimelinePoint {
 export interface RecoveryInput {
   investmentCents: Cents;
   purchaseDate: string | null;
+  /**
+   * Date the merchandise was physically received for domestic fulfillment.
+   * Never substituted with the purchase date — missing stays missing.
+   */
+  receivedDate?: string | null;
   /** First date the inventory was listed / available for sale. */
   availableDate: string | null;
   events: RecoveryEvent[];
@@ -72,7 +77,17 @@ export interface RecoveryResult {
   latestRecoveryDate: string | null;
   reversedDate: string | null;
   daysPurchaseToBreakEven: number | null;
+  /** Received → break-even. Negative when capital came back before receipt (presale). */
+  daysReceivedToBreakEven: number | null;
+  /** Listed → break-even. Negative when capital came back before the first listing. */
   daysAvailableToBreakEven: number | null;
+  receivedDate: string | null;
+  /** Broke even before the stock arrived (presales / reservations). */
+  recoveredBeforeReceipt: boolean;
+  /** Broke even before anything was listed (e.g. sold via livestream / DM first). */
+  recoveredBeforeListing: boolean;
+  /** Days since receipt — the operational clock for investments not yet recovered. */
+  daysSinceReceived: number | null;
   unitsSoldAtBreakEven: number | null;
   pctSoldAtBreakEven: number | null;
   /** Age of the investment today (days since purchase). */
@@ -100,6 +115,7 @@ export function computeRecovery(input: RecoveryInput): RecoveryResult {
   const today = input.today ?? pacificYmd(new Date());
   const investment = Math.max(0, Math.round(input.investmentCents));
   const purchase = input.purchaseDate ? toYmd(input.purchaseDate) : null;
+  const received = input.receivedDate ? toYmd(input.receivedDate) : null;
   const available = input.availableDate ? toYmd(input.availableDate) : null;
 
   const dated = input.events
@@ -176,7 +192,12 @@ export function computeRecovery(input: RecoveryInput): RecoveryResult {
     latestRecoveryDate: recovered ? latestRecovery : null,
     reversedDate: status === "reversed" ? reversedDate : null,
     daysPurchaseToBreakEven: daysBetween(purchase, firstBreakEven),
+    daysReceivedToBreakEven: daysBetween(received, firstBreakEven),
     daysAvailableToBreakEven: daysBetween(available, firstBreakEven),
+    receivedDate: received,
+    recoveredBeforeReceipt: !!(received && firstBreakEven && firstBreakEven < received),
+    recoveredBeforeListing: !!(available && firstBreakEven && firstBreakEven < available),
+    daysSinceReceived: received && received <= today ? daysBetween(received, today) : null,
     unitsSoldAtBreakEven,
     pctSoldAtBreakEven: unitsSoldAtBreakEven !== null && units.length > 0 ? (unitsSoldAtBreakEven / units.length) * 100 : null,
     ageDays: daysBetween(purchase, today),
@@ -186,6 +207,84 @@ export function computeRecovery(input: RecoveryInput): RecoveryResult {
     incomplete: undatedCents !== 0,
     undatedCents,
   };
+}
+
+// ── Break-even duration basis ─────────────────────────────────────────────
+//
+// The break-even DATE is computed once (above). These only change the start
+// of the clock:
+//   received  — operational: how long stock on hand took to pay back (headline)
+//   purchase  — capital efficiency: how long the money was out
+//   listed    — selling efficiency: how fast listings paid back
+
+export const BREAK_EVEN_BASES = ["received", "purchase", "listed"] as const;
+export type BreakEvenBasis = (typeof BREAK_EVEN_BASES)[number];
+
+export const BREAK_EVEN_BASIS_LABEL: Record<BreakEvenBasis, string> = {
+  received: "Received → Break-Even",
+  purchase: "Purchase → Break-Even",
+  listed: "Listed → Break-Even",
+};
+
+export function isBreakEvenBasis(v: unknown): v is BreakEvenBasis {
+  return typeof v === "string" && (BREAK_EVEN_BASES as readonly string[]).includes(v);
+}
+
+export type BreakEvenDuration =
+  | { kind: "days"; days: number }
+  | { kind: "before_start" } // recovered before receipt / before listing
+  | { kind: "missing_date" } // basis date not recorded
+  | { kind: "not_recovered"; elapsedDays: number | null }; // still recovering — never "0 days"
+
+export function breakEvenDuration(r: RecoveryResult, basis: BreakEvenBasis): BreakEvenDuration {
+  const startMissing =
+    basis === "received" ? !r.receivedDate : basis === "listed" ? r.daysAvailableToBreakEven === null && !!r.firstBreakEvenDate : false;
+  if (!r.firstBreakEvenDate) {
+    if (basis === "received") return r.receivedDate ? { kind: "not_recovered", elapsedDays: r.daysSinceReceived } : { kind: "missing_date" };
+    return { kind: "not_recovered", elapsedDays: basis === "purchase" ? r.ageDays : null };
+  }
+  if (startMissing) return { kind: "missing_date" };
+  const d = basis === "received" ? r.daysReceivedToBreakEven : basis === "listed" ? r.daysAvailableToBreakEven : r.daysPurchaseToBreakEven;
+  if (d === null) return { kind: "missing_date" };
+  if (d < 0) return { kind: "before_start" };
+  return { kind: "days", days: d };
+}
+
+export interface DurationStats {
+  avg: number | null;
+  median: number | null;
+  /** Records that contributed a duration. */
+  n: number;
+  /** Records excluded because a required date is missing. */
+  missing: number;
+  /** Records excluded because the event happened before the start date (e.g. presale). */
+  beforeStart: number;
+  /** Records excluded because the milestone hasn't happened yet. */
+  pending: number;
+}
+
+/**
+ * Summary statistics over durations. Only valid, non-negative durations
+ * count; missing dates, pre-start events and pending milestones are
+ * reported as separate counts instead of being treated as 0.
+ */
+export function durationStats(values: Array<number | null | "missing" | "pending">): DurationStats {
+  const ok: number[] = [];
+  let missing = 0, beforeStart = 0, pending = 0;
+  for (const v of values) {
+    if (v === "missing" || v === null) missing++;
+    else if (v === "pending") pending++;
+    else if (v < 0) beforeStart++;
+    else ok.push(v);
+  }
+  return { avg: mean(ok), median: median(ok), n: ok.length, missing, beforeStart, pending };
+}
+
+export function breakEvenStats(results: RecoveryResult[], basis: BreakEvenBasis): DurationStats {
+  return durationStats(results.map((r) => {
+    const d = breakEvenDuration(r, basis);
+    return d.kind === "days" ? d.days : d.kind === "before_start" ? -1 : d.kind === "missing_date" ? "missing" : "pending";
+  }));
 }
 
 // ── Small statistics helpers (shared by analytics) ────────────────────────

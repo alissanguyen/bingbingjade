@@ -28,7 +28,10 @@
  */
 
 import { allocateSharedExpenses, goodsCost, toCents, type Cents, type CostBasis, type SharedAllocationMethod } from "./money";
-import { computeRecovery, daysBetween, median, mean, toYmd, agingBucket, AGING_BUCKETS, type RecoveryEvent, type RecoveryResult, type AgingBucketKey } from "./recovery";
+import {
+  computeRecovery, daysBetween, median, mean, toYmd, agingBucket, AGING_BUCKETS, breakEvenStats, durationStats, BREAK_EVEN_BASES,
+  type RecoveryEvent, type RecoveryResult, type AgingBucketKey, type BreakEvenBasis, type DurationStats,
+} from "./recovery";
 import type { ProductAttribution, ProductMoneyEvent } from "./attribution";
 
 export type SourcingMethod = "supplier_batch" | "self_sourced_batch" | "individual";
@@ -204,7 +207,30 @@ export interface ComputedItem {
   productPublicId: string | null;
   productSlug: string | null;
   status: ItemStatus;
+  /**
+   * First date the product was published for sale. Preserved across
+   * renewals (renewal only touches renewed_at). Not the draft creation date.
+   */
   listedDate: string | null;
+  /**
+   * True when listedDate is a fallback rather than a recorded first-publish
+   * time: either published_at was never recorded (creation date used for a
+   * product that is/was published), or it equals created_at exactly, which
+   * is how migration_073 backfilled products that predate publish tracking.
+   */
+  listedDateEstimated: boolean;
+  /** Was ever published / made available, even if unpublished or sold now. */
+  historicallyListed: boolean;
+  /** Sold through a channel that never had a public listing (DM, livestream draft). */
+  soldWithoutListing: boolean;
+  receivedDateSource: "item" | "batch" | null;
+  /** Date of the sale that currently stands (the resale, for a returned-then-resold unit). */
+  saleDate: string | null;
+  daysPurchaseToReceived: number | null;
+  daysReceivedToListed: number | null;
+  daysListedToSold: number | null;
+  daysReceivedToSold: number | null;
+  daysSinceReceived: number | null;
   plannedRetailCents: Cents | null;
   currentPriceCents: Cents | null;
   /** current listing price if listed, otherwise planned retail. */
@@ -242,7 +268,11 @@ export interface InvestmentSummary {
   country: string | null;
   tripId: string | null;
   purchaseDate: string | null;
+  /** Batch received date, or (batch blank) the earliest unit-level received date. */
+  receivedDate: string | null;
+  receivedDateSource: "batch" | "items" | "item" | null;
   availableDate: string | null;
+  availableDateEstimated: boolean;
   batchStatus: string | null;
   archived: boolean;
   itemsPurchased: number;
@@ -252,7 +282,32 @@ export interface InvestmentSummary {
   itemsUnlisted: number;
   itemsDisposed: number;
   missingItems: number;
+  /** Total inventory sell-through: net sold units ÷ purchased units. */
   sellThroughPct: number | null;
+  /** Units ever published / made available for sale. */
+  itemsHistoricallyListed: number;
+  /** Sold units that were listed (numerator of listed sell-through). */
+  itemsSoldListed: number;
+  /** Sold units that never had a public listing — excluded from listed sell-through, shown separately. */
+  itemsSoldWithoutListing: number;
+  /** Historically listed ÷ purchased. */
+  listingCompletionPct: number | null;
+  /** Sold listed units ÷ historically listed units. */
+  listedSellThroughPct: number | null;
+  unlistedCostCents: Cents;
+  listedUnsoldCostCents: Cents;
+  /** Days since purchase of each unsold, unlisted unit. */
+  unlistedAges: number[];
+  /** Days since first listing of each listed, unsold unit. */
+  listingAges: number[];
+  milestones: InvestmentMilestones;
+  /** Per-unit lifecycle durations (number, or why it's excluded). */
+  unitDurations: {
+    receivedToListed: UnitDuration[];
+    listedToSold: UnitDuration[];
+    purchaseToSold: UnitDuration[];
+    receivedToSold: UnitDuration[];
+  };
   investmentCents: Cents;
   sharedTotalCents: Cents;
   unallocatedCents: Cents;
@@ -285,6 +340,24 @@ export interface InvestmentSummary {
   itemIds: string[];
 }
 
+/** A duration in days, or why it's not available. Negative = event before start (presale). */
+export type UnitDuration = number | "missing" | "pending";
+
+export interface InvestmentMilestones {
+  purchased: string | null;
+  received: string | null;
+  firstListed: string | null;
+  firstListedEstimated: boolean;
+  /** Date at least half the purchased units had been listed. */
+  listed50: string | null;
+  /** Date every purchased unit had been listed. */
+  listed100: string | null;
+  firstSale: string | null;
+  breakEven: string | null;
+  /** Date the last purchased unit (that wasn't written off) sold. */
+  soldOut: string | null;
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 const c = (v: number | string | null | undefined): Cents => toCents(v) ?? 0;
@@ -305,6 +378,24 @@ export function productPriceCents(p: RawProduct | undefined): Cents | null {
   const sale = toCents(p.sale_price_usd);
   if (p.status === "on_sale" && sale !== null && sale > 0) return sale;
   return toCents(p.price_display_usd);
+}
+
+/**
+ * First listing date of a product. published_at is written once, on first
+ * publish, and never on renewal, so it is the authoritative "first listed"
+ * date. Fallbacks are flagged as estimates rather than presented as fact.
+ */
+export function firstListing(p: RawProduct | undefined): { date: string | null; estimated: boolean } {
+  if (!p) return { date: null, estimated: false };
+  if (p.published_at) {
+    // migration_073 backfilled published_at = created_at for products listed before publish tracking existed.
+    const backfilled = !!p.created_at && p.published_at === p.created_at;
+    return { date: toYmd(p.published_at), estimated: backfilled };
+  }
+  // Published (now or historically — sold products stay is_published) but
+  // no recorded publish time: creation date is the only evidence. Estimate.
+  if (p.is_published && p.created_at) return { date: toYmd(p.created_at), estimated: true };
+  return { date: null, estimated: false };
 }
 
 export function deriveStatus(item: RawInvItem, product: RawProduct | undefined, batch: RawInvBatch | undefined): ItemStatus {
@@ -389,7 +480,10 @@ export function computeItems(input: EngineInput): ComputedItem[] {
     const netProceeds = (attr?.netProceedsCents ?? 0) + dispositionRecovery;
     const cogs = sold ? landed : 0;
     const purchaseDate = it.purchase_date ?? batch?.purchase_date ?? null;
-    const listedDate = product ? (product.published_at ?? product.created_at) : null;
+    const receivedDate = it.received_date ?? batch?.received_date ?? null;
+    const { date: listedDate, estimated: listedDateEstimated } = firstListing(product);
+    const lastSale = attr?.lastSaleDate ?? attr?.firstSaleDate ?? null;
+    const saleDate = sold && lastSale ? toYmd(lastSale) : null;
     const currentPrice = product && status !== "sold" ? productPriceCents(product) : null;
     const planned = toCents(it.planned_retail_price_usd);
     const firstSale = attr?.firstSaleDate ? toYmd(attr.firstSaleDate) : null;
@@ -403,7 +497,8 @@ export function computeItems(input: EngineInput): ComputedItem[] {
       batchId: it.batch_id,
       tripId: method === "individual" ? it.sourcing_trip_id : batch?.sourcing_trip_id ?? null,
       purchaseDate,
-      receivedDate: it.received_date ?? batch?.received_date ?? null,
+      receivedDate,
+      receivedDateSource: it.received_date ? "item" : batch?.received_date ? "batch" : null,
       country: it.country ?? batch?.country ?? null,
       vendor: it.vendor ?? batch?.vendor ?? null,
       currency: it.purchase_currency,
@@ -421,7 +516,16 @@ export function computeItems(input: EngineInput): ComputedItem[] {
       productPublicId: product?.public_id ?? null,
       productSlug: product?.slug ?? null,
       status,
-      listedDate: listedDate ? toYmd(listedDate) : null,
+      listedDate,
+      listedDateEstimated,
+      historicallyListed: listedDate !== null,
+      soldWithoutListing: sold && listedDate === null,
+      saleDate,
+      daysPurchaseToReceived: daysBetween(purchaseDate, receivedDate),
+      daysReceivedToListed: daysBetween(receivedDate, listedDate),
+      daysListedToSold: daysBetween(listedDate, saleDate),
+      daysReceivedToSold: daysBetween(receivedDate, saleDate),
+      daysSinceReceived: receivedDate && receivedDate <= input.today ? daysBetween(receivedDate, input.today) : null,
       plannedRetailCents: planned,
       currentPriceCents: currentPrice,
       projectedPriceCents: currentPrice ?? planned,
@@ -437,8 +541,9 @@ export function computeItems(input: EngineInput): ComputedItem[] {
       saleCount: attr?.saleCount ?? 0,
       hadRefund: !!attr?.events.some((e) => e.kind === "refund"),
       daysSincePurchase: daysBetween(purchaseDate, input.today),
-      daysSinceListing: listedDate && isUnsoldHeld(status) ? daysBetween(toYmd(listedDate), input.today) : null,
-      daysToSell: sold ? daysBetween(purchaseDate, firstSale) : null,
+      daysSinceListing: listedDate && isUnsoldHeld(status) ? daysBetween(listedDate, input.today) : null,
+      // Purchase → the sale that stands (a returned-then-resold unit counts once, at its resale).
+      daysToSell: sold ? daysBetween(purchaseDate, saleDate ?? firstSale) : null,
       incomplete: !!attr?.incomplete || g.basis === "none",
       events: attr?.events ?? [],
       certificateId: it.certificate_id,
@@ -466,7 +571,7 @@ function recoveryEventsFor(items: ComputedItem[]): RecoveryEvent[] {
 // ── Investments ────────────────────────────────────────────────────────────
 
 function summarizeInvestment(
-  base: Pick<InvestmentSummary, "key" | "id" | "method" | "name" | "code" | "vendor" | "country" | "tripId" | "purchaseDate" | "batchStatus" | "archived">,
+  base: Pick<InvestmentSummary, "key" | "id" | "method" | "name" | "code" | "vendor" | "country" | "tripId" | "purchaseDate" | "batchStatus" | "archived"> & { batchReceivedDate: string | null },
   items: ComputedItem[],
   extra: { investmentCents: Cents; sharedTotalCents: Cents; unallocatedCents: Cents; allocationMethod: SharedAllocationMethod | null; itemsPurchased: number; partnerIn: Cents; partnerOut: Cents },
   pricing: PricingAssumptions,
@@ -489,11 +594,21 @@ function summarizeInvestment(
   const projectedRetail = sum(held, (i) => i.projectedPriceCents ?? 0);
   const projectedSelling = sum(held, (i) => (i.projectedPriceCents !== null ? Math.round(((i.projectedPriceCents ?? 0) * pricing.variableSellingPct) / 100) + pricing.fixedSellingCents : 0));
   const pricedHeldCost = sum(held.filter((i) => i.projectedPriceCents !== null), (i) => i.landedCents);
-  const listedDates = active.map((i) => i.listedDate).filter((d): d is string => !!d).sort();
+  const listedUnits = active.filter((i) => i.listedDate).sort((a, b) => (a.listedDate as string).localeCompare(b.listedDate as string));
+  const listedDates = listedUnits.map((i) => i.listedDate as string);
+
+  // Received date: the batch's own date wins; if the batch has none, the
+  // earliest unit-level date (first stock physically on hand). Never the
+  // purchase date.
+  const itemReceived = active.map((i) => i.receivedDate).filter((d): d is string => !!d).sort();
+  const receivedDate = base.batchReceivedDate ?? itemReceived[0] ?? null;
+  const receivedDateSource: InvestmentSummary["receivedDateSource"] =
+    base.method === "individual" ? (receivedDate ? "item" : null) : base.batchReceivedDate ? "batch" : itemReceived.length ? "items" : null;
 
   const recovery = computeRecovery({
     investmentCents: extra.investmentCents,
     purchaseDate: base.purchaseDate,
+    receivedDate,
     availableDate: listedDates[0] ?? null,
     events: recoveryEventsFor(items),
     unitFirstSaleDates: Array.from({ length: Math.max(extra.itemsPurchased, active.length) }, (_, k) => active[k]?.firstSaleDate ?? null),
@@ -501,9 +616,51 @@ function summarizeInvestment(
   });
 
   const purchased = extra.itemsPurchased;
+  const historicallyListed = active.filter((i) => i.historicallyListed);
+  const soldListed = sold.filter((i) => i.historicallyListed);
+  const unlisted = held.filter((i) => UNLISTED.has(i.status));
+  const listedHeld = held.filter((i) => !UNLISTED.has(i.status));
+  const nth = (k: number) => (k > 0 && listedDates.length >= k ? listedDates[k - 1] : null);
+  const sellable = purchased - disposed.length;
+  const saleDates = sold.map((i) => i.saleDate).filter((d): d is string => !!d).sort();
+  const dur = (pick: (i: ComputedItem) => number | null, applicable: (i: ComputedItem) => boolean, hasStart: (i: ComputedItem) => boolean, whenNull: "pending" | "missing" = "pending"): UnitDuration[] =>
+    active.filter(applicable).map((i) => (!hasStart(i) ? "missing" : pick(i) ?? whenNull));
+  const { batchReceivedDate: _omit, ...baseOut } = base;
+  void _omit;
   return {
-    ...base,
+    ...baseOut,
+    receivedDate,
+    receivedDateSource,
     availableDate: listedDates[0] ?? null,
+    availableDateEstimated: listedUnits[0]?.listedDateEstimated ?? false,
+    itemsHistoricallyListed: historicallyListed.length,
+    itemsSoldListed: soldListed.length,
+    itemsSoldWithoutListing: sold.length - soldListed.length,
+    listingCompletionPct: purchased > 0 ? (historicallyListed.length / purchased) * 100 : null,
+    listedSellThroughPct: historicallyListed.length > 0 ? (soldListed.length / historicallyListed.length) * 100 : null,
+    unlistedCostCents: sum(unlisted, (i) => i.landedCents),
+    listedUnsoldCostCents: sum(listedHeld, (i) => i.landedCents),
+    unlistedAges: unlisted.map((i) => i.daysSincePurchase).filter((d): d is number => d !== null),
+    listingAges: listedHeld.map((i) => i.daysSinceListing).filter((d): d is number => d !== null),
+    milestones: {
+      purchased: base.purchaseDate,
+      received: receivedDate,
+      firstListed: listedDates[0] ?? null,
+      firstListedEstimated: listedUnits[0]?.listedDateEstimated ?? false,
+      listed50: nth(Math.ceil(purchased / 2)),
+      listed100: purchased > 0 ? nth(purchased) : null,
+      firstSale: recovery.firstSaleDate,
+      breakEven: recovery.firstBreakEvenDate,
+      soldOut: sellable > 0 && sold.length >= sellable && saleDates.length === sold.length ? saleDates[saleDates.length - 1] : null,
+    },
+    unitDurations: {
+      // Listing prep: only units that have been received.
+      receivedToListed: dur((i) => i.daysReceivedToListed, (i) => !!i.receivedDate || i.historicallyListed, (i) => !!i.receivedDate),
+      // Selling time: only listed units (sold → days, unsold → pending).
+      listedToSold: dur((i) => i.daysListedToSold, (i) => i.historicallyListed && (i.status === "sold" || isUnsoldHeld(i.status)), () => true),
+      purchaseToSold: dur((i) => i.daysToSell, (i) => i.status === "sold", (i) => !!i.purchaseDate, "missing"),
+      receivedToSold: dur((i) => i.daysReceivedToSold, (i) => i.status === "sold", (i) => !!i.receivedDate, "missing"),
+    },
     itemsPurchased: purchased,
     itemsRecorded: active.length,
     itemsLinked: active.filter((i) => i.productId).length,
@@ -579,7 +736,7 @@ export function computeInvestments(
       {
         key: `batch:${b.id}`, id: b.id, method: selfSourced ? "self_sourced_batch" : "supplier_batch",
         name: b.name, code: b.batch_code, vendor: b.vendor, country: b.country, tripId: b.sourcing_trip_id,
-        purchaseDate: b.purchase_date, batchStatus: b.status, archived: !!b.archived_at,
+        purchaseDate: b.purchase_date, batchStatus: b.status, archived: !!b.archived_at, batchReceivedDate: b.received_date,
       },
       list,
       {
@@ -598,7 +755,7 @@ export function computeInvestments(
     out.push(summarizeInvestment(
       {
         key: `item:${i.id}`, id: i.id, method: "individual", name: i.name, code: i.code, vendor: i.vendor,
-        country: i.country, tripId: i.tripId, purchaseDate: i.purchaseDate, batchStatus: null, archived: i.archived,
+        country: i.country, tripId: i.tripId, purchaseDate: i.purchaseDate, batchStatus: null, archived: i.archived, batchReceivedDate: null,
       },
       [i],
       {
@@ -651,6 +808,26 @@ export interface AggregateMetrics {
   unallocatedCents: Cents;
   /** Investments whose realized COGS is understated by unallocated cost. */
   cogsUnderstatedCount: number;
+  /** Break-even duration stats per basis (recovered investments with a valid start date only). */
+  breakEven: Record<BreakEvenBasis, DurationStats>;
+  /** Investments with no received date recorded. */
+  missingReceivedCount: number;
+  purchaseToReceived: DurationStats;
+  /** Listing preparation: received → listed, per unit. */
+  receivedToListed: DurationStats;
+  /** Selling time: listed → sold, per unit. */
+  listedToSold: DurationStats;
+  purchaseToSold: DurationStats;
+  receivedToSold: DurationStats;
+  itemsHistoricallyListed: number;
+  itemsSoldListed: number;
+  itemsSoldWithoutListing: number;
+  listingCompletionPct: number | null;
+  listedSellThroughPct: number | null;
+  unlistedCostCents: Cents;
+  listedUnsoldCostCents: Cents;
+  unlistedAge: DurationStats;
+  listingAge: DurationStats;
 }
 
 export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
@@ -703,6 +880,22 @@ export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
     writtenOffCents: written,
     unallocatedCents: sum((i) => i.unallocatedCents),
     cogsUnderstatedCount: live.filter((i) => i.cogsUnderstated).length,
+    breakEven: Object.fromEntries(BREAK_EVEN_BASES.map((b) => [b, breakEvenStats(live.map((i) => i.recovery), b)])) as Record<BreakEvenBasis, DurationStats>,
+    missingReceivedCount: live.filter((i) => !i.receivedDate).length,
+    purchaseToReceived: durationStats(live.map((i) => (i.receivedDate && i.purchaseDate ? daysBetween(i.purchaseDate, i.receivedDate) : "missing"))),
+    receivedToListed: durationStats(live.flatMap((i) => i.unitDurations.receivedToListed)),
+    listedToSold: durationStats(live.flatMap((i) => i.unitDurations.listedToSold)),
+    purchaseToSold: durationStats(live.flatMap((i) => i.unitDurations.purchaseToSold)),
+    receivedToSold: durationStats(live.flatMap((i) => i.unitDurations.receivedToSold)),
+    itemsHistoricallyListed: sum((i) => i.itemsHistoricallyListed),
+    itemsSoldListed: sum((i) => i.itemsSoldListed),
+    itemsSoldWithoutListing: sum((i) => i.itemsSoldWithoutListing),
+    listingCompletionPct: purchased > 0 ? (sum((i) => i.itemsHistoricallyListed) / purchased) * 100 : null,
+    listedSellThroughPct: sum((i) => i.itemsHistoricallyListed) > 0 ? (sum((i) => i.itemsSoldListed) / sum((i) => i.itemsHistoricallyListed)) * 100 : null,
+    unlistedCostCents: sum((i) => i.unlistedCostCents),
+    listedUnsoldCostCents: sum((i) => i.listedUnsoldCostCents),
+    unlistedAge: durationStats(live.flatMap((i) => i.unlistedAges)),
+    listingAge: durationStats(live.flatMap((i) => i.listingAges)),
   };
 }
 

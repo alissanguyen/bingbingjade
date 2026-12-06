@@ -8,7 +8,7 @@ import type { RecoveryResult } from "@/lib/inventory-investments/recovery";
 import { CURRENCIES, tryConvertToUsdCents } from "@/lib/inventory-investments/money";
 import type { InvestmentSettings } from "@/lib/inventory-investments/load";
 import {
-  Card, IncompleteNote, Kpi, KpiGrid, Pill, RecoveryKpis, RecoveryTimeline, StatusBadge,
+  Card, IncompleteNote, Kpi, KpiGrid, LifecycleTimeline, Pill, RecoveryKpis, RecoveryTimeline, StatusBadge,
   btnDanger, btnPrimary, btnSecondary, fmtCents, fmtDate, fmtDays, fmtNumber, fmtPct, inputCls, labelCls,
 } from "../../_components/ui";
 import { PricingCalculator } from "../../_components/PricingCalculator";
@@ -135,6 +135,26 @@ export function ItemDetailClient({ item, raw, recovery, batch, product, expenses
           <Kpi label="Days Since Purchase" value={fmtDays(item.daysSincePurchase)} sub={item.daysToSell !== null ? `sold in ${fmtDays(item.daysToSell)}` : item.daysSinceListing !== null ? `listed ${fmtDays(item.daysSinceListing)}` : undefined} />
           <Kpi label="Purchased" value={fmtDate(item.purchaseDate)} sub={item.receivedDate ? `received ${fmtDate(item.receivedDate)}` : undefined} />
         </KpiGrid>
+      </Card>
+
+      <Card title="Lifecycle">
+        <LifecycleTimeline milestones={[
+          { key: "purchased", label: "Purchased", date: item.purchaseDate },
+          { key: "received", label: "Received", date: item.receivedDate, note: item.receivedDateSource === "batch" ? "batch date" : !item.receivedDate ? "add received date" : undefined },
+          { key: "listed", label: "First Listed", date: item.listedDate, estimated: item.listedDateEstimated, note: item.soldWithoutListing ? "sold without a listing" : undefined },
+          { key: "sale", label: "First Sale", date: item.firstSaleDate },
+          ...(recovery ? [{ key: "be", label: "Break-Even", date: recovery.firstBreakEvenDate, note: recovery.status === "reversed" ? "reversed by refunds" : undefined }] : []),
+          { key: "sold", label: "Sold", date: item.saleDate, note: item.hadRefund && item.saleDate ? "resold after return" : undefined },
+        ]} />
+        <div className="mt-4">
+          <KpiGrid cols={5}>
+            <Kpi label="Purchase → Received" value={fmtDays(item.daysPurchaseToReceived)} sub={item.receivedDate ? undefined : "no received date"} />
+            <Kpi label="Received → Listed" value={item.daysReceivedToListed !== null && item.daysReceivedToListed < 0 ? "Listed before receipt" : fmtDays(item.daysReceivedToListed)} />
+            <Kpi label="Listed → Sold" value={fmtDays(item.daysListedToSold)} sub={item.listedDateEstimated ? "listing date estimated" : undefined} />
+            <Kpi label="Received → Sold" value={item.daysReceivedToSold !== null && item.daysReceivedToSold < 0 ? "Sold before receipt" : fmtDays(item.daysReceivedToSold)} />
+            <Kpi label="Purchase → Sold" value={fmtDays(item.daysToSell)} />
+          </KpiGrid>
+        </div>
       </Card>
 
       {supplier && (

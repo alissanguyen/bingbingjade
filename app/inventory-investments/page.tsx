@@ -6,14 +6,20 @@ import { InvestmentsNav } from "./_components/InvestmentsNav";
 import { requireAdminPage } from "./_components/guard";
 import { Card, Kpi, KpiGrid, Pill, RecoveryBadge, RecoveryBar, fmtCents, fmtDate, fmtDays, fmtPct } from "./_components/ui";
 import { SettingsCard } from "./_components/SettingsCard";
+import { BasisSelector } from "./_components/BasisSelector";
+import { StatsLine } from "./_components/ui";
+import { BREAK_EVEN_BASIS_LABEL, isBreakEvenBasis, type BreakEvenBasis } from "@/lib/inventory-investments/recovery";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Inventory Investments — Admin", robots: "noindex, nofollow" };
 
 const METHODS: SourcingMethod[] = ["supplier_batch", "self_sourced_batch", "individual"];
 
-export default async function InventoryInvestmentsOverview() {
+export default async function InventoryInvestmentsOverview({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   await requireAdminPage();
+  const sp = await searchParams;
+  // Received → Break-Even is the headline operational measure.
+  const basis: BreakEvenBasis = isBreakEvenBasis(sp.basis) ? sp.basis : "received";
   const ds = await loadInvestmentDataset();
   const live = ds.investments.filter((i) => !i.archived);
   const all = aggregate(live);
@@ -28,6 +34,7 @@ export default async function InventoryInvestmentsOverview() {
     ...live.filter((i) => i.recovery.status === "reversed").map((i) => ({ key: i.key, href: invHref(i.key, i.id), tone: "red" as const, text: `${i.name}: capital recovery reversed by refunds` })),
     ...live.filter((i) => i.unallocatedCents > 100).map((i) => ({ key: i.key + ":u", href: invHref(i.key, i.id), tone: i.cogsUnderstated ? "red" as const : "amber" as const, text: `${i.name}: ${fmtCents(i.unallocatedCents)} of cost not allocated to items${i.cogsUnderstated ? ", so sold items show $0 COGS" : ""}` })),
     ...live.filter((i) => i.unallocatedCents < -100).map((i) => ({ key: i.key + ":o", href: invHref(i.key, i.id), tone: "red" as const, text: `${i.name}: items allocated ${fmtCents(-i.unallocatedCents)} more than the batch cost` })),
+    ...live.filter((i) => !i.receivedDate && i.method !== "individual" && i.batchStatus !== "draft" && i.batchStatus !== "in_transit").map((i) => ({ key: i.key + ":r", href: invHref(i.key, i.id), tone: "gray" as const, text: `${i.name}: no received date, so received-based break-even is unavailable` })),
     ...live.filter((i) => i.missingItems > 0).map((i) => ({ key: i.key + ":m", href: invHref(i.key, i.id), tone: "amber" as const, text: `${i.name}: ${i.missingItems} purchased item${i.missingItems === 1 ? "" : "s"} not yet recorded` })),
     ...aging.unlistedAgingItemIds.slice(0, 8).map((id) => {
       const it = ds.items.find((i) => i.id === id)!;
@@ -54,11 +61,13 @@ export default async function InventoryInvestmentsOverview() {
             </div>
           )}
 
-          <Card title="Portfolio">
+          <Card title="Portfolio" actions={<BasisSelector />}>
             <KpiGrid cols={5}>
               <Kpi label="Capital Invested" value={fmtCents(all.capitalInvestedCents)} sub={`${all.investments} investments`} />
               <Kpi label="Items" value={all.itemsPurchased} sub={`${all.itemsLinked} linked · ${all.itemsUnlisted} unlisted`} />
-              <Kpi label="Sold" value={all.itemsSold} sub={`${fmtPct(all.sellThroughPct, 0)} sell-through`} />
+              <Kpi label="Sold" value={all.itemsSold} sub={`${fmtPct(all.sellThroughPct, 0)} total sell-through`} />
+              <Kpi label="Listing Completion" value={fmtPct(all.listingCompletionPct, 0)} sub={`${all.itemsHistoricallyListed} of ${all.itemsPurchased} ever listed`} tone={all.listingCompletionPct !== null && all.listingCompletionPct < 80 ? "warn" : null} />
+              <Kpi label="Listed Sell-Through" value={fmtPct(all.listedSellThroughPct, 0)} sub={`${all.itemsSoldListed} of ${all.itemsHistoricallyListed} listed sold${all.itemsSoldWithoutListing ? ` · +${all.itemsSoldWithoutListing} sold unlisted` : ""}`} title="Selling performance of what has actually been listed, so listing delays don't look like weak demand" />
               <Kpi label="Merchandise Revenue" value={fmtCents(all.realizedMerchandiseCents)} sub="after discounts & refunds" tone="good" />
               <Kpi label="Net Proceeds" value={fmtCents(all.netProceedsCents)} sub="after fees, ex. tax/shipping" />
               <Kpi label="Realized COGS" value={fmtCents(all.realizedCogsCents)} tone={all.cogsUnderstatedCount ? "warn" : null}
@@ -69,7 +78,7 @@ export default async function InventoryInvestmentsOverview() {
               <Kpi label="Capital Recovery" value={fmtPct(all.capitalRecoveryPct)} sub={`${fmtCents(all.remainingToRecoverCents)} still to recover`} />
               <Kpi label="Inventory at Cost" value={fmtCents(all.remainingCostCents)} sub="unsold, still held" />
               <Kpi label="Broke Even" value={`${all.recoveredCount} / ${all.investments}`} sub={all.reversedCount ? `${all.reversedCount} reversed` : undefined} />
-              <Kpi label="Days to Break Even" value={fmtDays(all.medianDaysToBreakEven)} sub={`median · avg ${fmtDays(all.avgDaysToBreakEven)}`} />
+              <Kpi label={BREAK_EVEN_BASIS_LABEL[basis]} value={fmtDays(all.breakEven[basis].median)} sub={<StatsLine s={all.breakEven[basis]} />} title="Median days. Only investments that have broken even and have the start date recorded are included." />
               <Kpi label="Days to Sell" value={fmtDays(all.medianDaysToSell)} sub={`median · avg ${fmtDays(all.avgDaysToSell)}`} />
               <Kpi label="Projected Retail" value={fmtCents(all.projectedRetailCents)} sub="unsold items at current / planned price" />
               <Kpi label="Projected Contribution" value={fmtCents(all.projectedContributionCents)} sub="if all priced stock sells" />
@@ -88,9 +97,10 @@ export default async function InventoryInvestmentsOverview() {
                     <th className="py-2 px-3 font-medium text-right">Invested</th>
                     <th className="py-2 px-3 font-medium text-right">Revenue</th>
                     <th className="py-2 px-3 font-medium text-right">Gross Margin</th>
-                    <th className="py-2 px-3 font-medium text-right">Sell-Through</th>
+                    <th className="py-2 px-3 font-medium text-right">Listed</th>
+                    <th className="py-2 px-3 font-medium text-right">Sell-Through<span className="block normal-case font-normal">listed · total</span></th>
                     <th className="py-2 px-3 font-medium text-right">Recovery</th>
-                    <th className="py-2 px-3 font-medium text-right">Median Days to Break Even</th>
+                    <th className="py-2 px-3 font-medium text-right">Median {BREAK_EVEN_BASIS_LABEL[basis]}</th>
                     <th className="py-2 pl-3 font-medium text-right">At Cost</th>
                   </tr>
                 </thead>
@@ -101,9 +111,10 @@ export default async function InventoryInvestmentsOverview() {
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCents(agg.capitalInvestedCents)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtCents(agg.realizedMerchandiseCents)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtPct(agg.realizedGrossMarginPct)}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{fmtPct(agg.sellThroughPct, 0)}</td>
+                      <td className="py-2 px-3 text-right tabular-nums">{fmtPct(agg.listingCompletionPct, 0)}</td>
+                      <td className="py-2 px-3 text-right tabular-nums">{fmtPct(agg.listedSellThroughPct, 0)} · {fmtPct(agg.sellThroughPct, 0)}</td>
                       <td className="py-2 px-3 text-right tabular-nums">{fmtPct(agg.capitalRecoveryPct, 0)}</td>
-                      <td className="py-2 px-3 text-right tabular-nums">{fmtDays(agg.medianDaysToBreakEven)}<span className="block text-xs text-gray-400">{agg.recoveredCount} of {agg.investments} recovered</span></td>
+                      <td className="py-2 px-3 text-right tabular-nums">{fmtDays(agg.breakEven[basis].median)}<StatsLine s={agg.breakEven[basis]} /></td>
                       <td className="py-2 pl-3 text-right tabular-nums">{fmtCents(agg.remainingCostCents)}</td>
                     </tr>
                   ))}
@@ -128,8 +139,8 @@ export default async function InventoryInvestmentsOverview() {
             <Card title="Unsold Inventory" actions={<Link href="/inventory-investments/analytics#aging" className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">Aging detail →</Link>}>
               <KpiGrid cols={3}>
                 <Kpi label="At Cost" value={fmtCents(aging.unsoldCostCents)} sub={`${aging.unsoldItems} items`} />
-                <Kpi label="Unlisted" value={fmtCents(aging.unlistedCostCents)} sub={`${aging.unlistedCount} items`} tone={aging.unlistedCount ? "warn" : null} />
-                <Kpi label="Listed, Unsold" value={fmtCents(aging.listedUnsoldCostCents)} sub={`${aging.listedUnsoldCount} items`} />
+                <Kpi label="Unlisted" value={fmtCents(aging.unlistedCostCents)} sub={`${aging.unlistedCount} items · median ${fmtDays(all.unlistedAge.median)} since purchase`} tone={aging.unlistedCount ? "warn" : null} />
+                <Kpi label="Listed, Unsold" value={fmtCents(aging.listedUnsoldCostCents)} sub={`${aging.listedUnsoldCount} items · median ${fmtDays(all.listingAge.median)} listed`} />
               </KpiGrid>
               <div className="mt-4 space-y-1.5">
                 {aging.byPurchaseAge.map((b) => {

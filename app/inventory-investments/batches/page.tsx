@@ -19,6 +19,8 @@ export default async function SelfSourcedBatchesPage({ searchParams }: { searchP
       status: i.batchStatus ?? "draft", archived: i.archived, tripName: i.tripId ? tripName.get(i.tripId) ?? null : null,
       investmentCents: i.investmentCents, items: i.itemsRecorded, sold: i.itemsSold, unlisted: i.itemsUnlisted,
       sellThroughPct: i.sellThroughPct, unallocatedCents: i.unallocatedCents, recovery: i.recovery, incomplete: i.incomplete,
+      purchased: i.itemsPurchased, listed: i.itemsHistoricallyListed, soldListed: i.itemsSoldListed, soldWithoutListing: i.itemsSoldWithoutListing,
+      unlistedCostCents: i.unlistedCostCents,
     }));
   return (
     <>

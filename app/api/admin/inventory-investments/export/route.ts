@@ -1,5 +1,5 @@
 /**
- * GET /api/admin/inventory-investments/export?kind=items|investments|template
+ * GET /api/admin/inventory-investments/export?kind=items|investments|template[&basis=received|purchase|listed]
  *
  * CSV downloads for reconciliation: per-unit costs (original currency,
  * historical rate, USD cost, landed cost, sale outcome) or per-investment
@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
 import { importTemplateCsv, investmentsCsv, itemsCsv } from "@/lib/inventory-investments/csv";
+import { isBreakEvenBasis } from "@/lib/inventory-investments/recovery";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -28,7 +29,8 @@ export async function GET(req: NextRequest) {
     const ds = await loadInvestmentDataset();
     const today = ds.today;
     if (kind === "investments") {
-      body = investmentsCsv(ds.investments.filter((i) => includeArchived || !i.archived));
+      const basisParam = req.nextUrl.searchParams.get("basis");
+      body = investmentsCsv(ds.investments.filter((i) => includeArchived || !i.archived), isBreakEvenBasis(basisParam) ? basisParam : "received");
       name = `inventory-investments-${today}.csv`;
     } else {
       body = itemsCsv(ds.items.filter((i) => includeArchived || !i.archived));
