@@ -139,6 +139,16 @@ addresses.
   reduce revenue but not cash.
 - Deposits (reservation / sourcing) are cash-in rows. Revenue is booked on
   the order's checkout payment, with `Prior Deposits / Credits Applied`.
+- **Orders with no Stripe payment ID** (older admin-created orders paid by
+  link/invoice): their backfilled ledger row is matched to the synced Stripe
+  charge by exact amount within ±3 days, or to a deposit + balance pair that
+  sums exactly to the order total. Matches are used only when there is exactly one candidate,
+  and every linked row is flagged. A manual Stripe ledger row that duplicates
+  a charge already synced for the same order is dropped. Stripe balance
+  transfers (internal in/out pairs) are ignored.
+- **Refunded orders that kept part of the payment** (e.g. the non-refundable
+  fee): the dated refund is shown as a partial refund and flagged. No undated
+  remainder is invented.
 - Test data excluded: orders with a `cs_test_` session, Stripe objects with
   `livemode = false`.
 
