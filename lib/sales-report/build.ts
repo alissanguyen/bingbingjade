@@ -509,6 +509,131 @@ function splitFee(fee: number): { expense: Cents; reversal: Cents } {
   return fee >= 0 ? { expense: fee, reversal: 0 } : { expense: 0, reversal: fee };
 }
 
+// ── Ledger ↔ Stripe matching ────────────────────────────────────────────────
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MATCH_WINDOW_MS = 3 * DAY_MS;
+const DEPOSIT_LOOKBACK_MS = 45 * DAY_MS;
+
+interface StripeLinkResult {
+  /** Ledger rows that are the same money as a synced Stripe charge — skipped. */
+  skipLedger: Set<string>;
+  /** Audit note for each Stripe PI linked or de-duplicated here. */
+  piNote: Map<string, string>;
+  /** PIs that are the order's main payment (single match for the whole order). */
+  primaryPis: Set<string>;
+  /** Earlier PIs of a two-charge match (deposit + balance). */
+  depositPis: Set<string>;
+}
+
+/**
+ * Some orders never recorded their Stripe PaymentIntent (admin-created
+ * orders paid by payment link / Link / invoice), so their synced Stripe charge
+ * shows up unlinked while the ledger (often an auto-backfilled row) carries
+ * the same money again. Reconcile them so revenue is counted once:
+ *
+ *  1. A Stripe ledger row whose amount equals a synced charge already linked
+ *     to the same order (±3 days) is a duplicate of that charge.
+ *  2. Otherwise, link to an *unlinked* synced charge of exactly the same amount
+ *     within ±3 days — only when the match is one-to-one.
+ *  3. For a whole-order (backfilled) row, link two unlinked charges (deposit +
+ *     balance, within 45 days before) that sum exactly to the order total —
+ *     only when exactly one such pair exists.
+ *
+ * Exact-cent equality plus uniqueness keeps this conservative; every link is
+ * flagged on the row so it can be checked.
+ */
+function matchLedgerToStripe(
+  raw: RawData,
+  ordersById: Map<string, RawOrder>,
+  testOrderIds: Set<string>,
+  piToOrder: Map<string, string>,
+  linkedPi: Map<string, RawLinkedPaymentIntent>,
+): StripeLinkResult {
+  const out: StripeLinkResult = { skipLedger: new Set(), piNote: new Map(), primaryPis: new Set(), depositPis: new Set() };
+
+  const charges = new Map<string, { pi: string; amount: Cents; at: number }>();
+  for (const t of raw.stripeTxns) {
+    if (t.livemode === false || t.reporting_category !== "charge" || !t.payment_intent_id) continue;
+    const c = charges.get(t.payment_intent_id);
+    if (c) c.amount += t.amount_cents;
+    else charges.set(t.payment_intent_id, { pi: t.payment_intent_id, amount: t.amount_cents, at: Date.parse(t.created_at_stripe) });
+  }
+  if (charges.size === 0) return out;
+  const isUnlinked = (pi: string) => !piToOrder.has(pi) && !linkedPi.has(pi);
+
+  type Cand = { p: RawLedgerPayment; order: RawOrder; amount: Cents; at: number; wholeOrder: boolean };
+  const cands: Cand[] = [];
+  for (const p of raw.payments) {
+    if (!p.order_id || testOrderIds.has(p.order_id) || providerKey(p.payment_provider) !== "stripe") continue;
+    if (p.payment_type === "refund" || !LIVE_LEDGER_STATUSES.has(p.payment_status)) continue;
+    const amount = toCents(p.amount_paid_usd) ?? 0;
+    if (amount <= 0) continue;
+    if (p.provider_transaction_id && charges.has(p.provider_transaction_id)) continue; // already reconciles by id
+    const order = ordersById.get(p.order_id);
+    if (!order) continue;
+    if (order.stripe_payment_intent_id && charges.has(order.stripe_payment_intent_id) && p.payment_type === "order_backfill") continue;
+    cands.push({ p, order, amount, at: Date.parse(p.payment_date), wholeOrder: p.payment_type === "order_backfill" });
+  }
+
+  // 1. Duplicates of a charge already linked to the same order.
+  const remaining: Cand[] = [];
+  for (const c of cands) {
+    const near = (ch: { amount: Cents; at: number }) => ch.amount === c.amount && Math.abs(ch.at - c.at) <= MATCH_WINDOW_MS;
+    const all = [...charges.values()];
+    const dup = all.find((ch) => piToOrder.get(ch.pi) === c.order.id && near(ch));
+    // A same-amount unlinked charge could be a genuine second payment: let step 2 take it.
+    if (dup && !all.some((ch) => isUnlinked(ch.pi) && near(ch))) {
+      out.skipLedger.add(c.p.id);
+      out.piNote.set(dup.pi, "A manual Stripe ledger entry for the same amount was treated as a duplicate of this charge");
+    } else remaining.push(c);
+  }
+
+  // 2. One-to-one exact-amount matches against unlinked charges.
+  const single = new Map<Cand, string[]>();
+  const claimedBy = new Map<string, number>();
+  for (const c of remaining) {
+    const pis = [...charges.values()]
+      .filter((ch) => isUnlinked(ch.pi) && ch.amount === c.amount && Math.abs(ch.at - c.at) <= MATCH_WINDOW_MS)
+      .map((ch) => ch.pi);
+    single.set(c, pis);
+    for (const pi of pis) claimedBy.set(pi, (claimedBy.get(pi) ?? 0) + 1);
+  }
+  const used = new Set<string>();
+  const link = (c: Cand, pi: string, how: string) => {
+    piToOrder.set(pi, c.order.id);
+    used.add(pi);
+    out.skipLedger.add(c.p.id);
+    out.piNote.set(pi, `Linked to ${c.order.order_number ?? "order"} by ${how} — the order has no Stripe payment ID recorded`);
+  };
+  const unmatched: Cand[] = [];
+  for (const c of remaining) {
+    const pis = single.get(c) ?? [];
+    if (pis.length === 1 && claimedBy.get(pis[0]) === 1) {
+      link(c, pis[0], "exact amount and date");
+      if (c.wholeOrder) out.primaryPis.add(pis[0]);
+    } else if (pis.length === 0) unmatched.push(c);
+  }
+
+  // 3. Deposit + balance pairs for whole-order rows.
+  for (const c of unmatched) {
+    if (!c.wholeOrder) continue;
+    const pool = [...charges.values()].filter((ch) =>
+      isUnlinked(ch.pi) && !used.has(ch.pi) && ch.at >= c.at - DEPOSIT_LOOKBACK_MS && ch.at <= c.at + MATCH_WINDOW_MS);
+    const pairs: [typeof pool[number], typeof pool[number]][] = [];
+    for (let i = 0; i < pool.length; i++)
+      for (let j = i + 1; j < pool.length; j++)
+        if (pool[i].amount + pool[j].amount === c.amount) pairs.push([pool[i], pool[j]]);
+    if (pairs.length !== 1) continue;
+    const [a, b] = pairs[0].sort((x, y) => x.at - y.at);
+    link(c, a.pi, "amount (deposit + balance = order total) and date");
+    link(c, b.pi, "amount (deposit + balance = order total) and date");
+    out.depositPis.add(a.pi);
+    out.primaryPis.add(b.pi);
+  }
+  return out;
+}
+
 // ── Main entry point ────────────────────────────────────────────────────────
 
 export function buildReport(raw: RawData): BuildResult {
@@ -548,6 +673,8 @@ export function buildReport(raw: RawData): BuildResult {
     }
   }
 
+  const stripeLink = matchLedgerToStripe(raw, ordersById, testOrderIds, piToOrder, linkedPi);
+
   // ── Order contexts ────────────────────────────────────────────────────────
   const ctxById = new Map<string, OrderContext>();
   function ctxFor(orderId: string): OrderContext | null {
@@ -582,6 +709,9 @@ export function buildReport(raw: RawData): BuildResult {
   let testStripeTxns = 0;
 
   for (const t of raw.stripeTxns) {
+    // Internal moves between Stripe balance buckets (in/out pairs that net
+    // to zero) — not revenue, refunds or fees.
+    if (t.type.startsWith("balance_transfer_")) continue;
     if (t.livemode === false) {
       testStripeTxns++;
       if (t.payment_intent_id) testPis.add(t.payment_intent_id);
@@ -607,8 +737,9 @@ export function buildReport(raw: RawData): BuildResult {
         const { expense, reversal } = splitFee(t.fee_cents);
         const linked = t.payment_intent_id ? linkedPi.get(t.payment_intent_id) : undefined;
         let kind: TxnType = "sale";
-        let isDepositLike = false;
+        let isDepositLike = !!t.payment_intent_id && stripeLink.depositPis.has(t.payment_intent_id);
         const note: string[] = [];
+        const linkNote = t.payment_intent_id ? stripeLink.piNote.get(t.payment_intent_id) : undefined;
         if (!orderId) {
           if (linked?.kind === "service_request") { kind = "sale"; note.push(`Service request ${linked.reference ?? ""}`.trim()); }
           else if (linked) { kind = "deposit"; isDepositLike = true; note.push(`${humanize(linked.kind)} ${linked.reference ?? ""}`.trim()); }
@@ -623,8 +754,9 @@ export function buildReport(raw: RawData): BuildResult {
           stripeFee: expense,
           feeReversal: reversal || 0,
           isDepositLike,
-          isPrimaryCandidate: !!orderId && ordersById.get(orderId)?.stripe_payment_intent_id === t.payment_intent_id,
-          flags: kind === "unlinked_payment" ? ["Stripe charge not linked to any order"] : [],
+          isPrimaryCandidate: !!orderId && !!t.payment_intent_id &&
+            (ordersById.get(orderId)?.stripe_payment_intent_id === t.payment_intent_id || stripeLink.primaryPis.has(t.payment_intent_id)),
+          flags: kind === "unlinked_payment" ? ["Stripe charge not linked to any order"] : linkNote ? [linkNote] : [],
           note,
         }));
         break;
@@ -695,6 +827,7 @@ export function buildReport(raw: RawData): BuildResult {
 
   for (const p of raw.payments) {
     if (p.order_id && testOrderIds.has(p.order_id)) continue;
+    if (stripeLink.skipLedger.has(p.id)) continue;
     const key = providerKey(p.payment_provider);
     const amount = toCents(p.amount_paid_usd) ?? 0;
     const txnId = p.provider_transaction_id;
@@ -842,6 +975,7 @@ export function buildReport(raw: RawData): BuildResult {
 
   const inferredOrders: string[] = [];
   const undatedRefundOrders: string[] = [];
+  const partlyKeptOrders: string[] = [];
   const cancelledNoRefund: string[] = [];
 
   for (const o of raw.orders) {
@@ -918,7 +1052,15 @@ export function buildReport(raw: RawData): BuildResult {
     const refundsRecorded = cashRefunded + creditRefunded;
     const markedRefunded = o.status === "refunded" || o.order_status === "order_refunded";
     const missing = cashIn - cashRefunded - Math.max(0, creditRefunded - creditIn);
-    if (markedRefunded && missing > 1 && payments.length > 0) {
+    if (markedRefunded && missing > 1 && payments.length > 0 && refundsRecorded > 0) {
+      // A dated refund exists but returned less than was paid — the shop kept
+      // part of it (typically the non-refundable transaction fee). Report the
+      // refund as recorded; never invent a second, undated refund.
+      const last = list.filter((e) => e.kind === "refund" || e.kind === "store_credit_refund")
+        .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "")).at(-1);
+      last?.flags.push(`Order marked refunded, but ${(missing / 100).toFixed(2)} of the payment was not refunded (kept — e.g. non-refundable fee). If it was returned some other way, record that refund.`);
+      partlyKeptOrders.push(o.order_number ?? o.id);
+    } else if (markedRefunded && missing > 1 && payments.length > 0) {
       const key = primary?.methodKey ?? providerKey(o.source);
       const stripeSynced = raw.stripeCacheAvailable && !!raw.lastStripeSyncAt;
       list.push(baseEvent({
@@ -1002,6 +1144,15 @@ export function buildReport(raw: RawData): BuildResult {
       message: `${undatedRefundOrders.length} order(s) are marked refunded with no dated refund record. They appear as undated refund rows and cannot be placed in a period.`,
       count: undatedRefundOrders.length,
       orderNumbers: undatedRefundOrders.slice(0, 50),
+    });
+  }
+  if (partlyKeptOrders.length) {
+    warn({
+      code: "refund_partly_kept",
+      severity: "info",
+      message: `${partlyKeptOrders.length} order(s) marked refunded kept part of the payment (refund recorded is less than what was paid — usually the non-refundable fee). Shown as partial refunds.`,
+      count: partlyKeptOrders.length,
+      orderNumbers: partlyKeptOrders.slice(0, 50),
     });
   }
   if (cancelledNoRefund.length) {
