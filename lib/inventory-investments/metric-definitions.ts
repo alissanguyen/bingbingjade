@@ -58,7 +58,7 @@ export const METRIC_DEFINITIONS = {
     how: "Sum of the allocated acquisition cost of every unit that is currently sold.",
     limitations: "If a batch's cost hasn't been allocated to its items, its sold items count as $0. COGS is then understated and margins look higher than they are.",
     nature: "realized",
-    affectedBy: ["unallocated_supplier_cost", "missing_acquisition_cost"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_acquisition_cost"],
   },
   realized_gross_profit: {
     label: "Realized gross profit",
@@ -67,7 +67,7 @@ export const METRIC_DEFINITIONS = {
     how: "Merchandise revenue − realized COGS.",
     limitations: "Before selling expenses, overhead and taxes. Overstated while batch costs are unallocated.",
     nature: "realized",
-    affectedBy: ["unallocated_supplier_cost", "missing_acquisition_cost", "incomplete_order_attribution"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_acquisition_cost", "incomplete_order_attribution"],
   },
   gross_margin: {
     label: "Gross profit margin",
@@ -76,7 +76,7 @@ export const METRIC_DEFINITIONS = {
     how: "Realized gross profit ÷ merchandise revenue. Portfolio margins are revenue-weighted, not an average of percentages.",
     limitations: "Overstated while any sold item has no allocated cost.",
     nature: "ratio",
-    affectedBy: ["unallocated_supplier_cost", "missing_acquisition_cost"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_acquisition_cost"],
   },
   realized_contribution: {
     label: "Realized contribution",
@@ -85,7 +85,7 @@ export const METRIC_DEFINITIONS = {
     how: "Net proceeds − realized COGS − selling expenses of sold items − written-off cost.",
     limitations: "Not company net profit. Rent, software, ads, payroll and income tax aren't included.",
     nature: "realized",
-    affectedBy: ["unallocated_supplier_cost", "missing_acquisition_cost", "missing_selling_expense"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_acquisition_cost", "missing_selling_expense"],
   },
   contribution_margin: {
     label: "Contribution margin",
@@ -94,7 +94,7 @@ export const METRIC_DEFINITIONS = {
     how: "Realized contribution ÷ merchandise revenue.",
     limitations: "Same caveats as contribution, and overstated while costs are unallocated.",
     nature: "ratio",
-    affectedBy: ["unallocated_supplier_cost", "missing_selling_expense"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_selling_expense"],
   },
   capital_recovery: {
     label: "Capital recovery",
@@ -156,7 +156,7 @@ export const METRIC_DEFINITIONS = {
     how: "Realized contribution ÷ (realized COGS + written-off cost).",
     limitations: "Inflated (or not assessable) while COGS is understated.",
     nature: "ratio",
-    affectedBy: ["unallocated_supplier_cost", "missing_acquisition_cost"],
+    affectedBy: ["provisional_cost_allocation", "unallocated_supplier_cost", "missing_acquisition_cost"],
   },
   projected_retail: {
     label: "Projected retail value",

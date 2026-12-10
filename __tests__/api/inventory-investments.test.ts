@@ -31,6 +31,7 @@ function builder(table: string) {
 vi.mock("@/lib/supabase-admin", () => ({
   supabaseAdmin: {
     from: (table: string) => builder(table),
+    rpc: (fn: string, args: unknown) => { calls.push({ table: `rpc:${fn}`, op: "rpc", payload: args }); return Promise.resolve(results.get(`rpc:${fn}`) ?? { data: "run-1", error: null }); },
     storage: { from: () => ({ createSignedUploadUrl: () => Promise.resolve({ data: { signedUrl: "https://signed" }, error: null }) }) },
   },
 }));
@@ -189,6 +190,8 @@ describe("migration_134 security", () => {
 const batchItems = await import("@/app/api/admin/inventory-batches/[id]/items/route");
 const batchItem = await import("@/app/api/admin/inventory-batches/[id]/items/[itemId]/route");
 const allocate = await import("@/app/api/admin/inventory-batches/[id]/allocate/route");
+const allocation = await import("@/app/api/admin/inventory-batches/[id]/allocation/route");
+const placeholders = await import("@/app/api/admin/inventory-batches/[id]/placeholders/route");
 const bctx = { params: Promise.resolve({ id: "b1" }) };
 const ictx = { params: Promise.resolve({ id: "b1", itemId: "i1" }) };
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -264,18 +267,82 @@ describe("supplier batch line items", () => {
     expect(calls.find((c) => c.op === "update")?.payload).toMatchObject({ allocation_method: "manual" });
   });
 
-  it("allocation refuses when proportional items have no price (no fabricated cost)", async () => {
-    results.set("inventory_batch_items:select", { data: Array.from({ length: 11 }, (_, k) => ({ id: `d${k}`, product_id: null, allocation_method: "proportional", assigned_inventory_cost_usd: 0, planned_retail_price_usd: null, item_name: null, certificate_id: String(9435 + k) })), error: null });
-    const res = await allocate.POST(req("POST"), bctx);
+  const dpBatch = { id: "b1", name: "Dreamy", sourcing_type: "supplier_batch", total_batch_cost_usd: 1217.92, item_count: 11, allocation_status: "unallocated", missing_price_strategy: "average", default_reference_price_usd: null, allocation_calculated_at: null, allocation_finalized_at: null, allocation_input_hash: null, purchase_date: "2026-11-01", received_date: "2026-12-03" };
+  const dpUnits = (n = 11, extra: Record<string, unknown> = {}) => Array.from({ length: n }, (_, k) => ({ id: uuid(k + 1), product_id: null, item_name: null, certificate_id: String(9435 + k), allocation_method: "proportional", assigned_inventory_cost_usd: 0, item_expense_usd: 20, planned_retail_price_usd: null, allocation_reference_price_usd: null, original_reference_price_usd: null, allocation_locked: false, created_at: "2026-12-03T00:00:00Z", ...extra }));
+
+  it("preview with no prices uses an equal fallback across all units and saves nothing", async () => {
+    results.set("inventory_batches:select", { data: dpBatch, error: null });
+    results.set("inventory_batch_items:select", { data: dpUnits(), error: null });
+    const res = await allocate.POST(req("POST", { mode: "preview" }), bctx);
+    expect(res.status).toBe(200);
+    const { plan } = await res.json();
+    expect(plan.allocatedCents).toBe(121792);
+    expect(plan.items.map((i: { afterCents: number }) => i.afterCents).reduce((a: number, b: number) => a + b, 0)).toBe(121792);
+    expect(plan.items[0].referenceSource).toBe("equal_fallback");
+    expect(calls.filter((c) => c.op !== "select")).toEqual([]);
+  });
+
+  it("apply writes everything through the single atomic database function", async () => {
+    results.set("inventory_batches:select", { data: dpBatch, error: null });
+    results.set("inventory_batch_items:select", { data: dpUnits(), error: null });
+    const res = await allocate.POST(req("POST", { mode: "apply" }), bctx);
+    expect(res.status).toBe(200);
+    const rpc = calls.filter((c) => c.op === "rpc");
+    expect(rpc).toHaveLength(1);
+    expect((rpc[0].payload as { p_items: unknown[]; p_status: string }).p_items).toHaveLength(11);
+    expect((rpc[0].payload as { p_status: string }).p_status).toBe("provisional");
+    expect(calls.filter((c) => c.table === "inventory_batch_items" && c.op === "update")).toEqual([]); // no piecemeal writes
+  });
+
+  it("changing a sold item's cost needs explicit confirmation and a reason", async () => {
+    results.set("inventory_batches:select", { data: { ...dpBatch, item_count: 2 }, error: null });
+    results.set("inventory_batch_items:select", { data: dpUnits(2, { product_id: "p1" }), error: null });
+    results.set("products:select", { data: [{ id: "p1", name: "x", status: "sold", price_display_usd: 500, sale_price_usd: null }], error: null });
+    const res = await allocate.POST(req("POST", { mode: "apply" }), bctx);
     expect(res.status).toBe(409);
-    expect((await res.json()).code).toBe("no_prices");
-    expect(calls.filter((c) => c.op === "update")).toEqual([]);
+    expect((await res.json()).code).toBe("confirm_sold_changes");
+    expect(calls.filter((c) => c.op === "rpc")).toEqual([]);
+    const ok = await allocate.POST(req("POST", { mode: "apply", confirm_sold_changes: true, reason: "first allocation" }), bctx);
+    expect(ok.status).toBe(200);
+  });
+
+  it("finalized / locked allocations can't be recalculated without reopening", async () => {
+    results.set("inventory_batches:select", { data: { ...dpBatch, allocation_status: "finalized" }, error: null });
+    results.set("inventory_batch_items:select", { data: dpUnits(), error: null });
+    expect((await allocate.POST(req("POST", { mode: "apply" }), bctx)).status).toBe(409);
+    results.set("inventory_batches:select", { data: { id: "b1", allocation_status: "locked" }, error: null });
+    expect((await batchItem.PATCH(req("PATCH", { assigned_inventory_cost_usd: 5 }), ictx)).status).toBe(409);
+  });
+
+  it("finalize requires the full batch cost to be allocated; reopen requires a reason", async () => {
+    results.set("inventory_batches:select", { data: { ...dpBatch, allocation_status: "provisional" }, error: null });
+    results.set("inventory_batch_items:select", { data: dpUnits(5, { assigned_inventory_cost_usd: 100 }), error: null });
+    expect((await allocation.PATCH(req("PATCH", { action: "finalize" }), bctx)).status).toBe(409);
+    results.set("inventory_batches:select", { data: { ...dpBatch, allocation_status: "finalized" }, error: null });
+    expect((await allocation.PATCH(req("PATCH", { action: "reopen" }), bctx)).status).toBe(400);
+    expect((await allocation.PATCH(req("PATCH", { action: "reopen", reason: "new prices" }), bctx)).status).toBe(200);
+  });
+
+  it("placeholders: creates exactly the missing count, idempotent on repeat", async () => {
+    results.set("inventory_batches:select", { data: { id: "b1", sourcing_type: "supplier_batch", item_count: 20, allocation_status: "provisional" }, error: null });
+    results.set("inventory_batch_items:select", { data: null, error: null, count: 13 });
+    results.set("inventory_batch_items:insert", { data: Array.from({ length: 7 }, (_, k) => ({ id: uuid(k) })), error: null });
+    const res = await placeholders.POST(req("POST", {}), bctx);
+    expect(res.status).toBe(201);
+    const rows = calls.find((c) => c.op === "insert")?.payload as { placeholder_key: string; allocation_method: string; item_expense_usd: number; is_placeholder: boolean }[];
+    expect(rows).toHaveLength(7);
+    expect(rows[0]).toMatchObject({ placeholder_key: "b1:slot:14", allocation_method: "proportional", item_expense_usd: 20, is_placeholder: true });
+    results.set("inventory_batch_items:insert", { data: null, error: { code: "23505", message: "dup" } });
+    expect((await placeholders.POST(req("POST", {}), bctx)).status).toBe(409);
   });
 
   it("new endpoints are admin-only", async () => {
     mockSession = PARTNER;
     expect((await batchItems.PATCH(req("PATCH", { item_ids: [uuid(1)] }), bctx)).status).toBe(401);
     expect((await allocate.POST(req("POST"), bctx)).status).toBe(401);
+    expect((await allocation.PATCH(req("PATCH", { action: "finalize" }), bctx)).status).toBe(401);
+    expect((await allocation.GET(req("GET"), bctx)).status).toBe(401);
+    expect((await placeholders.POST(req("POST", {}), bctx)).status).toBe(401);
     mockSession = null;
     expect((await batchItems.POST(req("POST", { items: [] }), bctx)).status).toBe(401);
   });

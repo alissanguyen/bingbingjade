@@ -121,6 +121,8 @@ export interface RawInvBatch {
   created_at: string;
   default_currency?: string | null;
   default_exchange_rate?: number | string | null;
+  /** Supplier-batch cost-allocation state (migration_136), attached by the loader. */
+  allocation?: BatchAllocationInfo | null;
   description?: string | null;
   notes?: string | null;
   purchase_date_end?: string | null;
@@ -368,7 +370,30 @@ export interface InvestmentSummary {
    * until the cost is allocated to items. Capital recovery is unaffected.
    */
   cogsUnderstated: boolean;
+  /** Supplier batches only. */
+  allocation: BatchAllocationInfo | null;
+  /**
+   * Realized COGS / margins rest on a provisional or incomplete allocation
+   * (estimated reference prices, unrecorded units, unallocated cost) and
+   * may change when more pricing information arrives.
+   */
+  costProvisional: boolean;
   itemIds: string[];
+}
+
+/** Deterministic allocation quality for a supplier batch (from the allocation planner). */
+export interface BatchAllocationInfo {
+  status: "unallocated" | "provisional" | "finalized" | "locked";
+  /** Saved allocated cost ÷ batch cost. Completeness — separate from reliability (status). */
+  completionPct: number | null;
+  /** Items whose current proposal relies on an estimated reference price. */
+  estimatedReferenceCount: number;
+  knownReferenceCount: number;
+  manualCount: number;
+  unrecordedUnits: number;
+  /** Inputs changed since the last applied allocation. */
+  recalcRecommended: boolean;
+  calculatedAt: string | null;
 }
 
 /** A duration in days, or why it's not available. Negative = event before start (presale). */
@@ -763,6 +788,8 @@ function summarizeInvestment(
     recovery,
     incomplete: items.some((i) => i.incomplete) || recovery.incomplete,
     cogsUnderstated: sold.length > 0 && extra.unallocatedCents > Math.max(100, extra.investmentCents * 0.01),
+    allocation: null,
+    costProvisional: false,
     itemIds: items.map((i) => i.id),
   };
 }
@@ -802,7 +829,7 @@ export function computeInvestments(
       unallocated = total - active.reduce((s, i) => s + i.goodsCents, 0);
       investment = total + directCap;
     }
-    out.push(summarizeInvestment(
+    const summary = summarizeInvestment(
       {
         key: `batch:${b.id}`, id: b.id, method: selfSourced ? "self_sourced_batch" : "supplier_batch",
         name: b.name, code: b.batch_code, vendor: b.vendor, country: b.country, tripId: b.sourcing_trip_id,
@@ -817,7 +844,14 @@ export function computeInvestments(
       },
       pricing,
       today
-    ));
+    );
+    const alloc = selfSourced ? null : b.allocation ?? null;
+    summary.allocation = alloc;
+    summary.costProvisional = !selfSourced && summary.itemsSold > 0 && (
+      summary.cogsUnderstated ||
+      (!!alloc && (alloc.status === "unallocated" || alloc.status === "provisional") && (alloc.estimatedReferenceCount > 0 || alloc.unrecordedUnits > 0 || Math.abs(unallocated) > 100))
+    );
+    out.push(summary);
   }
 
   for (const i of items) {
@@ -884,6 +918,10 @@ export interface AggregateMetrics {
   unallocatedCents: Cents;
   /** Investments whose realized COGS is understated by unallocated cost. */
   cogsUnderstatedCount: number;
+  /** Investments whose realized profit rests on a provisional allocation. */
+  costProvisionalCount: number;
+  /** Supplier batches by allocation status. */
+  allocationStatusCounts: Record<"unallocated" | "provisional" | "finalized" | "locked", number>;
   /** Break-even duration stats per basis (recovered investments with a valid start date only). */
   breakEven: Record<BreakEvenBasis, DurationStats>;
   /** Investments with no received date recorded. */
@@ -961,6 +999,11 @@ export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
     writtenOffCents: written,
     unallocatedCents: sum((i) => i.unallocatedCents),
     cogsUnderstatedCount: live.filter((i) => i.cogsUnderstated).length,
+    costProvisionalCount: live.filter((i) => i.costProvisional).length,
+    allocationStatusCounts: (["unallocated", "provisional", "finalized", "locked"] as const).reduce(
+      (acc, k) => ({ ...acc, [k]: live.filter((i) => i.allocation?.status === k).length }),
+      { unallocated: 0, provisional: 0, finalized: 0, locked: 0 }
+    ),
     breakEven: Object.fromEntries(BREAK_EVEN_BASES.map((b) => [b, breakEvenStats(live.map((i) => i.recovery), b)])) as Record<BreakEvenBasis, DurationStats>,
     missingReceivedCount: live.filter((i) => !i.receivedDate).length,
     purchaseToReceived: durationStats(live.map((i) => (i.receivedDate && i.purchaseDate ? daysBetween(i.purchaseDate, i.receivedDate) : "missing"))),

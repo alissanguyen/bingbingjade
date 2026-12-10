@@ -4,7 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { InventoryBatchDetailClient } from "./InventoryBatchDetailClient";
 import { requireAdminPage } from "@/app/inventory-investments/_components/guard";
 import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
-import { BATCH_ITEM_SELECT, shapeBatchItem, type BatchItemRow } from "@/lib/inventory-investments/batch-items";
+import { BATCH_ITEM_ALLOCATION_SELECT, BATCH_ITEM_SELECT, shapeBatchItem, type BatchItemRow } from "@/lib/inventory-investments/batch-items";
 import { reconcileCosts } from "@/lib/inventory-investments/metrics";
 import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 
@@ -35,7 +35,11 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
   if (batch.sourcing_type === "self_sourced_batch") redirect(`/inventory-investments/batches/${id}`);
 
   // Unlinked units are real inventory: they're shaped the same way, just without product fields.
-  const resolvedItems = await Promise.all(((items ?? []) as unknown as BatchItemRow[]).map(shapeBatchItem));
+  const shaped = await Promise.all(((items ?? []) as unknown as BatchItemRow[]).map(shapeBatchItem));
+  // Allocation fields (migration_136); absent before it's applied, then the page works without them.
+  const { data: allocRows } = await supabaseAdmin.from("inventory_batch_items").select(BATCH_ITEM_ALLOCATION_SELECT).eq("batch_id", id).is("archived_at", null);
+  const allocById = new Map(((allocRows ?? []) as unknown as { id: string }[]).map((r) => [r.id, r]));
+  const resolvedItems = shaped.map((i) => ({ ...i, ...(allocById.get(i.id) ?? {}) }));
 
   // Revenue: sum order_items.price_usd for non-cancelled orders containing batch products
   const productIds = resolvedItems.map((i) => i.product_id).filter((id): id is string => !!id);

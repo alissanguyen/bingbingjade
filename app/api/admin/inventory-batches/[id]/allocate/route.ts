@@ -1,27 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { toCents } from "@/lib/inventory-investments/money";
-import { allocateProportional } from "@/lib/inventory-investments/allocation";
-import { auditInventory } from "@/lib/inventory-investments/service";
+import { MISSING_PRICE_STRATEGIES, planAllocation, type MissingPriceStrategy } from "@/lib/inventory-investments/allocation";
+import { AllocationSchemaMissingError, loadAllocationInputs, settingsFor } from "@/lib/inventory-investments/allocation-load";
 
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/admin/inventory-batches/[id]/allocate[?partial=1]
+ * POST /api/admin/inventory-batches/[id]/allocate
+ *   { mode: "preview" | "apply", strategy?, default_reference_price_usd?,
+ *     recalculate_sold?, confirm_sold_changes?, reason? }
  *
- * Re-calculates and saves assigned_inventory_cost_usd for every unit with
- * allocation_method = "proportional" (see lib/inventory-investments/allocation.ts).
+ * "Calculate Allocated Cost". Supports every method (manual, equal,
+ * proportional, mixed) — see lib/inventory-investments/allocation.ts.
  *
- *   pool          = total batch cost − cost assigned to non-proportional units
- *   allocated     = pool × unit price ÷ Σ proportional unit prices
- *   unit price    = effective product price (sale price when on_sale), else
- *                   the unit's planned retail price
+ * preview  computes the plan and returns the full item-level breakdown;
+ *          nothing is saved.
+ * apply    recomputes server-side (client numbers are never trusted) and
+ *          writes all item costs + batch status + a history row in one
+ *          database transaction (apply_inventory_allocation). Changing the
+ *          cost of an already-sold item requires confirm_sold_changes and a
+ *          reason. Finalized / locked allocations must be reopened first.
  *
- * Units with no price (unlinked and no planned retail) stop the calculation
- * with 409 + the list of units, unless ?partial=1 explicitly asks to allocate
- * across priced units only (unpriced units stay pending at $0).
- * Manual / equal / legacy costs are never changed.
+ * Omitting mode keeps the old behaviour of applying directly (same checks).
  */
 export async function POST(
   req: NextRequest,
@@ -31,71 +32,73 @@ export async function POST(
   if (!isAdmin(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
-  const allowPartial = req.nextUrl.searchParams.get("partial") === "1";
+  let body: Record<string, unknown> = {};
+  try { body = await req.json(); } catch { /* empty body = apply with saved settings */ }
+  const mode = body.mode === "preview" ? "preview" : "apply";
 
-  const { data: batch } = await supabaseAdmin
-    .from("inventory_batches")
-    .select("id, total_batch_cost_usd, sourcing_type")
-    .eq("id", id)
-    .single();
-
-  if (!batch) return NextResponse.json({ error: "Batch not found" }, { status: 404 });
-  if (batch.sourcing_type === "self_sourced_batch") {
+  let loaded;
+  try {
+    loaded = await loadAllocationInputs(id);
+  } catch (e) {
+    if (e instanceof AllocationSchemaMissingError) return NextResponse.json({ error: e.message }, { status: 503 });
+    throw e;
+  }
+  if (!loaded) return NextResponse.json({ error: "Batch not found" }, { status: 404 });
+  const { meta, units } = loaded;
+  if (meta.sourcingType === "self_sourced_batch") {
     return NextResponse.json({ error: "Self-sourced items use their actual purchase cost — proportional allocation doesn't apply." }, { status: 400 });
   }
 
-  const { data: units } = await supabaseAdmin
-    .from("inventory_batch_items")
-    .select("id, product_id, allocation_method, assigned_inventory_cost_usd, planned_retail_price_usd, item_name, certificate_id")
-    .eq("batch_id", id)
-    .is("archived_at", null);
+  const strategy = MISSING_PRICE_STRATEGIES.some((s) => s.value === body.strategy) ? (body.strategy as MissingPriceStrategy) : meta.strategy;
+  const defRaw = body.default_reference_price_usd;
+  const defaultReferenceCents = defRaw === undefined ? meta.defaultReferenceCents : defRaw === null || defRaw === "" ? null : Math.round(Number(defRaw) * 100);
+  if (defaultReferenceCents !== null && (!Number.isFinite(defaultReferenceCents) || defaultReferenceCents <= 0)) {
+    return NextResponse.json({ error: "Default reference price must be a positive amount." }, { status: 400 });
+  }
+  const settings = settingsFor(meta, units, { strategy, defaultReferenceCents, recalculateSold: body.recalculate_sold === true });
+  const plan = planAllocation(units, settings);
 
-  const productIds = (units ?? []).map((u) => u.product_id).filter((p): p is string => !!p);
-  const { data: products } = productIds.length
-    ? await supabaseAdmin.from("products").select("id, price_display_usd, sale_price_usd, status").in("id", productIds)
-    : { data: [] as { id: string; price_display_usd: number | null; sale_price_usd: number | null; status: string }[] };
-  const priceMap = new Map((products ?? []).map((p) => [
-    p.id,
-    toCents(p.status === "on_sale" && p.sale_price_usd ? p.sale_price_usd : p.price_display_usd),
-  ]));
+  if (mode === "preview") return NextResponse.json({ plan, status: meta.status, settings: { strategy, default_reference_price_usd: defaultReferenceCents !== null ? defaultReferenceCents / 100 : null } });
 
-  const result = allocateProportional(
-    toCents(batch.total_batch_cost_usd) ?? 0,
-    (units ?? []).map((u) => ({
-      id: u.id,
-      method: u.allocation_method,
-      assignedCents: toCents(u.assigned_inventory_cost_usd) ?? 0,
-      priceCents: (u.product_id ? priceMap.get(u.product_id) ?? null : null) ?? toCents(u.planned_retail_price_usd),
-      label: u.item_name ?? (u.certificate_id ? `Cert ${u.certificate_id}` : u.id.slice(0, 8)),
-    })),
-    allowPartial
-  );
-
-  if (!result.ok) {
-    if (result.reason === "no_proportional") return NextResponse.json({ message: "No proportional items found.", items: [] });
+  // ── apply ──
+  if (meta.status === "finalized" || meta.status === "locked") {
+    return NextResponse.json({ error: `This allocation is ${meta.status}. Reopen it (with a reason) before recalculating.`, code: meta.status }, { status: 409 });
+  }
+  if (!plan.ok) return NextResponse.json({ error: plan.errors.join(" "), plan }, { status: 400 });
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+  if (plan.soldImpact.items > 0 && (body.confirm_sold_changes !== true || !reason)) {
     return NextResponse.json({
-      error: result.reason === "no_prices"
-        ? "No proportional item has a price yet. Link products or enter planned retail prices first. Allocation stays pending."
-        : `${result.unpriced.length} proportional item${result.unpriced.length === 1 ? " has" : "s have"} no price (no linked product and no planned retail).`,
-      code: result.reason,
-      unpriced: result.unpriced,
-      poolCents: result.poolCents,
+      error: `This changes the cost of ${plan.soldImpact.items} sold item${plan.soldImpact.items === 1 ? "" : "s"}, which changes reported COGS and profit. Confirm and give a reason.`,
+      code: "confirm_sold_changes", plan,
     }, { status: 409 });
   }
 
-  const { data: before } = await supabaseAdmin.from("inventory_batch_items").select("id, assigned_inventory_cost_usd").in("id", result.updates.map((u) => u.id));
-  await Promise.all(
-    result.updates.map(({ id: itemId, cents }) =>
-      supabaseAdmin
-        .from("inventory_batch_items")
-        .update({ assigned_inventory_cost_usd: cents / 100 })
-        .eq("id", itemId)
-    )
-  );
-  await auditInventory("inventory_batch.allocation_calculated", "inventory_batch", id, before, result.updates, { partial: allowPartial, pending: result.pendingIds.length });
+  // Save the chosen strategy with the allocation so later recalcs and the recalc-recommended check use it.
+  if (strategy !== meta.strategy || defaultReferenceCents !== meta.defaultReferenceCents) {
+    await supabaseAdmin.from("inventory_batches").update({ missing_price_strategy: strategy, default_reference_price_usd: defaultReferenceCents !== null ? defaultReferenceCents / 100 : null }).eq("id", id);
+  }
+  const changed = plan.items.filter((i) => i.role === "distributed" || i.role === "reserved_missing");
+  const { data: runId, error } = await supabaseAdmin.rpc("apply_inventory_allocation", {
+    p_batch_id: id,
+    p_items: changed.map((i) => ({ id: i.id, assigned_usd: (i.afterCents / 100).toFixed(2), reference_source: i.referenceSource, original_reference_usd: i.persistOriginalCents !== null ? (i.persistOriginalCents / 100).toFixed(2) : "" })),
+    p_status: plan.status,
+    p_input_hash: plan.inputHash,
+    p_run: {
+      strategy, total_cost_cents: plan.totalCents, allocated_cents: plan.allocatedCents, reserved_unrecorded_cents: plan.reservedUnrecordedCents,
+      reserved_missing_cents: plan.reservedMissingCents, rounding_cents: plan.roundingCents, affects_sold: plan.soldImpact.items > 0, reason: reason || null,
+      items: plan.items.map((i) => ({ item_id: i.id, method: i.method, role: i.role, before_cents: i.beforeCents, after_cents: i.afterCents, reference_cents: i.referenceCents, reference_source: i.referenceSource, sold: i.sold })),
+    },
+  });
+  if (error) {
+    const status = /reopen it first/.test(error.message) ? 409 : 500;
+    return NextResponse.json({ error: status === 409 ? "This allocation was finalized or locked meanwhile. Reopen it first." : error.message }, { status });
+  }
 
+  // Legacy response shape for older clients, plus the plan.
   return NextResponse.json({
-    items: result.updates.map((u) => ({ id: u.id, assigned_inventory_cost_usd: u.cents / 100 })),
-    pendingIds: result.pendingIds,
+    run_id: runId,
+    plan,
+    items: changed.map((i) => ({ id: i.id, assigned_inventory_cost_usd: i.afterCents / 100 })),
+    pendingIds: plan.items.filter((i) => i.role === "reserved_missing").map((i) => i.id),
   });
 }

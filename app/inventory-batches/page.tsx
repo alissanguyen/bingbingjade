@@ -72,6 +72,8 @@ export default async function InventoryBatchesPage({ searchParams }: { searchPar
         itemsSoldListed: i.itemsSoldListed,
         itemsSoldWithoutListing: i.itemsSoldWithoutListing,
         unlistedCostCents: i.unlistedCostCents,
+        allocation: i.allocation,
+        costProvisional: i.costProvisional,
         ageDays: i.recovery.ageDays,
         unallocatedCents: i.unallocatedCents,
         realizedGrossProfitCents: i.realizedGrossProfitCents,

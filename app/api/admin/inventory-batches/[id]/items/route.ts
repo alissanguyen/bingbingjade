@@ -150,7 +150,27 @@ export async function PATCH(
     if (!METHODS.includes(String(body.allocation_method))) return NextResponse.json({ error: "Invalid allocation method." }, { status: 400 });
     update.allocation_method = body.allocation_method;
   }
+  if ("allocation_reference_price_usd" in body) {
+    const raw = body.allocation_reference_price_usd;
+    if (raw === null || raw === "") update.allocation_reference_price_usd = null;
+    else {
+      const v = money(raw, 0);
+      if (v === null || v <= 0) return NextResponse.json({ error: "Reference price must be a positive amount." }, { status: 400 });
+      update.allocation_reference_price_usd = v;
+    }
+  }
+  if ("allocation_locked" in body) update.allocation_locked = body.allocation_locked === true;
   if (Object.keys(update).length === 0) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
+  const batchId = batch_id;
+
+  // Cost-affecting edits are frozen once the batch allocation is finalized / locked.
+  const COST_FIELDS = ["assigned_inventory_cost_usd", "allocation_method", "allocation_reference_price_usd", "allocation_locked"];
+  if (COST_FIELDS.some((f) => f in update)) {
+    const { data: b } = await supabaseAdmin.from("inventory_batches").select("allocation_status").eq("id", batchId).maybeSingle();
+    if (b && (b.allocation_status === "finalized" || b.allocation_status === "locked")) {
+      return NextResponse.json({ error: `This batch's cost allocation is ${b.allocation_status}. Reopen it (with a reason) before changing costs, methods or reference prices.` }, { status: 409 });
+    }
+  }
 
   const { data: before } = await supabaseAdmin.from("inventory_batch_items").select("id, item_expense_usd, allocation_method").eq("batch_id", batch_id).in("id", ids);
   const { data, error } = await supabaseAdmin
@@ -158,7 +178,7 @@ export async function PATCH(
     .update({ ...update, updated_at: new Date().toISOString() })
     .eq("batch_id", batch_id)
     .in("id", ids)
-    .select("id, item_expense_usd, allocation_method");
+    .select("id, item_expense_usd, allocation_method, allocation_reference_price_usd, allocation_locked");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   await auditInventory("inventory_batch.items_bulk_updated", "inventory_batch", batch_id, before, update, { count: data?.length ?? 0 });
   return NextResponse.json({ items: data ?? [] });

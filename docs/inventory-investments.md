@@ -14,6 +14,13 @@ Admin section: `/inventory-investments` (Overview · Supplier Batches · Individ
 
 No new environment variables are needed.
 
+## Hybrid cost allocation (migration_136)
+
+- **Deploy:** apply `supabase/migration_136.sql` before deploying the code. Until it's applied, the allocation panel shows a "run migration_136" message and the rest of the pages work. Existing supplier batches that already have item costs start as **Provisional**, and the rest start as **Unallocated**. No item costs change when the migration runs.
+- **Workflow:** open a supplier batch, choose how to treat items without a price, click **Preview allocation**, review it, then click **Apply**. When the numbers are right and every purchased item is recorded, click **Finalize**, then optionally **Lock**. To change a finalized or locked allocation, **Reopen** it with a reason.
+- **Formula:** pool = batch cost − manual − locked − kept sold costs. Weight is the reference price for proportional items and the average proportional weight for equal items. Unrecorded units weigh the average and are held back. Share = pool × weight ÷ Σweights, split with largest remainder.
+- **Not changed by allocation:** selling expense ($20 default), product prices (reference prices are internal), sales proceeds, and capital recovery.
+
 ## AI Inventory Analyst
 
 - **Deploy:** apply `supabase/migration_135.sql` (cache, usage log and optional targets). Until it's applied, the analyst panel says so and every other page works normally.

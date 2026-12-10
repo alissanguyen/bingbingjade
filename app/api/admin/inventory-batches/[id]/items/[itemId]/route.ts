@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { auditInventory, productLinkConflict } from "@/lib/inventory-investments/service";
-import { BATCH_ITEM_SELECT as SELECT, shapeBatchItem } from "@/lib/inventory-investments/batch-items";
+import { BATCH_ITEM_ALLOCATION_SELECT, BATCH_ITEM_SELECT as SELECT, shapeBatchItem } from "@/lib/inventory-investments/batch-items";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +55,15 @@ export async function PATCH(
     if (!METHODS.includes(String(body.allocation_method))) return NextResponse.json({ error: "Invalid allocation method." }, { status: 400 });
     update.allocation_method = body.allocation_method;
   }
+  if ("allocation_reference_price_usd" in body) {
+    if (body.allocation_reference_price_usd === null || body.allocation_reference_price_usd === "") update.allocation_reference_price_usd = null;
+    else {
+      const v = nonNeg(body.allocation_reference_price_usd);
+      if (v === null || v === 0) return NextResponse.json({ error: "Allocation reference price must be a positive amount." }, { status: 400 });
+      update.allocation_reference_price_usd = v;
+    }
+  }
+  if ("allocation_locked" in body) update.allocation_locked = body.allocation_locked === true;
   if ("notes"     in body) update.notes     = (body.notes as string | undefined)?.trim() || null;
   if ("item_name" in body) update.item_name = (body.item_name as string | undefined)?.trim() || null;
   if ("certificate_id" in body) {
@@ -72,6 +81,15 @@ export async function PATCH(
   }
 
   if (Object.keys(update).length === 0) return NextResponse.json({ error: "No fields to update." }, { status: 400 });
+
+  // Cost-affecting edits are frozen once the batch allocation is finalized / locked.
+  const COST_FIELDS = ["assigned_inventory_cost_usd", "allocation_method", "allocation_reference_price_usd", "allocation_locked"];
+  if (COST_FIELDS.some((f) => f in update)) {
+    const { data: b } = await supabaseAdmin.from("inventory_batches").select("allocation_status").eq("id", batchId).maybeSingle();
+    if (b && (b.allocation_status === "finalized" || b.allocation_status === "locked")) {
+      return NextResponse.json({ error: `This batch's cost allocation is ${b.allocation_status}. Reopen it (with a reason) before changing costs, methods or reference prices.` }, { status: 409 });
+    }
+  }
 
   const { data: before } = await supabaseAdmin
     .from("inventory_batch_items")
@@ -95,7 +113,8 @@ export async function PATCH(
     ? (update.product_id ? (before.product_id ? "inventory_batch.item_product_replaced" : "inventory_batch.item_product_linked") : "inventory_batch.item_product_unlinked")
     : "inventory_batch.item_updated";
   await auditInventory(action, "inventory_item", itemId, before, update, { reason: typeof body.reason === "string" ? body.reason.slice(0, 500) : null });
-  return NextResponse.json({ item: await shapeBatchItem(data as unknown as import("@/lib/inventory-investments/batch-items").BatchItemRow) });
+  const { data: alloc } = await supabaseAdmin.from("inventory_batch_items").select(BATCH_ITEM_ALLOCATION_SELECT).eq("id", itemId).maybeSingle();
+  return NextResponse.json({ item: { ...(await shapeBatchItem(data as unknown as import("@/lib/inventory-investments/batch-items").BatchItemRow)), ...((alloc as object | null) ?? {}) } });
 }
 
 export async function DELETE(

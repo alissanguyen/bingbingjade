@@ -29,6 +29,7 @@ export type DataQualityIssueId =
   | "missing_selling_expense"
   | "unrecorded_trip_expenses"
   | "unrecorded_items"
+  | "provisional_cost_allocation"
   | "sales_data_sync";
 
 export type Severity = "high" | "medium" | "low";
@@ -183,6 +184,16 @@ export function assessDataQuality(input: {
     effects: ["Full-trip break-even and trip ROI look better than they are if travel costs exist"],
     count: tripsNoTravel.length, entities: tripsNoTravel.map((t) => ({ type: "trip" as const, id: t.trip.id, name: t.trip.name })),
   }, tripsNoTravel.length > 0);
+
+  // Allocation done, but on estimated references / with unrecorded units — not $0 COGS (that's
+  // unallocated_supplier_cost above), but still an estimate that can change.
+  const provisional = live.filter((i) => i.costProvisional && !i.cogsUnderstated);
+  add({
+    id: "provisional_cost_allocation", severity: "medium", title: "Provisional cost allocations",
+    message: `${provisional.length} batch${provisional.length === 1 ? "'s" : "es'"} item costs are allocated provisionally (estimated reference prices or purchased items not yet recorded).`,
+    effects: ["Realized COGS, gross margin, contribution and ROI are estimates and may change once prices are known", "Capital recovery is unaffected"],
+    count: provisional.length, entities: provisional.map(ref),
+  }, provisional.length > 0);
 
   const missingItems = live.filter((i) => i.missingItems > 0);
   add({

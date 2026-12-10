@@ -5,6 +5,7 @@ import Link from "next/link";
 import { InvestmentsNav } from "@/app/inventory-investments/_components/InvestmentsNav";
 import { ListingProgress, Pill, fmtCents, fmtDays, fmtPct } from "@/app/inventory-investments/_components/ui";
 import type { RecoveryStatus } from "@/lib/inventory-investments/recovery";
+import type { BatchAllocationInfo } from "@/lib/inventory-investments/metrics";
 
 export interface BatchPerformance {
   investmentCents: number;
@@ -23,6 +24,8 @@ export interface BatchPerformance {
   itemsSoldListed: number;
   itemsSoldWithoutListing: number;
   unlistedCostCents: number;
+  allocation: BatchAllocationInfo | null;
+  costProvisional: boolean;
   ageDays: number | null;
   unallocatedCents: number;
   realizedGrossProfitCents: number;
@@ -383,6 +386,14 @@ export function InventoryBatchesClient({ initialBatches, performance = {}, openC
                       {p.status === "reversed" && <Pill tone="red">Recovery reversed by refunds</Pill>}
                       {Math.abs(p.unallocatedCents) > 100 && <Pill tone="amber">{fmtCents(p.unallocatedCents)} unallocated</Pill>}
                       {p.unlistedCostCents > 0 && <Pill tone="violet">{fmtCents(p.unlistedCostCents)} unlisted</Pill>}
+                      {p.allocation && (
+                        <Pill tone={p.allocation.status === "finalized" || p.allocation.status === "locked" ? "emerald" : p.allocation.status === "provisional" ? "amber" : "gray"}
+                          title="Cost allocation status (reliability) and how much of the batch cost is allocated to items (completeness)">
+                          Costs {p.allocation.status} · {fmtPct(p.allocation.completionPct, 0)} allocated
+                        </Pill>
+                      )}
+                      {!!p.allocation?.estimatedReferenceCount && <Pill tone="amber">{p.allocation.estimatedReferenceCount} estimated price{p.allocation.estimatedReferenceCount === 1 ? "" : "s"} to confirm</Pill>}
+                      {p.allocation?.recalcRecommended && <Pill tone="amber">Recalculation recommended</Pill>}
                       <div className="w-full"><ListingProgress purchased={p.itemsPurchased} listed={p.itemsHistoricallyListed} sold={p.itemsSold} soldListed={p.itemsSoldListed} soldWithoutListing={p.itemsSoldWithoutListing} /></div>
                     </div>
                   );

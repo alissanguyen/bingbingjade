@@ -4,6 +4,8 @@ import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ProductLinker } from "@/app/inventory-investments/_components/ProductLinker";
 import { AiAnalystPanel } from "@/app/inventory-investments/_components/AiAnalystPanel";
+import { AllocationPanel } from "./AllocationPanel";
+import { REFERENCE_SOURCE_LABEL, type ReferenceSource } from "@/lib/inventory-investments/allocation";
 import { allocateCents } from "@/lib/inventory-investments/money";
 import Link from "next/link";
 import Image from "next/image";
@@ -26,6 +28,11 @@ interface BatchItem {
   inventory_code?: string | null;
   /** Product ever published (linking alone is not publishing). */
   isPublished?: boolean;
+  allocation_reference_price_usd?: number | null;
+  original_reference_price_usd?: number | null;
+  allocation_reference_source?: string | null;
+  allocation_locked?: boolean;
+  is_placeholder?: boolean;
   productName: string | null;
   productPublicId: string | null;
   productSku: string | null;
@@ -132,6 +139,7 @@ export function InventoryBatchDetailClient({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkExpense, setBulkExpense] = useState("");
   const [bulkMethod, setBulkMethod] = useState("");
+  const [bulkRef, setBulkRef] = useState("");
   const [showBulkAdd, setShowBulkAdd] = useState(false);
   const [bulkCerts, setBulkCerts] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -155,8 +163,6 @@ export function InventoryBatchDetailClient({
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [expenseDraft, setExpenseDraft] = useState("");
 
-  // Proportional cost allocation
-  const [isCalculating, setIsCalculating] = useState(false);
 
   // Product search
   const [searchQuery, setSearchQuery] = useState("");
@@ -322,34 +328,6 @@ export function InventoryBatchDetailClient({
     showToast("ok", "Expense saved.");
   }
 
-  async function handleCalculateAllocated(partial = false) {
-    setIsCalculating(true);
-    try {
-      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/allocate${partial ? "?partial=1" : ""}`, { method: "POST" });
-      const data = await res.json();
-      if (res.status === 409 && data.code === "unpriced" && !partial) {
-        const names = (data.unpriced ?? []).slice(0, 6).map((u: { label: string }) => u.label).join(", ");
-        if (confirm(`${data.error}\n${names}${(data.unpriced?.length ?? 0) > 6 ? "…" : ""}\n\nLink products or set planned retail prices to include them.\n\nOr allocate the batch cost across the priced items only? The unpriced items stay "allocation pending" at $0, and the priced items absorb the whole cost until you recalculate.`)) {
-          setIsCalculating(false);
-          return handleCalculateAllocated(true);
-        }
-        return;
-      }
-      if (!res.ok) { showToast("err", data.error ?? "Allocation failed."); return; }
-      const updatedMap = new Map<string, number>(
-        (data.items ?? []).map((i: { id: string; assigned_inventory_cost_usd: number }) => [i.id, i.assigned_inventory_cost_usd])
-      );
-      setItems((prev) =>
-        prev.map((item) =>
-          updatedMap.has(item.id) ? { ...item, assigned_inventory_cost_usd: updatedMap.get(item.id)! } : item
-        )
-      );
-      showToast("ok", `Allocated costs for ${data.items?.length ?? 0} proportional item${data.items?.length === 1 ? "" : "s"}${data.pendingIds?.length ? ` (${data.pendingIds.length} still pending)` : ""}.`);
-      router.refresh();
-    } finally {
-      setIsCalculating(false);
-    }
-  }
 
   function openEdit(item: BatchItem) {
     setEditItem(item);
@@ -360,6 +338,8 @@ export function InventoryBatchDetailClient({
       assigned_inventory_cost_usd: String(item.assigned_inventory_cost_usd ?? 0),
       item_expense_usd: String(item.item_expense_usd ?? 0),
       planned_retail_price_usd: item.planned_retail_price_usd != null ? String(item.planned_retail_price_usd) : "",
+      allocation_reference_price_usd: item.allocation_reference_price_usd != null ? String(item.allocation_reference_price_usd) : "",
+      allocation_locked: item.allocation_locked ? "1" : "",
       notes: item.notes ?? "",
     });
   }
@@ -382,17 +362,21 @@ export function InventoryBatchDetailClient({
   async function saveEdit() {
     if (!editItem) return;
     const f = editItemForm;
-    if (!f.certificate_id.trim()) { showToast("err", "Certificate ID is required."); return; }
+    // Placeholders may not have a certificate yet; an existing one can't be blanked.
+    if (editItem.certificate_id && !f.certificate_id.trim()) { showToast("err", "Certificate ID can't be removed."); return; }
     const body: Record<string, unknown> = {};
     const num = (v: string) => (v.trim() === "" ? 0 : Number(v));
     if ((editItem.item_name ?? "") !== f.item_name) body.item_name = f.item_name;
-    if ((editItem.certificate_id ?? "") !== f.certificate_id) body.certificate_id = f.certificate_id;
+    if ((editItem.certificate_id ?? "") !== f.certificate_id && f.certificate_id.trim()) body.certificate_id = f.certificate_id;
     if (editItem.allocation_method !== f.allocation_method) body.allocation_method = f.allocation_method;
     if (Number(editItem.assigned_inventory_cost_usd) !== num(f.assigned_inventory_cost_usd)) body.assigned_inventory_cost_usd = num(f.assigned_inventory_cost_usd);
     if (Number(editItem.item_expense_usd) !== num(f.item_expense_usd)) body.item_expense_usd = num(f.item_expense_usd);
     const planned = f.planned_retail_price_usd.trim() === "" ? null : Number(f.planned_retail_price_usd);
     if ((editItem.planned_retail_price_usd ?? null) !== planned) body.planned_retail_price_usd = planned;
     if ((editItem.notes ?? "") !== f.notes) body.notes = f.notes;
+    const ref = f.allocation_reference_price_usd.trim() === "" ? null : Number(f.allocation_reference_price_usd);
+    if ((editItem.allocation_reference_price_usd ?? null) !== ref) body.allocation_reference_price_usd = ref;
+    if (!!editItem.allocation_locked !== (f.allocation_locked === "1")) body.allocation_locked = f.allocation_locked === "1";
     if (Object.keys(body).length === 0) { setEditItem(null); return; }
     setSavingEdit(true);
     try {
@@ -404,6 +388,23 @@ export function InventoryBatchDetailClient({
 
   function toggleSelected(id: string) {
     setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  }
+
+  async function bulkSet(body: Record<string, unknown>, label: string) {
+    if (selected.size === 0) return;
+    if (!confirm(`${label} on ${selected.size} item${selected.size === 1 ? "" : "s"}?`)) return;
+    setBulkBusy(true);
+    try {
+      const res = await fetch(`/api/admin/inventory-batches/${batch.id}/items`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ item_ids: [...selected], ...body }) });
+      const data = await res.json();
+      if (!res.ok) { showToast("err", data.error ?? "Bulk update failed."); return; }
+      const byId = new Map((data.items ?? []).map((r: { id: string }) => [r.id, r]));
+      setItems((prev) => prev.map((i) => (byId.has(i.id) ? { ...i, ...(byId.get(i.id) as object) } : i)));
+      showToast("ok", `Updated ${data.items?.length ?? 0} item${data.items?.length === 1 ? "" : "s"}.`);
+      router.refresh();
+    } finally {
+      setBulkBusy(false);
+    }
   }
 
   async function applyBulk(field: "item_expense_usd" | "allocation_method") {
@@ -500,7 +501,6 @@ export function InventoryBatchDetailClient({
   const netProfit   = grossProfit + partnerIn - partnerOut;
   const soldPct     = totalCount > 0 ? Math.round((soldCount / totalCount) * 100) : 0;
 
-  const hasProportionalItems = items.some((i) => i.allocation_method === "proportional");
 
   // Physical inventory is counted whether or not it's linked to a product.
   const purchasedCount = Math.max(batch.item_count ?? 0, items.length);
@@ -808,6 +808,8 @@ export function InventoryBatchDetailClient({
           </div>
         )}
 
+        <AllocationPanel batchId={batch.id} onChanged={() => window.location.reload()} />
+
         {/* Batch items */}
         <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
           <div className="px-5 py-3 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3 flex-wrap">
@@ -815,16 +817,6 @@ export function InventoryBatchDetailClient({
               Inventory in Batch ({items.length})
             </h2>
             <div className="flex items-center gap-3 flex-wrap">
-              {hasProportionalItems && (
-                <button
-                  type="button"
-                  onClick={() => handleCalculateAllocated()}
-                  disabled={isCalculating}
-                  className="text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 transition-colors"
-                >
-                  {isCalculating ? "Calculating…" : "Calculate Allocated Cost"}
-                </button>
-              )}
               <button onClick={() => { setShowBulkAdd((v) => !v); setShowAddItem(false); }} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">+ Add several</button>
               <button onClick={() => { setShowAddItem(true); setShowBulkAdd(false); setSearchQuery(""); setItemForm(blankItemForm()); }} className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">+ Add item</button>
             </div>
@@ -892,6 +884,13 @@ export function InventoryBatchDetailClient({
                     {Object.entries(ALLOC_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                   <button disabled={bulkBusy} onClick={() => applyBulk("allocation_method")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
+                  <span className="text-gray-300">|</span>
+                  <span className="text-gray-500">Ref. price $</span>
+                  <input type="number" min="0" step="1" value={bulkRef} onChange={(e) => setBulkRef(e.target.value)} placeholder="e.g. 400" className="w-20 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-1.5 py-0.5" />
+                  <button disabled={bulkBusy || !bulkRef} onClick={() => bulkSet({ allocation_reference_price_usd: Number(bulkRef) }, `Set allocation reference price to $${bulkRef}`)} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
+                  <span className="text-gray-300">|</span>
+                  <button disabled={bulkBusy} onClick={() => bulkSet({ allocation_locked: true }, "Lock costs")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Lock</button>
+                  <button disabled={bulkBusy} onClick={() => bulkSet({ allocation_locked: false }, "Unlock costs")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Unlock</button>
                   <button onClick={() => setSelected(new Set())} className="text-gray-400 hover:text-gray-600 ml-1">Clear</button>
                 </>
               )}
@@ -1039,6 +1038,8 @@ export function InventoryBatchDetailClient({
                           <button onClick={() => openEdit(item)} className="ml-2 text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline align-middle">Link product</button>
                         </>
                       )}
+                      {item.allocation_locked && <span className="ml-2 inline-block rounded-full border border-violet-200 dark:border-violet-900 px-1.5 py-px text-[10px] text-violet-600 dark:text-violet-300 align-middle" title="Cost locked: recalculations won't change it">Cost locked</span>}
+                      {item.is_placeholder && <span className="ml-2 inline-block rounded-full border border-amber-200 dark:border-amber-900 px-1.5 py-px text-[10px] text-amber-600 dark:text-amber-400 align-middle" title="Created for a purchased piece not yet recorded. Add its certificate and description.">Placeholder</span>}
                       {item.product_id && !item.isPublished && (
                         <span className="ml-2 inline-block rounded-full border border-gray-200 dark:border-gray-700 px-1.5 py-px text-[10px] text-gray-500 align-middle" title="Linked to a product that has never been published">Draft, not published</span>
                       )}
@@ -1172,6 +1173,13 @@ export function InventoryBatchDetailClient({
                 <div><label className={labelCls}>Planned retail ($, internal)</label>
                   <input type="number" min="0" step="0.01" value={editItemForm.planned_retail_price_usd ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, planned_retail_price_usd: e.target.value }))} placeholder="optional" className={inputCls} />
                 </div>
+                <div><label className={labelCls}>Allocation reference price ($)</label>
+                  <input type="number" min="0" step="0.01" value={editItemForm.allocation_reference_price_usd ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, allocation_reference_price_usd: e.target.value }))} placeholder={editItem.original_reference_price_usd != null ? `original ${editItem.original_reference_price_usd}` : "optional"} className={inputCls} />
+                </div>
+                <div><label className={labelCls}>Reference source (last allocation)</label>
+                  <p className="py-2 text-sm text-gray-600 dark:text-gray-300">{editItem.allocation_reference_source ? REFERENCE_SOURCE_LABEL[editItem.allocation_reference_source as ReferenceSource] ?? editItem.allocation_reference_source : "Not allocated yet"}</p>
+                </div>
+                <label className="col-span-2 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300"><input type="checkbox" checked={editItemForm.allocation_locked === "1"} onChange={(e) => setEditItemForm((f) => ({ ...f, allocation_locked: e.target.checked ? "1" : "" }))} /> Lock this item&apos;s cost (recalculations won&apos;t change it)</label>
                 <div className="col-span-2"><label className={labelCls}>Notes</label><input value={editItemForm.notes ?? ""} onChange={(e) => setEditItemForm((f) => ({ ...f, notes: e.target.value }))} className={inputCls} /></div>
               </div>
               <p className="text-xs text-gray-400">The selling expense is an estimate (shipping + packaging). It counts in projected profit while unsold and is deducted only when the item sells. It is never part of acquisition cost. The planned retail price never changes the live product&apos;s price.</p>

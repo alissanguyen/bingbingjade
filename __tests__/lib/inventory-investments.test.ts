@@ -775,36 +775,141 @@ describe("unlinked physical inventory (Dreamy Pastel scenario)", () => {
   });
 });
 
-// ── Supplier proportional allocation (Calculate Allocated Cost) ────────────
+// ── Hybrid acquisition-cost allocation (Calculate Allocated Cost) ──────────
 
-import { allocateProportional } from "@/lib/inventory-investments/allocation";
+import { planAllocation, allocationInputHash, type AllocationUnit, type AllocationSettings } from "@/lib/inventory-investments/allocation";
 
-describe("proportional allocation", () => {
-  const u = (id: string, method: string, assignedCents: number, priceCents: number | null) => ({ id, method, assignedCents, priceCents, label: id });
+describe("hybrid allocation engine", () => {
+  const unit = (id: string, p: Partial<AllocationUnit> = {}): AllocationUnit => ({
+    id, label: id, certificateId: null, productName: null, method: "proportional", assignedCents: 0, locked: false, sold: false,
+    manualReferenceCents: null, originalReferenceCents: null, listPriceCents: null, plannedRetailCents: null, currentPriceCents: null,
+    sellingExpenseCents: 2000, ...p,
+  });
+  const settings = (p: Partial<AllocationSettings> = {}): AllocationSettings => ({ totalCents: 200000, purchasedUnits: 20, strategy: "average", defaultReferenceCents: null, recalculateSold: false, ...p });
+  const reconciles = (plan: ReturnType<typeof planAllocation>) =>
+    expect(plan.allocatedCents + plan.reservedUnrecordedCents + plan.reservedMissingCents).toBe(plan.totalCents);
 
-  it("pool excludes manually assigned cost and reconciles to the batch total", () => {
-    const r = allocateProportional(100000, [u("m", "manual", 30000, null), u("a", "proportional", 0, 10000), u("b", "proportional", 0, 20000), u("c", "proportional", 0, 40000)]);
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(r.poolCents).toBe(70000);
-    expect(r.updates.reduce((s, x) => s + x.cents, 0) + 30000).toBe(100000);
-    expect(r.updates.find((x) => x.id === "c")?.cents).toBe(40000);
+  it("1. $2,000 / 20 Equal items → $100 each", () => {
+    const plan = planAllocation(Array.from({ length: 20 }, (_, k) => unit(`e${k}`, { method: "equal" })), settings());
+    expect(plan.items.every((i) => i.afterCents === 10000)).toBe(true);
+    reconciles(plan);
   });
 
-  it("refuses to silently load the whole cost onto priced items when some are unpriced", () => {
-    const r = allocateProportional(121792, [u("linked", "proportional", 0, 50000), ...Array.from({ length: 10 }, (_, k) => u(`un${k}`, "proportional", 0, null))]);
-    expect(r).toMatchObject({ ok: false, reason: "unpriced" });
-    if (!r.ok) expect(r.unpriced).toHaveLength(10);
+  it("2–3. Manual costs are respected; exceeding the batch cost is rejected", () => {
+    const ok = planAllocation([unit("a", { method: "manual", assignedCents: 120000 }), unit("b", { method: "manual", assignedCents: 80000 })], settings({ purchasedUnits: 2 }));
+    expect(ok.ok).toBe(true);
+    expect(ok.items.map((i) => i.afterCents)).toEqual([120000, 80000]);
+    expect(ok.unallocatedCents).toBe(0);
+    const over = planAllocation([unit("a", { method: "manual", assignedCents: 150000 }), unit("b", { method: "manual", assignedCents: 80000 })], settings({ purchasedUnits: 2 }));
+    expect(over.ok).toBe(false);
+    expect(over.errors.join(" ")).toMatch(/more than the batch cost/);
+    const missing = planAllocation([unit("a", { method: "manual", assignedCents: 0 })], settings({ purchasedUnits: 1 }));
+    expect(missing.errors.join(" ")).toMatch(/no cost entered/);
   });
 
-  it("all unpriced (Dreamy Pastel) → allocation stays pending, nothing fabricated", () => {
-    const r = allocateProportional(121792, Array.from({ length: 11 }, (_, k) => u(`d${k}`, "proportional", 0, null)), true);
-    expect(r).toMatchObject({ ok: false, reason: "no_prices" });
+  it("4. fully proportional by reference price; sale price is never a weight", () => {
+    const plan = planAllocation([
+      unit("a", { listPriceCents: 300000, currentPriceCents: 150000 }), // on sale at half price
+      unit("b", { listPriceCents: 100000 }),
+    ], settings({ totalCents: 100000, purchasedUnits: 2 }));
+    expect(plan.items.map((i) => i.afterCents)).toEqual([75000, 25000]);
+    expect(plan.items[0].referenceSource).toBe("original_retail");
+    expect(plan.items[0].persistOriginalCents).toBe(300000); // preserved on apply
   });
 
-  it("planned retail counts as a price; explicit partial leaves unpriced items pending at $0", () => {
-    const r = allocateProportional(1000, [u("p", "proportional", 0, 300), u("q", "proportional", 0, 100), u("x", "proportional", 0, null)], true);
-    expect(r.ok && r.updates).toEqual([{ id: "p", cents: 750 }, { id: "q", cents: 250 }, { id: "x", cents: 0 }]);
-    expect(r.ok && r.pendingIds).toEqual(["x"]);
+  it("5 & 10. 16 priced + 4 unpriced + nothing silently dumped on priced items", () => {
+    const units = [
+      ...Array.from({ length: 16 }, (_, k) => unit(`p${k}`, { listPriceCents: 50000 })),
+      ...Array.from({ length: 4 }, (_, k) => unit(`u${k}`)),
+    ];
+    const plan = planAllocation(units, settings());
+    expect(plan.items.every((i) => i.afterCents === 10000)).toBe(true); // unpriced estimated at the batch average
+    expect(plan.estimatedReferenceCount).toBe(4);
+    expect(plan.status).toBe("provisional");
+    reconciles(plan);
+  });
+
+  it("6. no prices anywhere → equal fallback", () => {
+    const plan = planAllocation(Array.from({ length: 4 }, (_, k) => unit(`u${k}`)), settings({ totalCents: 100000, purchasedUnits: 4 }));
+    expect(plan.items.map((i) => i.afterCents)).toEqual([25000, 25000, 25000, 25000]);
+    expect(plan.items[0].referenceSource).toBe("equal_fallback");
+  });
+
+  it("7. mixed manual + equal + proportional reconciles; equal items equal to each other at the neutral weight", () => {
+    const plan = planAllocation([
+      unit("m", { method: "manual", assignedCents: 40000 }),
+      unit("e1", { method: "equal" }), unit("e2", { method: "equal" }),
+      unit("p1", { listPriceCents: 30000 }), unit("p2", { listPriceCents: 10000 }),
+    ], settings({ totalCents: 120000, purchasedUnits: 5 }));
+    const by = Object.fromEntries(plan.items.map((i) => [i.id, i.afterCents]));
+    expect(by.m).toBe(40000);
+    // pool 80,000; weights p1 300, p2 100, equal items neutral 200 each → 800 total
+    expect(by).toMatchObject({ p1: 30000, p2: 10000, e1: 20000, e2: 20000 });
+    expect(plan.manualCents).toBe(40000);
+    reconciles(plan);
+  });
+
+  it("8. locked items never change", () => {
+    const plan = planAllocation([unit("l", { locked: true, assignedCents: 12345, listPriceCents: 99999 }), unit("p", { listPriceCents: 10000 })], settings({ totalCents: 50000, purchasedUnits: 2 }));
+    expect(plan.items[0].afterCents).toBe(12345);
+    expect(plan.items[1].afterCents).toBe(50000 - 12345);
+  });
+
+  it("10. unrecorded purchased units keep their share reserved at batch level", () => {
+    const units = Array.from({ length: 13 }, (_, k) => unit(`r${k}`, { listPriceCents: 40000 }));
+    const plan = planAllocation(units, settings({ totalCents: 200000, purchasedUnits: 20 }));
+    expect(plan.unrecordedUnits).toBe(7);
+    expect(plan.reservedUnrecordedCents).toBe(70000);
+    expect(plan.items.every((i) => i.afterCents === 10000)).toBe(true);
+    reconciles(plan);
+  });
+
+  it("11–12. a newly linked price changes the input hash (recalc recommended) — a markdown does not", () => {
+    const base = [unit("a", { listPriceCents: 10000 }), unit("b")];
+    const h = allocationInputHash(base, settings());
+    expect(allocationInputHash([base[0], { ...base[1], listPriceCents: 20000 }], settings())).not.toBe(h);
+    expect(allocationInputHash([{ ...base[0], currentPriceCents: 5000 }, base[1]], settings())).toBe(h);
+    // Preserved original wins over a later list-price edit.
+    const kept = planAllocation([unit("a", { originalReferenceCents: 10000, listPriceCents: 8000 }), unit("b", { listPriceCents: 10000 })], settings({ totalCents: 20000, purchasedUnits: 2 }));
+    expect(kept.items.map((i) => i.afterCents)).toEqual([10000, 10000]);
+  });
+
+  it("sold items with a cost are preserved unless an explicit recalculation is requested", () => {
+    const units = [unit("s", { sold: true, assignedCents: 30000, listPriceCents: 10000 }), unit("p", { listPriceCents: 10000 })];
+    const keep = planAllocation(units, settings({ totalCents: 100000, purchasedUnits: 2 }));
+    expect(keep.items[0].afterCents).toBe(30000);
+    expect(keep.soldImpact.items).toBe(0);
+    const recalc = planAllocation(units, settings({ totalCents: 100000, purchasedUnits: 2, recalculateSold: true }));
+    expect(recalc.items[0].afterCents).toBe(50000);
+    expect(recalc.soldImpact).toMatchObject({ items: 1, deltaCents: 20000 });
+    // A sold item with no cost yet is part of the first allocation (shown as a sold impact).
+    const first = planAllocation([unit("s", { sold: true, listPriceCents: 10000 }), unit("p", { listPriceCents: 10000 })], settings({ totalCents: 100000, purchasedUnits: 2 }));
+    expect(first.soldImpact.items).toBe(1);
+  });
+
+  it("missing-price strategies: median, default price, leave unallocated", () => {
+    const units = [unit("a", { listPriceCents: 10000 }), unit("b", { listPriceCents: 20000 }), unit("c", { listPriceCents: 90000 }), unit("x")];
+    const med = planAllocation(units, settings({ totalCents: 140000, purchasedUnits: 4, strategy: "median" }));
+    expect(med.items[3]).toMatchObject({ referenceSource: "batch_median", afterCents: 20000 });
+    const def = planAllocation(units, settings({ totalCents: 140000, purchasedUnits: 4, strategy: "default_price", defaultReferenceCents: 20000 }));
+    expect(def.items[3].referenceSource).toBe("batch_default");
+    expect(planAllocation(units, settings({ strategy: "default_price", purchasedUnits: 4 })).ok).toBe(false);
+    const leave = planAllocation(units, settings({ totalCents: 160000, purchasedUnits: 4, strategy: "leave_unallocated" }));
+    expect(leave.items[3].afterCents).toBe(0);
+    expect(leave.reservedMissingCents).toBe(40000); // average-sized share held back, not given to a, b, c
+    expect(leave.items.slice(0, 3).map((i) => i.afterCents)).toEqual([10000, 20000, 90000]);
+    reconciles(leave);
+  });
+
+  it("15. rounding reconciles to the cent", () => {
+    const plan = planAllocation(Array.from({ length: 3 }, (_, k) => unit(`e${k}`, { method: "equal" })), settings({ totalCents: 100000, purchasedUnits: 3 }));
+    expect(plan.items.map((i) => i.afterCents)).toEqual([33334, 33333, 33333]);
+    expect(plan.roundingCents).toBe(1);
+  });
+
+  it("16. the $20 selling expense stays out of acquisition cost", () => {
+    const plan = planAllocation([unit("a", { method: "equal", sellingExpenseCents: 2000 })], settings({ totalCents: 10000, purchasedUnits: 1 }));
+    expect(plan.items[0].afterCents).toBe(10000);
+    expect(plan.items[0].sellingExpenseCents).toBe(2000);
   });
 });

@@ -4,6 +4,9 @@
  */
 import { resolveFirstImageUrl } from "@/lib/storage";
 
+/** Allocation columns from migration_136, loaded separately so pages work before it's applied. */
+export const BATCH_ITEM_ALLOCATION_SELECT = "id, allocation_reference_price_usd, original_reference_price_usd, allocation_reference_source, allocation_locked, is_placeholder";
+
 export const BATCH_ITEM_SELECT =
   "id, product_id, assigned_inventory_cost_usd, item_expense_usd, allocation_method, notes, certificate_id, item_name, planned_retail_price_usd, inventory_code, created_at, " +
   "products(id, name, public_id, sku, slug, images, price_display_usd, sale_price_usd, is_published, published_at, status)";
@@ -20,6 +23,11 @@ export interface BatchItemRow {
   planned_retail_price_usd: number | null;
   inventory_code: string | null;
   created_at: string;
+  allocation_reference_price_usd?: number | null;
+  original_reference_price_usd?: number | null;
+  allocation_reference_source?: string | null;
+  allocation_locked?: boolean;
+  is_placeholder?: boolean;
   products?: unknown;
 }
 

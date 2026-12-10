@@ -55,6 +55,7 @@ const investmentHeader = (basis: BreakEvenBasis) => [
   "Received Date", "Received Date Source", "First Listed Estimated", "50% Listed Date", "100% Listed Date", "Sold Out Date",
   ...BREAK_EVEN_BASES.map((b) => `${BREAK_EVEN_BASIS_LABEL[b]} (days)`),
   "Items Ever Listed", "Listing Completion %", "Listed Sell-Through %", "Sold Without Listing", "Unlisted at Cost", "Listed Unsold at Cost",
+  "Cost Allocation Status", "Allocation Completion %", "Estimated Reference Prices", "Costs Provisional",
 ];
 
 const INVESTMENT_HEADER = [
@@ -87,6 +88,8 @@ export function investmentsCsv(list: InvestmentSummary[], basis: BreakEvenBasis 
     ...BREAK_EVEN_BASES.map((b) => beCell(i.recovery, b)),
     n(i.itemsHistoricallyListed), n(i.listingCompletionPct), n(i.listedSellThroughPct), n(i.itemsSoldWithoutListing),
     m(i.unlistedCostCents), m(i.listedUnsoldCostCents),
+    t(i.allocation?.status ?? null), n(i.allocation?.completionPct ?? null), n(i.allocation?.estimatedReferenceCount ?? null),
+    t(i.costProvisional ? "Yes" : "No"),
   ]));
 }
 
