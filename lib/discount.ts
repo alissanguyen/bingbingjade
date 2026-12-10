@@ -14,6 +14,7 @@
  */
 
 import { supabaseAdmin } from "./supabase-admin";
+import { getCouponEffectiveStatus } from "./coupon-status";
 
 // ── Tiered discount thresholds ────────────────────────────────────────────────
 
@@ -358,17 +359,34 @@ async function validateCampaignDiscount(
   if (!campaign) {
     return { valid: false, error: "Invalid discount code." };
   }
-  if (!campaign.active) {
+
+  // 2. Effective status (lib/coupon-status) — the same rules the admin UI and
+  //    emails use. Expiry is checked against the server clock right now, so an
+  //    expired coupon is refused even if its `active` flag is still true.
+  const { count: globalCount } = await supabaseAdmin
+    .from("coupon_redemptions")
+    .select("id", { count: "exact", head: true })
+    .eq("campaign_id", campaign.id)
+    .neq("status", "cancelled");
+
+  const status = getCouponEffectiveStatus({
+    active: campaign.active,
+    starts_at: campaign.starts_at,
+    ends_at: campaign.ends_at,
+    max_total_redemptions: campaign.max_total_redemptions,
+    redemption_count: globalCount ?? 0,
+  });
+  if (status === "redeemed") {
+    return { valid: false, error: "This discount code has reached its usage limit." };
+  }
+  if (status === "inactive") {
     return { valid: false, error: "This discount code is no longer active." };
   }
-
-  // 2. Check active window
-  const now = new Date();
-  if (campaign.starts_at && new Date(campaign.starts_at) > now) {
-    return { valid: false, error: "This discount code is not yet active." };
-  }
-  if (campaign.ends_at && new Date(campaign.ends_at) < now) {
+  if (status === "expired") {
     return { valid: false, error: "This discount code has expired." };
+  }
+  if (status === "scheduled") {
+    return { valid: false, error: "This discount code is not yet active." };
   }
 
   // 3. New customers only check (skip when email unknown)
@@ -408,17 +426,7 @@ async function validateCampaignDiscount(
     }
   }
 
-  // 6. Global cap check
-  if (campaign.max_total_redemptions != null) {
-    const { count: globalCount } = await supabaseAdmin
-      .from("coupon_redemptions")
-      .select("id", { count: "exact", head: true })
-      .eq("campaign_id", campaign.id)
-      .neq("status", "cancelled");
-    if ((globalCount ?? 0) >= campaign.max_total_redemptions) {
-      return { valid: false, error: "This discount code has reached its usage limit." };
-    }
-  }
+  // 6. Global cap — already enforced by the effective status above.
 
   // 7. Calculate discount amount
   let discountAmountCents: number;
@@ -606,20 +614,25 @@ export async function commitDiscount(params: {
   }
 
   if (params.source === "campaign" && params.campaignId) {
-    const { data: redemption } = await supabaseAdmin
-      .from("coupon_redemptions")
-      .insert({
-        campaign_id: params.campaignId,
-        customer_email: email,
-        customer_id: params.customerId,
-        order_id: params.orderId,
-        discount_amount_cents: params.discountAmountCents,
-        status: "confirmed",
-      })
-      .select("id")
-      .single();
-
-    return { couponRedemptionId: redemption?.id };
+    // The order is already paid, so record the redemption even if a concurrent
+    // checkout used the last slot (p_enforce_limits = false) — never lose a paid
+    // order's record. The DB function still serializes on the campaign row.
+    try {
+      const couponRedemptionId = await recordCampaignRedemption({
+        campaignId: params.campaignId,
+        customerEmail: email,
+        customerId: params.customerId,
+        orderId: params.orderId,
+        discountAmountCents: params.discountAmountCents,
+        enforceLimits: false,
+      });
+      return { couponRedemptionId: couponRedemptionId ?? undefined };
+    } catch (err) {
+      // Same customer already has a live redemption (e.g. webhook retry) — the
+      // existing record stands, as before.
+      if (err instanceof CouponLimitError) return {};
+      throw err;
+    }
   }
 
   if (params.source === "referral" && params.referrerCustomerId && params.referralCode) {
@@ -642,6 +655,73 @@ export async function commitDiscount(params: {
   // store_credit: deduction is handled in the checkout route before session creation
   // (balance is reduced when the Stripe session is confirmed in the webhook)
   return {};
+}
+
+// ── Campaign redemption (race-safe) ───────────────────────────────────────────
+
+export class CouponLimitError extends Error {
+  constructor(public readonly kind: "total" | "customer") {
+    super(kind === "total" ? "This coupon has reached its usage limit." : "This customer has already used this coupon.");
+  }
+}
+
+/**
+ * Insert a coupon_redemptions row through redeem_coupon_campaign()
+ * (migration_137), which locks the campaign row so concurrent redemptions
+ * cannot both pass the usage-limit check.
+ *
+ * enforceLimits = true  → throws CouponLimitError instead of exceeding a limit
+ * enforceLimits = false → paid orders: always record (still serialized)
+ *
+ * Falls back to a plain insert only if the function doesn't exist yet
+ * (migration not applied), so checkout keeps working during a deploy.
+ */
+export async function recordCampaignRedemption(params: {
+  campaignId: string;
+  customerEmail: string;
+  customerId: string | null;
+  orderId: string | null;
+  discountAmountCents: number;
+  enforceLimits: boolean;
+}): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.rpc("redeem_coupon_campaign", {
+    p_campaign_id: params.campaignId,
+    p_customer_email: normalizeEmail(params.customerEmail),
+    p_customer_id: params.customerId,
+    p_order_id: params.orderId,
+    p_discount_amount_cents: params.discountAmountCents,
+    p_enforce_limits: params.enforceLimits,
+  });
+
+  if (!error) return (data as string | null) ?? null;
+
+  const msg = `${error.message ?? ""}`;
+  if (msg.includes("COUPON_LIMIT_REACHED")) throw new CouponLimitError("total");
+  if (msg.includes("COUPON_CUSTOMER_LIMIT_REACHED") || (error as { code?: string }).code === "23505") {
+    throw new CouponLimitError("customer");
+  }
+
+  const missingFn = (error as { code?: string }).code === "PGRST202" || /could not find the function/i.test(msg);
+  if (!missingFn) throw new Error(msg || "Failed to record coupon redemption.");
+
+  console.warn("[discount] redeem_coupon_campaign() missing — apply migration_137. Falling back to plain insert.");
+  const { data: row, error: insErr } = await supabaseAdmin
+    .from("coupon_redemptions")
+    .insert({
+      campaign_id: params.campaignId,
+      customer_email: normalizeEmail(params.customerEmail),
+      customer_id: params.customerId,
+      order_id: params.orderId,
+      discount_amount_cents: params.discountAmountCents,
+      status: "confirmed",
+    })
+    .select("id")
+    .single();
+  if (insErr) {
+    if ((insErr as { code?: string }).code === "23505") throw new CouponLimitError("customer");
+    throw new Error(insErr.message);
+  }
+  return row?.id ?? null;
 }
 
 // ── Post-delivery: issue referral rewards ─────────────────────────────────────

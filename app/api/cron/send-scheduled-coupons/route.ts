@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { sendCustomerCouponEmail, sendCustomerCouponReminderEmail } from "@/lib/discount-emails";
+import { sendCouponEmail } from "@/lib/coupon-lifecycle";
 
 // GET /api/cron/send-scheduled-coupons
 // Called by Vercel Cron hourly — handles three jobs:
 //   1. Scheduled initial sends (scheduled_send_at has passed, email_sent_at is null)
 //   2. Reminder 1 — 30 days after email_sent_at, if unredeemed
-//   3. Reminder 2 — 60 days after email_sent_at, if unredeemed
+//   3. Reminder 2 — 60 days after email_sent_at, if unredeemed ("expiring soon" email)
+//
+// Every send goes through sendCouponEmail, so the cron obeys the same
+// eligibility rules as the admin modal (no reminders for expired, inactive or
+// fully redeemed coupons), shares its duplicate-send guard, and never changes
+// a coupon's expiration. email_sent_at is the FIRST initial send — resends no
+// longer overwrite it, so the reminder schedule doesn't reset.
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
   if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -14,7 +20,7 @@ export async function GET(req: NextRequest) {
   }
 
   const now = new Date();
-  const results = { scheduled: 0, reminder1: 0, reminder2: 0, failed: 0 };
+  const results = { scheduled: 0, reminder1: 0, reminder2: 0, skipped: 0, failed: 0 };
 
   // ── 1. Scheduled initial sends ──────────────────────────────────────────────
   const { data: scheduled } = await supabaseAdmin
@@ -27,23 +33,10 @@ export async function GET(req: NextRequest) {
     .lte("scheduled_send_at", now.toISOString());
 
   for (const c of scheduled ?? []) {
-    const discountLabel = buildDiscountLabel(c);
-    try {
-      await sendCustomerCouponEmail({
-        customerEmail: c.customer_email!,
-        couponCode: c.code,
-        purpose: c.coupon_purpose!,
-        discountLabel,
-        expiresAt: c.ends_at ? new Date(c.ends_at) : null,
-      });
-      await supabaseAdmin
-        .from("coupon_campaigns")
-        .update({ email_sent_at: now.toISOString() })
-        .eq("id", c.id);
-      results.scheduled++;
-    } catch {
-      results.failed++;
-    }
+    const r = await sendCouponEmail(c.id, "initial", { actor: "cron", source: "cron", now });
+    if (r.ok) results.scheduled++;
+    else if (r.status === 409) results.skipped++;
+    else results.failed++;
   }
 
   // ── Helper: get redeemed campaign IDs ──────────────────────────────────────
@@ -72,22 +65,10 @@ export async function GET(req: NextRequest) {
     const redeemed = await getRedeemedIds(r1Candidates.map((c) => c.id));
     for (const c of r1Candidates) {
       if (redeemed.has(c.id)) continue;
-      try {
-        await sendCustomerCouponReminderEmail({
-          customerEmail: c.customer_email!,
-          couponCode: c.code,
-          discountLabel: buildDiscountLabel(c),
-          expiresAt: new Date(c.ends_at!),
-          reminderNumber: 1,
-        });
-        await supabaseAdmin
-          .from("coupon_campaigns")
-          .update({ reminder1_sent_at: now.toISOString() })
-          .eq("id", c.id);
-        results.reminder1++;
-      } catch {
-        results.failed++;
-      }
+      const r = await sendCouponEmail(c.id, "reminder", { actor: "cron", source: "cron", now });
+      if (r.ok) results.reminder1++;
+      else if (r.status === 409) results.skipped++;
+      else results.failed++;
     }
   }
 
@@ -107,33 +88,12 @@ export async function GET(req: NextRequest) {
     const redeemed = await getRedeemedIds(r2Candidates.map((c) => c.id));
     for (const c of r2Candidates) {
       if (redeemed.has(c.id)) continue;
-      try {
-        await sendCustomerCouponReminderEmail({
-          customerEmail: c.customer_email!,
-          couponCode: c.code,
-          discountLabel: buildDiscountLabel(c),
-          expiresAt: new Date(c.ends_at!),
-          reminderNumber: 2,
-        });
-        await supabaseAdmin
-          .from("coupon_campaigns")
-          .update({ reminder2_sent_at: now.toISOString() })
-          .eq("id", c.id);
-        results.reminder2++;
-      } catch {
-        results.failed++;
-      }
+      const r = await sendCouponEmail(c.id, "expiring_soon", { actor: "cron", source: "cron", now });
+      if (r.ok) results.reminder2++;
+      else if (r.status === 409) results.skipped++;
+      else results.failed++;
     }
   }
 
   return NextResponse.json(results);
-}
-
-function buildDiscountLabel(c: {
-  discount_type: string;
-  discount_value: number | null;
-}): string {
-  if (c.discount_type === "tiered") return "$10/$20 off";
-  if (c.discount_type === "percent") return `${c.discount_value}% off`;
-  return `$${c.discount_value} off`;
 }

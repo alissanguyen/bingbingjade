@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { normalizeEmail } from "@/lib/discount";
+import { CouponLimitError, normalizeEmail, recordCampaignRedemption } from "@/lib/discount";
+import { loadCouponWithUsage } from "@/lib/coupon-lifecycle";
+import { formatCouponDate, getCouponEffectiveStatus } from "@/lib/coupon-status";
 
 /**
  * POST /api/admin/coupons/redeem
@@ -48,6 +50,12 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
+    if (subscriber.welcome_coupon_expires_at && new Date(subscriber.welcome_coupon_expires_at) < new Date()) {
+      return NextResponse.json(
+        { error: `This welcome coupon expired on ${formatCouponDate(subscriber.welcome_coupon_expires_at)}.` },
+        { status: 409 }
+      );
+    }
     const now = new Date().toISOString();
     await supabaseAdmin
       .from("email_subscribers")
@@ -75,25 +83,41 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (campaign) {
-    const { data: redemption, error: insertErr } = await supabaseAdmin
-      .from("coupon_redemptions")
-      .insert({
-        campaign_id: campaign.id,
-        customer_email: email,
-        discount_amount_cents: 0, // unknown for manual — admin can note separately
-        status: "confirmed",
-        ...(orderRef ? { order_id: null } : {}),
-      })
-      .select("id")
-      .single();
+    // Same eligibility rules as checkout (lib/coupon-status): an expired,
+    // inactive, not-yet-started or used-up coupon can't be marked as used.
+    const coupon = await loadCouponWithUsage(campaign.id);
+    const status = coupon ? getCouponEffectiveStatus(coupon) : "inactive";
+    if (status !== "active") {
+      const why =
+        status === "expired" ? `it expired on ${formatCouponDate(coupon!.ends_at!)}`
+        : status === "redeemed" ? "it has already been fully redeemed"
+        : status === "scheduled" ? `it isn't valid until ${formatCouponDate(coupon!.starts_at!)}`
+        : "it has been deactivated";
+      return NextResponse.json({ error: `"${campaign.code}" can't be redeemed — ${why}.` }, { status: 409 });
+    }
 
-    if (insertErr) {
-      return NextResponse.json({ error: insertErr.message }, { status: 500 });
+    let redemptionId: string | null;
+    try {
+      // Locks the campaign row so two simultaneous redemptions can't both
+      // squeeze under the usage limit.
+      redemptionId = await recordCampaignRedemption({
+        campaignId: campaign.id,
+        customerEmail: email,
+        customerId: null,
+        orderId: null,
+        discountAmountCents: 0, // unknown for manual — admin can note separately
+        enforceLimits: true,
+      });
+    } catch (err) {
+      if (err instanceof CouponLimitError) {
+        return NextResponse.json({ error: err.message }, { status: 409 });
+      }
+      return NextResponse.json({ error: (err as Error).message }, { status: 500 });
     }
 
     return NextResponse.json({
       type: "campaign",
-      detail: `Campaign "${campaign.name}" (${campaign.code}) redeemed for ${email}. Redemption ID: ${redemption.id}`,
+      detail: `Campaign "${campaign.name}" (${campaign.code}) redeemed for ${email}${orderRef ? ` (${orderRef})` : ""}. Redemption ID: ${redemptionId}`,
     });
   }
 

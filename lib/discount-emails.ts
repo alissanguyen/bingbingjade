@@ -4,6 +4,7 @@
  */
 
 import { Resend } from "resend";
+import { formatCouponDate } from "./coupon-status";
 
 function getSiteUrl() {
   return (
@@ -352,13 +353,9 @@ export function buildCustomerCouponHtml(params: {
       : purpose === "giveaway"
       ? `We&rsquo;re so happy to share this with you. Here&rsquo;s your personal coupon &mdash; a little something we hope you&rsquo;ll enjoy. Use it whenever you&rsquo;re ready; there&rsquo;s no rush.`
       : `We noticed it&rsquo;s been a while since your last visit, and we&rsquo;ve been thinking of you. Here&rsquo;s a personal discount code to welcome you back &mdash; we&rsquo;d love to have you shop with us again.`;
-  const expiryStr = expiresAt
-    ? expiresAt.toLocaleDateString("en-US", {
-        month: "long",
-        day: "numeric",
-        year: "numeric"
-      })
-    : null;
+  // Always the coupon's persisted ends_at, shown in the business timezone.
+  // No expiration date → no "Valid until" line.
+  const expiryStr = expiresAt ? formatCouponDate(expiresAt) : null;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -462,6 +459,24 @@ export function buildCustomerCouponHtml(params: {
 </html>`;
 }
 
+export function customerCouponSubject(
+  purpose: "thank_you" | "retention" | "giveaway",
+  couponCode: string,
+  discountLabel: string
+): string {
+  return purpose === "thank_you"
+    ? `A thank-you gift from BingBing Jade: ${couponCode}`
+    : purpose === "giveaway"
+    ? `Your ${discountLabel} gift from BingBing Jade`
+    : `We miss you — here's ${discountLabel} on us: ${couponCode}`;
+}
+
+export function customerCouponReminderSubject(reminderNumber: 1 | 2): string {
+  return reminderNumber === 2
+    ? `Last chance — your BingBing Jade coupon expires soon`
+    : `Your BingBing Jade coupon is still valid`;
+}
+
 /**
  * Sent by admin when issuing a personal coupon to a specific customer.
  * Purpose: "thank_you" (Thank You Note) or "retention" (We Miss You).
@@ -493,12 +508,7 @@ export async function sendCustomerCouponEmail(params: {
     expiresAt
   });
 
-  const subject =
-    purpose === "thank_you"
-      ? `A thank-you gift from BingBing Jade: ${couponCode}`
-      : purpose === "giveaway"
-      ? `Your ${discountLabel} gift from BingBing Jade`
-      : `We miss you — here's ${discountLabel} on us: ${couponCode}`;
+  const subject = customerCouponSubject(purpose, couponCode, discountLabel);
 
   try {
     await resend.emails.send({
@@ -523,16 +533,13 @@ export async function sendCustomerCouponEmail(params: {
 export function buildCustomerCouponReminderHtml(params: {
   couponCode: string;
   discountLabel: string;
-  expiresAt: Date;
+  /** The coupon's persisted ends_at. Null = no expiration date (line omitted). */
+  expiresAt: Date | null;
   reminderNumber: 1 | 2;
 }): string {
   const siteUrl = getSiteUrl();
   const { couponCode, discountLabel, expiresAt, reminderNumber } = params;
-  const expiryStr = expiresAt.toLocaleDateString("en-US", {
-    month: "long",
-    day: "numeric",
-    year: "numeric"
-  });
+  const expiryStr = expiresAt ? formatCouponDate(expiresAt) : null;
 
   const isLast = reminderNumber === 2;
   const eyebrowText = isLast
@@ -546,7 +553,9 @@ export function buildCustomerCouponReminderHtml(params: {
     ? "Your coupon<br>expires soon"
     : "Your coupon is<br>still waiting for you";
   const bodyText = isLast
-    ? `Your personal discount code expires on <strong>${expiryStr}</strong>. Don&rsquo;t let it go to waste! Browse our collection and use it before it expires.`
+    ? expiryStr
+      ? `Your personal discount code expires on <strong>${expiryStr}</strong>. Don&rsquo;t let it go to waste! Browse our collection and use it before it expires.`
+      : `Your personal discount code is still waiting for you. Don&rsquo;t let it go to waste! Browse our collection and put it to good use.`
     : `We sent you a personal discount a little while ago, and we noticed you haven&rsquo;t had a chance to use it yet. It&rsquo;s still valid and waiting for you &mdash; we&rsquo;d love to have you back.`;
   const boxBg = isLast ? "#fffbeb" : "#f0fdf4";
   const boxBorder = isLast ? "#fde68a" : "#bbf7d0";
@@ -615,7 +624,7 @@ export function buildCustomerCouponReminderHtml(params: {
                   <p style="margin:0 0 12px;font-size:11px;font-weight:700;letter-spacing:0.22em;text-transform:uppercase;color:${boxEyebrowColor};">Your Personal Coupon</p>
                   <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:44px;font-weight:800;color:${boxCodeColor};letter-spacing:0.22em;">${couponCode}</p>
                   <p style="margin:14px 0 0;font-size:17px;font-weight:700;color:${boxCodeColor};">${discountLabel}</p>
-                  <p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Expires ${expiryStr}</p>
+                  ${expiryStr ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Expires ${expiryStr}</p>` : ""}
                 </td>
               </tr>
             </table>
@@ -664,7 +673,7 @@ export async function sendCustomerCouponReminderEmail(params: {
   customerEmail: string;
   couponCode: string;
   discountLabel: string;
-  expiresAt: Date;
+  expiresAt: Date | null;
   reminderNumber: 1 | 2;
 }): Promise<void> {
   const resend = getResend();
@@ -678,10 +687,7 @@ export async function sendCustomerCouponReminderEmail(params: {
     expiresAt,
     reminderNumber
   } = params;
-  const isLast = reminderNumber === 2;
-  const subject = isLast
-    ? `Last chance — your BingBing Jade coupon expires soon`
-    : `Your BingBing Jade coupon is still valid`;
+  const subject = customerCouponReminderSubject(reminderNumber);
   const html = buildCustomerCouponReminderHtml({
     couponCode,
     discountLabel,

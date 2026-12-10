@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendCustomerCouponEmail } from "@/lib/discount-emails";
+import { logAudit } from "@/lib/audit";
+import {
+  COUPON_AUDIT_ENTITY,
+  couponDiscountLabel,
+  defaultCustomerCouponExpiry,
+  getRedemptionCounts,
+} from "@/lib/coupon-lifecycle";
 
 // GET /api/admin/coupons — list all campaigns with redemption counts
 export async function GET(req: NextRequest) {
@@ -17,21 +24,8 @@ export async function GET(req: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  // Fetch redemption counts for each campaign
-  const ids = (campaigns ?? []).map((c) => c.id);
-  const counts: Record<string, number> = {};
-
-  if (ids.length > 0) {
-    const { data: redemptions } = await supabaseAdmin
-      .from("coupon_redemptions")
-      .select("campaign_id")
-      .in("campaign_id", ids)
-      .neq("status", "cancelled");
-
-    (redemptions ?? []).forEach((r) => {
-      counts[r.campaign_id] = (counts[r.campaign_id] ?? 0) + 1;
-    });
-  }
+  // Live redemption counts — the effective status (lib/coupon-status) needs them
+  const counts = await getRedemptionCounts((campaigns ?? []).map((c) => c.id));
 
   return NextResponse.json(
     (campaigns ?? []).map((c) => ({ ...c, redemption_count: counts[c.id] ?? 0 }))
@@ -79,9 +73,11 @@ export async function POST(req: NextRequest) {
   const scheduledSendAt = body.scheduled_send_at || null;
   const isFutureSchedule = scheduledSendAt && new Date(scheduledSendAt) > new Date();
 
-  // Customer coupons expire in 3 months — unless never_expires is set (e.g. giveaways)
+  // Customer coupons expire 90 days after creation — unless never_expires is set
+  // (e.g. giveaways). This is the ONLY place a default expiration is assigned;
+  // later it changes only through an explicit admin edit (PATCH, audited).
   const endsAt = customerEmail && !body.never_expires
-    ? new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString()
+    ? defaultCustomerCouponExpiry()
     : (body.ends_at || null);
 
   const { data, error } = await supabaseAdmin
@@ -113,18 +109,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  // Record the ORIGINAL expiration, so any later change can be compared against it.
+  await logAudit({
+    actorUserId: "admin",
+    action: "coupon.created",
+    entityType: COUPON_AUDIT_ENTITY,
+    entityId: data.id,
+    newValue: { ends_at: data.ends_at, active: data.active, starts_at: data.starts_at },
+    metadata: { code, customer_email: customerEmail, purpose: couponPurpose },
+  });
+
   // Send email — immediately or via Resend's native scheduledAt if a future time was given.
   // Store email_sent_at = scheduledAt for future sends (so admin sees when it's queued for),
   // or email_sent_at = now for immediate sends.
   if (customerEmail && couponPurpose && data) {
-    const discountType = body.discount_type!;
-    const discountValue = body.discount_value;
-    const discountLabel =
-      discountType === "tiered"
-        ? "$10/$20 off"
-        : discountType === "percent"
-        ? `${discountValue}% off`
-        : `$${discountValue} off`;
+    const discountLabel = couponDiscountLabel({
+      discount_type: body.discount_type!,
+      discount_value: body.discount_value ?? null,
+    });
 
     const endsAtDate = endsAt ? new Date(endsAt) : null;
     // For future schedules, record the scheduled time; for immediate, record now.
@@ -139,12 +141,21 @@ export async function POST(req: NextRequest) {
       expiresAt: endsAtDate,
       scheduledAt: isFutureSchedule ? scheduledSendAt : null,
     })
-      .then(() =>
-        supabaseAdmin
+      .then(async () => {
+        // Delivery tracking only — never ends_at.
+        await supabaseAdmin
           .from("coupon_campaigns")
-          .update({ email_sent_at: emailSentAt })
-          .eq("id", data.id)
-      )
+          .update({ email_sent_at: emailSentAt, last_email_sent_at: emailSentAt, last_email_type: "initial" })
+          .eq("id", data.id);
+        await logAudit({
+          actorUserId: "admin",
+          action: "coupon.email_sent",
+          entityType: COUPON_AUDIT_ENTITY,
+          entityId: data.id,
+          newValue: { type: "initial", sent_at: emailSentAt },
+          metadata: { code, to: customerEmail, source: "create", scheduled: !!isFutureSchedule, ends_at_shown: endsAt },
+        });
+      })
       .catch((err) => console.error("[coupons] Failed to send customer coupon email:", err));
   }
 

@@ -1,7 +1,18 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { EmailPreviewModal } from "@/app/custom-emails-admin/EmailPreviewModal";
+import {
+  COUPON_FILTERS,
+  describeExpiry,
+  formatCouponDateShort,
+  getCouponEffectiveStatus,
+  isExpiringSoon,
+  matchesCouponFilter,
+  type CouponEmailType,
+  type CouponFilter,
+} from "@/lib/coupon-status";
+import { EditExpirationModal, SendEmailModal, StatusBadge } from "./CouponLifecycleModals";
 
 export type Campaign = {
   id: string;
@@ -21,7 +32,14 @@ export type Campaign = {
   redemption_count: number;
   customer_email: string | null;
   coupon_purpose: "thank_you" | "retention" | "giveaway" | null;
+  /** First time the initial email went out (never overwritten by resends). */
   email_sent_at: string | null;
+  last_email_sent_at?: string | null;
+  last_email_type?: CouponEmailType | null;
+  reminder1_sent_at?: string | null;
+  reminder2_sent_at?: string | null;
+  reminder_email_count?: number | null;
+  expiring_soon_email_count?: number | null;
 };
 
 type CustomerResult = {
@@ -30,9 +48,8 @@ type CustomerResult = {
   customer_email: string;
 };
 
-function fmt(iso: string) {
-  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
+// Business-timezone date (same as checkout, emails and the edit modal).
+const fmt = formatCouponDateShort;
 
 function fmtDateTime(iso: string) {
   return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
@@ -192,8 +209,28 @@ function CustomerSearchField({
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign[] }) {
+export function CouponsAdminClient({ campaigns: initial, serverNow }: { campaigns: Campaign[]; serverNow: string }) {
   const [campaigns, setCampaigns] = useState(initial);
+  // Status is time-dependent. Start from the server's clock (identical first
+  // render on server and client), then follow the browser clock for display.
+  // Authoritative checks (checkout, sending) always run on the server.
+  const [now, setNow] = useState(() => new Date(serverNow));
+  useEffect(() => {
+    setNow(new Date());
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const [filter, setFilter] = useState<CouponFilter>("all");
+  const [editTarget, setEditTarget] = useState<Campaign | null>(null);
+  const filterCounts = useMemo(() => {
+    const out = {} as Record<CouponFilter, number>;
+    for (const f of COUPON_FILTERS) out[f.id] = campaigns.filter((c) => matchesCouponFilter(c, f.id, now)).length;
+    return out;
+  }, [campaigns, now]);
+  const visibleCampaigns = useMemo(
+    () => campaigns.filter((c) => matchesCouponFilter(c, filter, now)),
+    [campaigns, filter, now],
+  );
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
@@ -215,58 +252,10 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [resendTarget, setResendTarget] = useState<Campaign | null>(null);
-  const [resendSending, setResendSending] = useState<string | null>(null); // type being sent
-  const [resendPreviewing, setResendPreviewing] = useState<string | null>(null); // type being previewed
 
   function showToast(msg: string) {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
-  }
-
-  async function sendResend(type: string) {
-    if (!resendTarget) return;
-    setResendSending(type);
-    try {
-      const res = await fetch(`/api/admin/coupons/${resendTarget.id}/resend`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type }),
-      });
-      if (res.ok) {
-        const { email_sent_at } = await res.json();
-        setCampaigns((prev) => prev.map((c) => c.id === resendTarget!.id ? { ...c, email_sent_at } : c));
-        showToast(`Email sent to ${resendTarget.customer_email}`);
-        setResendTarget(null);
-      } else {
-        const { error } = await res.json().catch(() => ({ error: "Failed to send." }));
-        showToast(`Error: ${error}`);
-      }
-    } finally {
-      setResendSending(null);
-    }
-  }
-
-  async function previewResend(type: string) {
-    if (!resendTarget) return;
-    setResendPreviewing(type);
-    try {
-      const reminderNumber = type === "reminder1" ? 1 : type === "reminder2" ? 2 : null;
-      const res = await fetch("/api/admin/coupons/preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          purpose: resendTarget.coupon_purpose,
-          discount_type: resendTarget.discount_type === "tiered" ? "fixed" : resendTarget.discount_type,
-          discount_value: resendTarget.discount_value,
-          coupon_code: resendTarget.code,
-          reminder_number: reminderNumber,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) setPreviewHtml(data.html);
-    } finally {
-      setResendPreviewing(null);
-    }
   }
 
   async function toggleActive(campaign: Campaign) {
@@ -841,55 +830,33 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
         </form>
       )}
 
-      {/* Resend email picker modal */}
+      {/* Send email modal — eligibility enforced here and on the server */}
       {resendTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40">
-          <div className="w-full max-w-sm bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Send Email</h2>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">{resendTarget.customer_email}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setResendTarget(null)}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-lg leading-none mt-0.5"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="space-y-2">
-              {([
-                { type: "initial", label: "Initial email", desc: resendTarget.coupon_purpose === "thank_you" ? "Thank you + coupon code" : resendTarget.coupon_purpose === "giveaway" ? "Giveaway winner + coupon code" : "Retention + coupon code" },
-                { type: "reminder1", label: "Reminder", desc: "Gentle nudge — coupon still valid" },
-                { type: "reminder2", label: "Expiring soon", desc: "Last chance — expires soon" },
-              ] as const).map(({ type, label, desc }) => (
-                <div key={type} className="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2.5">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{label}</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500">{desc}</p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={resendPreviewing === type}
-                    onClick={() => previewResend(type)}
-                    className="text-xs px-2.5 py-1.5 rounded-md border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50 transition-colors shrink-0"
-                  >
-                    {resendPreviewing === type ? "…" : "Preview"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!!resendSending}
-                    onClick={() => sendResend(type)}
-                    className="text-xs px-2.5 py-1.5 rounded-md bg-violet-600 hover:bg-violet-700 text-white disabled:opacity-50 transition-colors shrink-0"
-                  >
-                    {resendSending === type ? "Sending…" : "Send"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <SendEmailModal
+          coupon={resendTarget}
+          now={now}
+          onClose={() => setResendTarget(null)}
+          onPreview={setPreviewHtml}
+          onSent={(patch, message) => {
+            setCampaigns((prev) => prev.map((c) => (c.id === resendTarget.id ? { ...c, ...patch } : c)));
+            showToast(message);
+            setResendTarget(null);
+          }}
+        />
+      )}
+
+      {/* Edit expiration modal */}
+      {editTarget && (
+        <EditExpirationModal
+          coupon={editTarget}
+          now={now}
+          onClose={() => setEditTarget(null)}
+          onSaved={(updated) => {
+            setCampaigns((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ends_at: updated.ends_at } : c)));
+            showToast(updated.ends_at ? `Expiration set to ${fmt(updated.ends_at)}` : "Expiration removed");
+            setEditTarget(null);
+          }}
+        />
       )}
 
       {/* Campaigns table */}
@@ -897,8 +864,31 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
         <EmailPreviewModal html={previewHtml} onClose={() => setPreviewHtml(null)} maxWidth="max-w-5xl" />
       )}
 
+      {campaigns.length > 0 && (
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter coupons">
+          {COUPON_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === f.id}
+              onClick={() => setFilter(f.id)}
+              className={`text-xs font-medium px-3 py-1.5 rounded-full border transition-colors ${
+                filter === f.id
+                  ? "border-gray-900 bg-gray-900 text-white dark:border-gray-100 dark:bg-gray-100 dark:text-gray-900"
+                  : "border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800"
+              }`}
+            >
+              {f.label} <span className="opacity-60 tabular-nums">{filterCounts[f.id]}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {campaigns.length === 0 ? (
         <p className="text-sm text-gray-400 dark:text-gray-500">No campaigns yet.</p>
+      ) : visibleCampaigns.length === 0 ? (
+        <p className="text-sm text-gray-400 dark:text-gray-500">No coupons match this filter.</p>
       ) : (
         <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 overflow-hidden">
           <div className="overflow-x-auto">
@@ -914,8 +904,11 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-              {campaigns.map((c) => (
-                <tr key={c.id} className={c.active ? "" : "opacity-50"}>
+              {visibleCampaigns.map((c) => {
+                const status = getCouponEffectiveStatus(c, now);
+                const soon = isExpiringSoon(c, now);
+                return (
+                <tr key={c.id} className={status === "active" || status === "scheduled" ? "" : "opacity-60"}>
                   <td className="px-5 py-4">
                     <span className="font-mono font-semibold text-gray-900 dark:text-gray-100">{c.code}</span>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{c.name}</p>
@@ -961,6 +954,11 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
                   <td className="px-4 py-4 text-xs text-gray-500 dark:text-gray-400">
                     {c.starts_at ? fmt(c.starts_at) : "—"}{" "}→{" "}
                     {c.ends_at ? fmt(c.ends_at) : "No expiry"}
+                    {c.ends_at && (status === "active" || status === "expired" || status === "scheduled") && (
+                      <p className={`mt-0.5 ${soon ? "text-amber-600 dark:text-amber-400 font-medium" : status === "expired" ? "text-red-600/70 dark:text-red-400/70" : "text-gray-400 dark:text-gray-500"}`}>
+                        {describeExpiry(c.ends_at, now)}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-4 text-center text-gray-700 dark:text-gray-300">
                     {c.redemption_count}
@@ -969,9 +967,7 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
                     )}
                   </td>
                   <td className="px-4 py-4 text-center">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${c.active ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400" : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"}`}>
-                      {c.active ? "Active" : "Inactive"}
-                    </span>
+                    <StatusBadge status={status} />
                   </td>
                   <td className="px-4 py-4 text-right">
                     <div className="flex flex-col items-end gap-1.5">
@@ -981,6 +977,13 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
                         className="text-xs text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
                       >
                         {c.active ? "Deactivate" : "Activate"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditTarget(c)}
+                        className="text-xs text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-100 transition-colors"
+                      >
+                        Edit
                       </button>
                       {c.customer_email && c.coupon_purpose && (
                         <button
@@ -994,7 +997,8 @@ export function CouponsAdminClient({ campaigns: initial }: { campaigns: Campaign
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           </div>

@@ -11,6 +11,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { getRedemptionCounts } from "@/lib/coupon-lifecycle";
+import { isCouponRedeemable } from "@/lib/coupon-status";
 import { normalizeEmail } from "@/lib/discount";
 
 export async function GET(req: NextRequest) {
@@ -52,16 +54,23 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // ── 2. Active campaign coupons ────────────────────────────────────────────────
+  // ── 2. Redeemable campaign coupons ────────────────────────────────────────────
+  // The DB filter is a cheap pre-filter; isCouponRedeemable (lib/coupon-status)
+  // is the authority — it also applies the global usage limit.
   const now = new Date().toISOString();
-  const { data: campaigns } = await supabaseAdmin
+  const { data: candidates } = await supabaseAdmin
     .from("coupon_campaigns")
-    .select("id, code, name, discount_type, discount_value, max_redemptions_per_customer, ends_at")
+    .select("id, code, name, discount_type, discount_value, max_redemptions_per_customer, max_total_redemptions, active, starts_at, ends_at")
     .eq("active", true)
     .or(`starts_at.is.null,starts_at.lte.${now}`)
     .or(`ends_at.is.null,ends_at.gte.${now}`);
 
-  if (campaigns && campaigns.length > 0) {
+  const totals = await getRedemptionCounts((candidates ?? []).map((c) => c.id));
+  const campaigns = (candidates ?? []).filter((c) =>
+    isCouponRedeemable({ ...c, redemption_count: totals[c.id] ?? 0 })
+  );
+
+  if (campaigns.length > 0) {
     const campaignIds = campaigns.map((c) => c.id);
 
     const { data: redemptions } = await supabaseAdmin

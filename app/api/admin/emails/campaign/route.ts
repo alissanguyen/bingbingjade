@@ -7,6 +7,7 @@ import { sendBulkSubscriberEmail } from "@/lib/discount-emails";
 import { buildCampaignEmailHtml } from "@/lib/campaign-email";
 import type { CampaignEmailEventProduct } from "@/lib/campaign-email";
 import type { EmailProduct } from "@/lib/product-email";
+import { endOfBusinessDay } from "@/lib/coupon-status";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 
@@ -236,7 +237,16 @@ export async function POST(req: NextRequest) {
     let endsAt: string | null = null;
     if (body.expiryDate) {
       const parsed = new Date(body.expiryDate);
-      if (!isNaN(parsed.getTime())) endsAt = parsed.toISOString();
+      if (!isNaN(parsed.getTime())) {
+        // A date with no time ("December 11, 2026") means valid through the end
+        // of that day in the business timezone — not midnight at its start.
+        const hasTime = /\d:\d/.test(body.expiryDate);
+        endsAt = hasTime
+          ? parsed.toISOString()
+          : endOfBusinessDay(
+              `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`
+            );
+      }
     }
 
     const { error: couponError } = await supabaseAdmin

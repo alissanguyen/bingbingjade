@@ -22,6 +22,7 @@ const mockChain = vi.hoisted(() => ({
   maybeSingle: vi.fn(),
   single: vi.fn(),
   in: vi.fn(),
+  rpc: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase-admin", () => ({
@@ -64,6 +65,7 @@ function resetMocks() {
   // Terminal methods resolve to null by default (safe no-op)
   mockChain.maybeSingle.mockResolvedValue({ data: null, error: null });
   mockChain.single.mockResolvedValue({ data: null, error: null });
+  mockChain.rpc.mockResolvedValue({ data: null, error: null });
 }
 
 // ── computeTieredDiscountCents ─────────────────────────────────────────────────
@@ -446,7 +448,9 @@ describe("commitDiscount", () => {
   });
 
   it("inserts a coupon_redemption record for campaign discounts", async () => {
-    mockChain.single.mockResolvedValueOnce({ data: { id: "redemption-1" }, error: null });
+    // Recorded via redeem_coupon_campaign() (migration_137), which locks the
+    // campaign row; paid orders are always recorded (p_enforce_limits = false).
+    mockChain.rpc.mockResolvedValueOnce({ data: "redemption-1", error: null });
 
     const result = await commitDiscount({
       source: "campaign",
@@ -457,7 +461,12 @@ describe("commitDiscount", () => {
       campaignId: "camp-xyz",
     });
 
-    expect(mockChain.insert).toHaveBeenCalled();
+    expect(mockChain.rpc).toHaveBeenCalledWith("redeem_coupon_campaign", expect.objectContaining({
+      p_campaign_id: "camp-xyz",
+      p_customer_email: "buyer@test.com",
+      p_order_id: "order-123",
+      p_enforce_limits: false,
+    }));
     expect(result.couponRedemptionId).toBe("redemption-1");
   });
 
