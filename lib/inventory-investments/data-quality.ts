@@ -40,7 +40,39 @@ export interface EntityRef {
   id: string;
   /** Admin-entered name — untrusted text, display only. */
   name: string;
+  /** How many affected items this entry stands for (item-level issues grouped by batch). */
+  count?: number;
 }
+
+export interface IssueFix {
+  /** What to do, in plain words. */
+  fix: string;
+  /** Where to do it when it isn't per-entity (entity links cover the rest). */
+  action?: { label: string; href: string };
+  /** Appended to entity links, e.g. "#allocation". */
+  anchor?: string;
+  /** Nothing to fix: shown as a note, not counted as an issue. */
+  informational?: boolean;
+}
+
+/** How each issue is resolved. Every issue has a concrete fix or is marked informational. */
+export const ISSUE_FIXES: Record<DataQualityIssueId, IssueFix> = {
+  missing_acquisition_cost: { fix: "Open each item and enter its purchase price (or actual USD cost)." },
+  unallocated_supplier_cost: { fix: "Open each batch → Cost Allocation → Preview allocation → Apply. Items without a price get an estimated share; you can refine them later.", anchor: "#allocation" },
+  unlinked_inventory: { fix: "Open the batch and use Link product on each item once its listing exists. Until then, giving items a planned retail price keeps projections complete." },
+  unlisted_inventory: { fix: "Publish the linked product (Products → edit → Publish), or unlink it if it isn't meant for sale." },
+  missing_retail_price: { fix: "Link the item to a priced product, or set a planned retail price: on the batch page select the items → Planned retail $ → Apply. Linking unlinked items fixes both warnings." },
+  missing_purchase_date: { fix: "Open the batch or item → Edit → set the purchase date." },
+  missing_received_date: { fix: "Open the batch → Edit → set the received date." },
+  estimated_listing_date: { fix: "Nothing to do: these products were published before publish times were recorded, so the creation date is used. New listings are recorded exactly.", informational: true },
+  incomplete_order_attribution: { fix: "Run a Stripe sync first; unsynced fees then resolve on their own. A partial refund issued without a product/shipping split can't be split exactly — it's treated conservatively and needs no action if the amount is right.", action: { label: "Open Sales & Tax Reports → Sync", href: "/sales-tax-reports" } },
+  missing_exchange_rate: { fix: "Open each item and enter the exchange rate used at purchase (or an actual USD cost)." },
+  missing_selling_expense: { fix: "If shipping/packaging will cost something, set it: on the batch page select items → Expense $ → Apply. Leave $0 if intentional." },
+  unrecorded_trip_expenses: { fix: "Open the trip → Travel & Sourcing Expenses → add flights, hotels, etc. If the trip really had no travel cost, this can be ignored." },
+  unrecorded_items: { fix: "Open the batch → Cost Allocation → Create missing items (placeholders you can fill in later), or add the real items with + Add several.", anchor: "#allocation" },
+  provisional_cost_allocation: { fix: "Open the batch → Cost Allocation → Preview: items marked \"estimated\" need a planned retail or reference price. Then re-apply and Finalize.", anchor: "#allocation" },
+  sales_data_sync: { fix: "Run a Stripe sync; this clears once the records arrive.", action: { label: "Open Sales & Tax Reports → Sync", href: "/sales-tax-reports" } },
+};
 
 export interface DataQualityIssue {
   id: DataQualityIssueId;
@@ -57,6 +89,7 @@ export interface DataQualityIssue {
    * it affects (thresholds below). Immaterial issues are still listed.
    */
   material: boolean;
+  fix: IssueFix;
 }
 
 export interface DataQualityReport {
@@ -66,7 +99,17 @@ export interface DataQualityReport {
 
 const ref = (i: InvestmentSummary): EntityRef => ({ type: i.method === "individual" ? "item" : "batch", id: i.id, name: i.name });
 const itemRef = (i: ComputedItem): EntityRef => (i.batchId ? { type: "batch", id: i.batchId, name: i.name } : { type: "item", id: i.id, name: i.name });
-const uniq = (refs: EntityRef[]) => [...new Map(refs.map((r) => [`${r.type}:${r.id}`, r])).values()];
+/** Group item-level refs by batch (with counts) so lists name batches, not "Untitled item" ×N. */
+const groupRefs = (batchNames: Map<string, string>) => (refs: EntityRef[]) => {
+  const m = new Map<string, EntityRef>();
+  for (const r of refs) {
+    const k = `${r.type}:${r.id}`;
+    const cur = m.get(k);
+    if (cur) cur.count = (cur.count ?? 1) + 1;
+    else m.set(k, { ...r, name: r.type === "batch" ? batchNames.get(r.id) ?? r.name : r.name, count: 1 });
+  }
+  return [...m.values()].sort((a, b) => (b.count ?? 1) - (a.count ?? 1));
+};
 
 export function assessDataQuality(input: {
   investments: InvestmentSummary[];
@@ -76,8 +119,11 @@ export function assessDataQuality(input: {
 }): DataQualityReport {
   const live = input.investments.filter((i) => !i.archived && i.investmentCents > 0);
   const items = input.items.filter((i) => !i.archived);
+  const uniq = groupRefs(new Map(input.investments.filter((i) => i.method !== "individual").map((i) => [i.id, i.name])));
   const issues: DataQualityIssue[] = [];
-  const add = (x: Omit<DataQualityIssue, "material">, material: boolean) => { if (x.count > 0) issues.push({ ...x, material }); };
+  const add = (x: Omit<DataQualityIssue, "material" | "fix">, material: boolean) => {
+    if (x.count > 0) issues.push({ ...x, material: material && !ISSUE_FIXES[x.id].informational, fix: ISSUE_FIXES[x.id] });
+  };
   // Materiality denominators.
   const purchased = live.reduce((s, i) => s + i.itemsPurchased, 0);
   const soldUnits = items.filter((i) => i.status === "sold").length;
@@ -91,7 +137,7 @@ export function assessDataQuality(input: {
     id: "missing_acquisition_cost", severity: "high", title: "Items with no acquisition cost",
     message: `${noCost.length} item${noCost.length === 1 ? " has" : "s have"} no purchase price recorded.`,
     effects: ["Capital invested is understated", "Margins on these items look higher than they are"],
-    count: noCost.length, entities: uniq(noCost.map(itemRef)).slice(0, 20),
+    count: noCost.length, entities: uniq(noCost.map(itemRef)),
   }, noCost.length > 0);
 
   const unalloc = live.filter((i) => i.method === "supplier_batch" && i.unallocatedCents > 100);
@@ -110,7 +156,7 @@ export function assessDataQuality(input: {
     id: "unlinked_inventory", severity: "medium", title: "Inventory not linked to a product",
     message: `${unlinked.reduce((s, i) => s + i.itemsUnlinked, 0)} owned items aren't linked to a website product yet.`,
     effects: ["Their sales can't be attributed until linked", "Sell-through and listing completion are lower partly because of this"],
-    count: unlinked.reduce((s, i) => s + i.itemsUnlinked, 0), entities: unlinked.map(ref),
+    count: unlinked.reduce((s, i) => s + i.itemsUnlinked, 0), entities: unlinked.map((i) => ({ ...ref(i), count: i.itemsUnlinked })).sort((a, b) => b.count - a.count),
   }, share(unlinked.reduce((s, i) => s + i.itemsUnlinked, 0), purchased) > 0.05);
 
   const linkedUnlisted = items.filter((i) => i.productId && !i.historicallyListed && i.status !== "sold");
@@ -126,7 +172,7 @@ export function assessDataQuality(input: {
     id: "missing_retail_price", severity: "low", title: "Unsold items with no price",
     message: `${heldNoPrice.length} unsold item${heldNoPrice.length === 1 ? " has" : "s have"} neither a listing price nor a planned retail price.`,
     effects: ["Projected retail value and projected contribution leave these items out"],
-    count: heldNoPrice.length, entities: uniq(heldNoPrice.map(itemRef)).slice(0, 20),
+    count: heldNoPrice.length, entities: uniq(heldNoPrice.map(itemRef)),
   }, share(heldNoPrice.length, heldUnits) > 0.1);
 
   const noPurchase = live.filter((i) => !i.purchaseDate);
@@ -150,7 +196,7 @@ export function assessDataQuality(input: {
     id: "estimated_listing_date", severity: "low", title: "Estimated listing dates",
     message: `${estListing.length} item${estListing.length === 1 ? "'s" : "s'"} first-listing date is estimated (the publish time wasn't recorded).`,
     effects: ["Listing-based durations for these are approximate"],
-    count: estListing.length, entities: uniq(estListing.map(itemRef)).slice(0, 20),
+    count: estListing.length, entities: uniq(estListing.map(itemRef)),
   }, share(estListing.length, listedUnits) > 0.1);
 
   const incompleteAttr = items.filter((i) => i.incomplete && i.costBasis !== "none");
@@ -158,7 +204,7 @@ export function assessDataQuality(input: {
     id: "incomplete_order_attribution", severity: "medium", title: "Sales with incomplete financial detail",
     message: `${incompleteAttr.length} item${incompleteAttr.length === 1 ? " has" : "s have"} a sale, refund or fee that couldn't be split exactly (for example a partial refund with no product/shipping split, or an unsynced fee).`,
     effects: ["Proceeds for these are conservative estimates", "Break-even dates may be slightly off"],
-    count: incompleteAttr.length, entities: uniq(incompleteAttr.map(itemRef)).slice(0, 20),
+    count: incompleteAttr.length, entities: uniq(incompleteAttr.map(itemRef)),
   }, share(incompleteAttr.length, soldUnits) > 0.05);
 
   const noRate = items.filter((i) => i.originalAmount !== null && i.currency && i.currency !== "USD" && !i.exchangeRate);
@@ -174,7 +220,7 @@ export function assessDataQuality(input: {
     id: "missing_selling_expense", severity: "low", title: "Unsold items with $0 selling expense",
     message: `${noSelling.length} unsold item${noSelling.length === 1 ? " has" : "s have"} a $0 estimated selling expense (fine if intentional).`,
     effects: ["Projected contribution may be slightly overstated if these will cost something to ship"],
-    count: noSelling.length, entities: uniq(noSelling.map(itemRef)).slice(0, 20),
+    count: noSelling.length, entities: uniq(noSelling.map(itemRef)),
   }, share(noSelling.length, heldUnits) > 0.25);
 
   const tripsNoTravel = input.trips.filter((t) => !t.trip.archived_at && t.investmentIds.length > 0 && t.travelExpenseCents === 0);
@@ -200,7 +246,7 @@ export function assessDataQuality(input: {
     id: "unrecorded_items", severity: "medium", title: "Purchased items not yet recorded",
     message: `${missingItems.reduce((s, i) => s + i.missingItems, 0)} purchased item${missingItems.reduce((s, i) => s + i.missingItems, 0) === 1 ? " is" : "s are"} counted on a batch but not entered as inventory rows.`,
     effects: ["Item-level counts are lower than what was bought", "Their cost stays unallocated"],
-    count: missingItems.reduce((s, i) => s + i.missingItems, 0), entities: missingItems.map(ref),
+    count: missingItems.reduce((s, i) => s + i.missingItems, 0), entities: missingItems.map((i) => ({ ...ref(i), count: i.missingItems })),
   }, share(missingItems.reduce((s, i) => s + i.missingItems, 0), purchased) > 0.05);
 
   const salesWarnings = (input.salesWarnings ?? []).filter((w) => w.code !== "stripe_test_mode");

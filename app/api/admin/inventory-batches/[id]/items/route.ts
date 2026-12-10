@@ -160,6 +160,15 @@ export async function PATCH(
     }
   }
   if ("allocation_locked" in body) update.allocation_locked = body.allocation_locked === true;
+  if ("planned_retail_price_usd" in body) {
+    const raw = body.planned_retail_price_usd;
+    if (raw === null || raw === "") update.planned_retail_price_usd = null;
+    else {
+      const v = money(raw, 0);
+      if (v === null || v <= 0) return NextResponse.json({ error: "Planned retail must be a positive amount." }, { status: 400 });
+      update.planned_retail_price_usd = v;
+    }
+  }
   if (Object.keys(update).length === 0) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
   const batchId = batch_id;
 
@@ -178,7 +187,7 @@ export async function PATCH(
     .update({ ...update, updated_at: new Date().toISOString() })
     .eq("batch_id", batch_id)
     .in("id", ids)
-    .select("id, item_expense_usd, allocation_method, allocation_reference_price_usd, allocation_locked");
+    .select("id, item_expense_usd, allocation_method, allocation_reference_price_usd, allocation_locked, planned_retail_price_usd");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   await auditInventory("inventory_batch.items_bulk_updated", "inventory_batch", batch_id, before, update, { count: data?.length ?? 0 });
   return NextResponse.json({ items: data ?? [] });

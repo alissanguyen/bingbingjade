@@ -169,7 +169,7 @@ function definitionsFor(ids: MetricId[]) {
 function dqBlock(dq: DataQualityReport, entities: Record<string, SnapshotEntity>, scopeRefs?: Set<string>) {
   return dq.issues
     .map((i) => ({
-      id: i.id, severity: i.severity, title: i.title, message: i.message, effects: i.effects, count: i.count,
+      id: i.id, severity: i.severity, title: i.title, message: i.message, effects: i.effects, count: i.count, how_to_fix: i.fix.fix, informational: i.fix.informational ?? false,
       ...(i.amountCents !== undefined ? { amount_usd: usd(i.amountCents) as number } : {}),
       entity_refs: i.entities.map((e) => {
         const r = refId(e.type, e.id);

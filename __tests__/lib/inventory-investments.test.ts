@@ -913,3 +913,14 @@ describe("hybrid allocation engine", () => {
     expect(plan.items[0].sellingExpenseCents).toBe(2000);
   });
 });
+
+describe("data-quality fixes", () => {
+  it("every issue type says how to fix it (or is an explicit no-action note)", async () => {
+    const { ISSUE_FIXES } = await import("@/lib/inventory-investments/data-quality");
+    for (const [id, f] of Object.entries(ISSUE_FIXES)) {
+      expect(f.fix.length, id).toBeGreaterThan(20);
+    }
+    expect(ISSUE_FIXES.estimated_listing_date.informational).toBe(true);
+    expect(ISSUE_FIXES.unallocated_supplier_cost.anchor).toBe("#allocation");
+  });
+});

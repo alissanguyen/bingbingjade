@@ -140,6 +140,7 @@ export function InventoryBatchDetailClient({
   const [bulkExpense, setBulkExpense] = useState("");
   const [bulkMethod, setBulkMethod] = useState("");
   const [bulkRef, setBulkRef] = useState("");
+  const [bulkRetail, setBulkRetail] = useState("");
   const [showBulkAdd, setShowBulkAdd] = useState(false);
   const [bulkCerts, setBulkCerts] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -884,6 +885,10 @@ export function InventoryBatchDetailClient({
                     {Object.entries(ALLOC_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                   <button disabled={bulkBusy} onClick={() => applyBulk("allocation_method")} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
+                  <span className="text-gray-300">|</span>
+                  <span className="text-gray-500">Planned retail $</span>
+                  <input type="number" min="0" step="1" value={bulkRetail} onChange={(e) => setBulkRetail(e.target.value)} placeholder="e.g. 450" className="w-20 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-1.5 py-0.5" />
+                  <button disabled={bulkBusy || !bulkRetail} onClick={() => bulkSet({ planned_retail_price_usd: Number(bulkRetail) }, `Set planned retail price to $${bulkRetail}`)} className="text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50">Apply</button>
                   <span className="text-gray-300">|</span>
                   <span className="text-gray-500">Ref. price $</span>
                   <input type="number" min="0" step="1" value={bulkRef} onChange={(e) => setBulkRef(e.target.value)} placeholder="e.g. 400" className="w-20 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-1.5 py-0.5" />

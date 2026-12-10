@@ -116,7 +116,7 @@ export function AllocationPanel({ batchId, onChanged }: { batchId: string; onCha
   const shown = preview ?? null;
 
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4 mb-5 space-y-4">
+    <div id="allocation" className="scroll-mt-20 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4 mb-5 space-y-4">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300 flex items-center gap-2">
