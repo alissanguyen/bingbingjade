@@ -15,7 +15,7 @@ const BANNER_IMG = "https://images.unsplash.com/photo-1705931396849-93822983c1dc
 type OrderData = {
   order_number: string;
   amount_total: number | null; // cents
-  order_items: { product_name: string | null; price_usd: number; quantity: number }[];
+  order_items: { product_name: string | null; price_usd: number; quantity: number; inventory_type?: string | null }[];
   capture_status: string | null;
   source: string | null;
 };
@@ -23,7 +23,7 @@ type OrderData = {
 async function getOrderData(sessionId: string): Promise<OrderData | null> {
   const { data } = await supabaseAdmin
     .from("orders")
-    .select("order_number, amount_total, capture_status, source, order_items(product_name, price_usd, quantity)")
+    .select("order_number, amount_total, capture_status, source, order_items(product_name, price_usd, quantity, inventory_type)")
     .eq("stripe_session_id", sessionId)
     .maybeSingle();
   if (!data) return null;
@@ -54,6 +54,9 @@ export default async function CheckoutSuccessPage({
 
   const isAwaitingCapture = orderData?.capture_status === "authorized" || orderData?.capture_status === "authorization_pending";
   const isLivestreamOrder = orderData?.source === "livestream";
+  // Ship Now: confirmed now, payment held for the 24-hour change-of-mind window.
+  const isShipNowHold = isAwaitingCapture && !isLivestreamOrder && !!orderData &&
+    orderData.order_items.length > 0 && orderData.order_items.every((i) => i.inventory_type === "available_now");
 
   return (
     <div>
@@ -102,15 +105,15 @@ export default async function CheckoutSuccessPage({
           </div>
 
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-emerald-300 mb-4">
-            {isAwaitingCapture ? "Order Received ✓" : "Purchase Confirmed ✓"}
+            {isAwaitingCapture && !isShipNowHold ? "Order Received ✓" : "Purchase Confirmed ✓"}
           </p>
           <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight tracking-tight drop-shadow-lg max-w-2xl">
-            {isAwaitingCapture && !isLivestreamOrder
+            {isAwaitingCapture && !isLivestreamOrder && !isShipNowHold
               ? "Thank you — we're confirming availability."
               : "Thank you — your piece has been secured."}
           </h1>
           <p className="mt-5 text-base text-white/75 max-w-md leading-relaxed">
-            {isAwaitingCapture && isLivestreamOrder
+            {isAwaitingCapture && (isLivestreamOrder || isShipNowHold)
               ? "Your payment has been authorized and your piece is reserved for you. We'll ship it out shortly — if you need to cancel, email contact@bingbingjade.com within 24 hours and we'll release the hold at no charge."
               : isAwaitingCapture
               ? "Your payment method has been authorized but not charged. We're confirming availability with our overseas sourcing partner and will only finalize payment once the piece is secured."

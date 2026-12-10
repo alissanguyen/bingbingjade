@@ -20,6 +20,7 @@ interface OrderItem {
   price_usd: number | null;
   quantity: number;
   line_total: number | null;
+  inventory_type?: string | null;
 }
 
 interface InventoryProductOption {
@@ -906,8 +907,16 @@ export function OrderDetailClient({
     }
   }
 
+  // Ship Now: piece in hand, confirmed at checkout; payment held for the
+  // 24-hour change-of-mind window. Capture sends no customer email.
+  const isShipNowHold = order.source !== "livestream" && order.order_items.length > 0 &&
+    order.order_items.every((i) => i.inventory_type === "available_now");
+
   async function handleCapturePayment() {
-    if (!confirm("Capture payment now? This charges the customer's authorized card and begins fulfillment.")) return;
+    const captureMsg = isShipNowHold
+      ? "Capture payment now? This charges the customer's authorized card and starts fulfillment. No email is sent (the customer was already confirmed at checkout)."
+      : "Capture payment now? This charges the customer's authorized card and begins fulfillment.";
+    if (!confirm(captureMsg)) return;
     setActionLoading("capture-payment");
     try {
       const res = await fetch(`/api/admin/orders/${order.id}/capture-payment`, { method: "POST" });
@@ -924,7 +933,9 @@ export function OrderDetailClient({
   async function handleReleaseAuthorization() {
     const confirmMsg = order.source === "livestream"
       ? "Release this authorization? The order will be cancelled and the livestream piece marked cancelled — no refund is issued since nothing was charged. No email is sent to the buyer."
-      : "Release this authorization? The order will be cancelled and the customer notified — no refund is issued since nothing was charged.";
+      : isShipNowHold
+        ? "Customer cancelled? Releasing the authorization cancels the order, puts the piece back on sale and emails the customer a cancellation confirmation — nothing was charged, so there is no refund and no Stripe fee."
+        : "Release this authorization? The order will be cancelled and the customer notified — no refund is issued since nothing was charged.";
     if (!confirm(confirmMsg)) return;
     setActionLoading("release-authorization");
     try {
@@ -1225,7 +1236,7 @@ export function OrderDetailClient({
               </button>
             </div>
 
-            {/* Payment — manual-capture (Sourced for You) orders only */}
+            {/* Payment — manual-capture (authorized at checkout) orders only */}
             {order.capture_status && (() => {
               const deadlineBadge = captureDeadlineBadge(order.authorization_expires_at, order.capture_status);
               const isExpired = order.capture_status === "authorization_expired" || deadlineBadge?.label === "Expired";
@@ -1287,7 +1298,7 @@ export function OrderDetailClient({
                     disabled={!!actionLoading || !canCapture}
                     className="w-full rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2.5 text-sm font-medium transition-colors"
                   >
-                    {actionLoading === "capture-payment" ? "Capturing…" : order.source === "livestream" ? "Capture Payment (after 24h window)" : "Confirm Available & Capture Payment"}
+                    {actionLoading === "capture-payment" ? "Capturing…" : order.source === "livestream" || isShipNowHold ? "Capture Payment (after 24h window)" : "Confirm Available & Capture Payment"}
                   </button>
 
                   <button
@@ -1295,7 +1306,7 @@ export function OrderDetailClient({
                     disabled={!!actionLoading || !canRelease}
                     className="w-full rounded-lg border border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed text-red-600 dark:text-red-400 py-2.5 text-sm font-medium transition-colors"
                   >
-                    {actionLoading === "release-authorization" ? "Releasing…" : order.source === "livestream" ? "Buyer Cancelled — Release Authorization" : "Piece Unavailable — Release Authorization"}
+                    {actionLoading === "release-authorization" ? "Releasing…" : order.source === "livestream" || isShipNowHold ? "Customer Cancelled — Release Authorization" : "Piece Unavailable — Release Authorization"}
                   </button>
 
                   {isExpired && order.capture_status === "authorized" && (

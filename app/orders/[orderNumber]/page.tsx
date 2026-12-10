@@ -171,7 +171,8 @@ async function getOrder(orderNumber: string) {
         option_label,
         price_usd,
         quantity,
-        line_total
+        line_total,
+        inventory_type
       ),
       shipments (
         id,
@@ -290,6 +291,11 @@ export default async function TrackOrderPage({
   const wasNeverCharged = !!captureStatus && !["captured", "refunded", "partially_refunded"].includes(captureStatus);
   const statusSteps = getSteps(isCustom);
   const isLivestreamHold = order.source === "livestream" && isAuthorizedNotCaptured;
+  // Ship Now: piece secured and confirmed, payment held for the 24-hour
+  // change-of-mind window before an admin captures it.
+  const orderItemTypes = (order.order_items ?? []) as { inventory_type?: string | null }[];
+  const isShipNowHold = order.source !== "livestream" && isAuthorizedNotCaptured && !isAwaitingVendorConfirmation &&
+    orderItemTypes.length > 0 && orderItemTypes.every((i) => i.inventory_type === "available_now");
 
   // Partially vs. fully paid — independent of the manual-capture states above,
   // which are about an authorization hold, not a genuine partial/deposit sale.
@@ -385,6 +391,23 @@ export default async function TrackOrderPage({
               finalized after the 24-hour cancellation window. If you wish to cancel, please email{" "}
               <a href="mailto:contact@bingbingjade.com" className="text-amber-700 dark:text-amber-300 hover:underline">contact@bingbingjade.com</a>
               {" "}within 24 hours for a full refund. After 24 hours, fees may apply.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Ship Now piece secured, payment held during the 24-hour change-of-mind window */}
+      {isShipNowHold && (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-5 py-4 mb-10 flex items-start gap-3">
+          <div className="mt-0.5 w-2.5 h-2.5 rounded-full shrink-0 bg-emerald-500" />
+          <div>
+            <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Your Piece Is Secured</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">
+              Your order is confirmed. Your payment method has been
+              authorized{authorizedAmount != null ? ` for $${(authorizedAmount / 100).toFixed(2)}` : ""} and will be
+              finalized after the 24-hour cancellation window. If you need to cancel or change your order, please email{" "}
+              <a href="mailto:contact@bingbingjade.com" className="text-emerald-700 dark:text-emerald-300 hover:underline">contact@bingbingjade.com</a>
+              {" "}within 24 hours and we&apos;ll release the hold at no charge.
             </p>
           </div>
         </div>

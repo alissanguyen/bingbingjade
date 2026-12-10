@@ -742,10 +742,14 @@ Customer fills email + optional discount code + optional store-credit code in ca
       → Build line items: items + shipping + insurance + tax + transaction fee
       → If store credit applied: reserveStoreCredit() — row-locked Postgres RPC,
         atomically decrements the cached balance and writes a 'reserved' ledger row
-      → If Ship Now: capture_method defaults to automatic (charged immediately)
-        If Sourced for You: payment_intent_data.capture_method = "manual"
-          (mixing the two fulfillment types in one cart is blocked — one PaymentIntent
-          can't auto-capture part of an order while holding the rest)
+      → Every checkout uses payment_intent_data.capture_method = "manual" (authorize only):
+        Ship Now: order is confirmed immediately ("piece secured" email, worded as an
+          authorization); admin captures after the 24-hour change-of-mind window, with no
+          further email. A customer cancel = release the hold, so no Stripe fee.
+        Sourced for You: awaiting vendor confirmation; admin captures once available
+          (sends the order-confirmed email).
+          (mixing the two fulfillment types in one cart is blocked — they confirm,
+          email and fulfil differently)
       → If store credit covers the full remaining amount: skip Stripe entirely —
         finalizeProductOrder() runs synchronously (same shared logic the webhook
         uses below), reservation is redeemed immediately, customer redirects

@@ -23,8 +23,9 @@ function badgeFor(expiresAt: string | null): { label: string; color: string } {
   return { label: "Normal", color: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" };
 }
 
-// "Vendor Confirmations Requiring Action" — Sourced for You orders whose
-// payment is authorized but not yet captured, sorted by how soon the
+// "Authorized Payments to Capture or Release" — Sourced for You (awaiting
+// vendor), Ship Now and livestream orders whose payment is authorized but not
+// yet captured, sorted by how soon the
 // authorization is estimated to expire. Server-rendered, no interactivity
 // needed beyond navigating to the order.
 export function VendorConfirmationsWidget({ orders }: { orders: VendorConfirmationOrder[] }) {
@@ -32,7 +33,7 @@ export function VendorConfirmationsWidget({ orders }: { orders: VendorConfirmati
     <div className="mx-auto max-w-3xl px-6 pt-10">
       <section>
         <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-3">
-          Vendor Confirmations Requiring Action
+          Authorized Payments to Capture or Release
           {orders.length > 0 && (
             <span className="ml-2 inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-xs font-bold">
               {orders.length}
@@ -41,7 +42,7 @@ export function VendorConfirmationsWidget({ orders }: { orders: VendorConfirmati
         </h2>
 
         {orders.length === 0 ? (
-          <p className="text-sm text-gray-400 dark:text-gray-500">No authorizations awaiting vendor confirmation.</p>
+          <p className="text-sm text-gray-400 dark:text-gray-500">No authorized payments waiting.</p>
         ) : (
           <ul className="space-y-2">
             {orders.map((order) => {

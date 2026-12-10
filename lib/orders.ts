@@ -558,6 +558,7 @@ export async function finalizeProductOrder(
     sourcingRequestId, sourcingCreditAppliedCents, storeCreditId, storeCreditUsedCents, storeCreditReservationRef,
     stripeAmountCents, reservationId, reservationDepositCreditCents,
   } = params;
+  const isShipNow = isShipNowOrder(metaItems.map((i) => ({ inventory_type: i.fulfillmentType ?? null })));
 
   let customerId: string | null = null;
   if (customerEmail && resolvedCustomerName) {
@@ -667,7 +668,10 @@ export async function finalizeProductOrder(
       amount_total: amountTotalCents,
       currency,
       status: isManualCapture ? "unpaid" : "paid",
-      order_status: isManualCapture ? "awaiting_vendor_confirmation" : "order_confirmed",
+      // Ship Now pieces are already in hand — the order is confirmed right
+      // away even though payment is only authorized. Sourced for You waits
+      // for the overseas vendor to confirm availability.
+      order_status: isManualCapture && !isShipNow ? "awaiting_vendor_confirmation" : "order_confirmed",
       source: "stripe",
       shipping_address_id: shippingAddressId,
       fee_breakdown: feeBreakdown,
@@ -898,7 +902,7 @@ export async function finalizeProductOrder(
     orderNumber ? `(${orderNumber})` : "(no order number)",
     stripeSessionId ? `for session ${stripeSessionId}` : "(zero-balance / store credit)",
     "— items:", metaItems.length,
-    isManualCapture ? "— manual capture (awaiting vendor confirmation)" : "",
+    isManualCapture ? (isShipNow ? "— Ship Now, payment authorized (capture before shipping)" : "— manual capture (awaiting vendor confirmation)") : "",
     discountMeta ? `— discount: ${discountMeta.source} $${(discountMeta.amountCents / 100).toFixed(2)}` : "",
     storeCreditUsedCents > 0 ? `— store credit: $${(storeCreditUsedCents / 100).toFixed(2)}` : ""
   );
@@ -907,7 +911,7 @@ export async function finalizeProductOrder(
   if (orderNumber && resolvedCustomerName && customerEmail) {
     try {
       const emailItems = await fetchEmailItems(order.id);
-      if (isManualCapture) {
+      if (isManualCapture && !isShipNow) {
         await sendAvailabilityConfirmationEmail({
           orderNumber,
           customerName: resolvedCustomerName,
@@ -919,6 +923,9 @@ export async function finalizeProductOrder(
           shippingAddress: resolvedAddr ?? null,
         });
       } else {
+        // Ship Now authorizations get the normal "order confirmed / piece
+        // secured" email now, worded as an authorization, and NO further email
+        // when the admin later captures (see capture-payment route).
         await sendOrderConfirmationEmail({
           orderNumber,
           customerName: resolvedCustomerName,
@@ -926,6 +933,7 @@ export async function finalizeProductOrder(
           amountTotalCents,
           items: emailItems,
           shippingAddress: resolvedAddr ?? null,
+          ...(isManualCapture ? { isAuthorization: true, authorizedAmountCents: stripeAmountCents } : {}),
         });
       }
     } catch (err) {
@@ -941,6 +949,15 @@ export async function finalizeProductOrder(
   }
 
   return { orderId: order.id, orderNumber };
+}
+
+/**
+ * A Ship Now order: every item is in U.S. inventory ("available_now"). Its
+ * payment is authorized at checkout like Sourced for You, but it is confirmed
+ * immediately and the admin capture sends no further email.
+ */
+export function isShipNowOrder(items: { inventory_type?: string | null }[]): boolean {
+  return items.length > 0 && items.every((i) => i.inventory_type === "available_now");
 }
 
 // ── Confirmation email (Resend) ───────────────────────────────────────────────
@@ -961,6 +978,10 @@ export type OrderConfirmationEmailParams = {
   customerName: string;
   customerEmail: string;
   amountTotalCents: number;
+  /** Payment was authorized (held), not charged — Ship Now orders. */
+  isAuthorization?: boolean;
+  /** Amount actually held on the card (net of store credit); defaults to amountTotalCents. */
+  authorizedAmountCents?: number;
   items: EmailItem[];
   estimatedDelivery?: string | null;
   shippingAddress?: {
@@ -1038,7 +1059,7 @@ function renderShippingAddressBlock(
 export function buildOrderConfirmationHtml(params: OrderConfirmationEmailParams): { html: string; subject: string } {
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 
-  const amountFormatted = `$${(params.amountTotalCents / 100).toFixed(2)}`;
+  const amountFormatted = `$${((params.isAuthorization ? params.authorizedAmountCents ?? params.amountTotalCents : params.amountTotalCents) / 100).toFixed(2)}`;
   const trackUrl = `${siteUrl}/orders/${params.orderNumber}`;
   const orderDate = new Date().toLocaleDateString("en-US", {
     year: "numeric",
@@ -1084,9 +1105,14 @@ export function buildOrderConfirmationHtml(params: OrderConfirmationEmailParams)
         <tr>
           <td style="padding:36px 40px;">
             <p style="margin:0 0 20px;font-size:16px;color:#111827;">Hi ${firstName},</p>
-            <p style="margin:0 0 24px;font-size:15px;color:#374151;line-height:1.6;">
-              Thank you for your purchase. Your order has been confirmed and our team will personally reach out within 24&ndash;48 hours to confirm your details and coordinate shipping.
+            ${params.isAuthorization ? `<p style="margin:0 0 16px;font-size:15px;color:#374151;line-height:1.6;">
+              Thank you for your purchase. <strong>Your piece is secured</strong> and your order is confirmed &mdash; our team will personally reach out within 24&ndash;48 hours to confirm your details and coordinate shipping.
             </p>
+            <p style="margin:0 0 24px;font-size:14px;color:#374151;line-height:1.6;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px;">
+              ${amountFormatted} has been authorized on your payment method and will be finalized after the 24-hour cancellation window. If you need to cancel or change your order, email <a href="mailto:contact@bingbingjade.com" style="color:#065f46;">contact@bingbingjade.com</a> within 24 hours and we will release the hold at no charge.
+            </p>` : `<p style="margin:0 0 24px;font-size:15px;color:#374151;line-height:1.6;">
+              Thank you for your purchase. Your order has been confirmed and our team will personally reach out within 24&ndash;48 hours to confirm your details and coordinate shipping.
+            </p>`}
 
             <!-- Order number callout -->
             <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;margin-bottom:28px;">
@@ -1105,7 +1131,7 @@ export function buildOrderConfirmationHtml(params: OrderConfirmationEmailParams)
             ${itemRows}
             <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:8px;">
               <tr>
-                <td style="padding:10px 0 0;font-size:14px;font-weight:600;color:#111827;">Total paid</td>
+                <td style="padding:10px 0 0;font-size:14px;font-weight:600;color:#111827;">${params.isAuthorization ? "Total authorized" : "Total paid"}</td>
                 <td style="padding:10px 0 0;font-size:15px;font-weight:700;color:#065f46;text-align:right;">${amountFormatted}</td>
               </tr>
             </table>
@@ -1915,6 +1941,8 @@ export async function sendAuthorizationReleasedEmail(params: {
   orderNumber: string;
   customerName: string;
   customerEmail: string;
+  /** Default "piece_unavailable" (Sourced for You). "customer_cancelled" for a Ship Now change of mind. */
+  reason?: "piece_unavailable" | "customer_cancelled";
   items?: EmailItem[];
   shippingAddress?: EmailShippingAddress;
 }): Promise<void> {
@@ -1924,6 +1952,7 @@ export async function sendAuthorizationReleasedEmail(params: {
   const resend = new Resend(apiKey);
   const from = "BingBing Jade <notification@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
+  const customerCancelled = params.reason === "customer_cancelled";
   const firstName = params.customerName.split(" ")[0];
   const shippingBlock = params.shippingAddress
     ? renderShippingAddressBlock(params.shippingAddress, params.customerName, { includeVerifyNotice: false })
@@ -1950,8 +1979,10 @@ export async function sendAuthorizationReleasedEmail(params: {
           <td style="padding:36px 40px;">
             <p style="margin:0 0 20px;font-size:16px;color:#111827;">Hi ${firstName},</p>
             <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.6;">
-              Unfortunately, our overseas sourcing partner has confirmed that this piece is no longer available.
-              We're sorry for the disappointment — this happens rarely, but we wanted to let you know right away.
+              ${customerCancelled
+                ? "As requested, your order has been cancelled."
+                : `Unfortunately, our overseas sourcing partner has confirmed that this piece is no longer available.
+              We're sorry for the disappointment — this happens rarely, but we wanted to let you know right away.`}
             </p>
 
             <!-- Order number callout -->
@@ -1981,16 +2012,17 @@ export async function sendAuthorizationReleasedEmail(params: {
             ${shippingBlock}
 
             <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.6;">
-              If you&rsquo;d still like a piece like this one, we&rsquo;d be glad to help source something similar for
-              you directly.
+              ${customerCancelled
+                ? "Whenever you&rsquo;re ready, we&rsquo;d love to help you find the right piece."
+                : "If you&rsquo;d still like a piece like this one, we&rsquo;d be glad to help source something similar for\n              you directly."}
             </p>
 
             <!-- CTA -->
             <table cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
               <tr>
                 <td style="background:#7c2d3e;border-radius:999px;">
-                  <a href="${siteUrl}/custom-sourcing" style="display:inline-block;padding:13px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;letter-spacing:0.01em;">
-                    Help Me Find a Similar Piece &rarr;
+                  <a href="${siteUrl}${customerCancelled ? "/products" : "/custom-sourcing"}" style="display:inline-block;padding:13px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;letter-spacing:0.01em;">
+                    ${customerCancelled ? "Browse Pieces" : "Help Me Find a Similar Piece"} &rarr;
                   </a>
                 </td>
               </tr>
@@ -2024,7 +2056,9 @@ export async function sendAuthorizationReleasedEmail(params: {
       from,
       to: params.customerEmail,
       bcc: "contact@bingbingjade.com",
-      subject: `[Order Update] Piece Unavailable — Authorization Released for ${params.orderNumber}`,
+      subject: customerCancelled
+        ? `[Order Update] Order ${params.orderNumber} Cancelled — No Charge`
+        : `[Order Update] Piece Unavailable — Authorization Released for ${params.orderNumber}`,
       html,
     });
     if (error) console.error("[orders] Resend authorization-released email error:", error);

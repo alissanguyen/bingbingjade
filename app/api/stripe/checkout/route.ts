@@ -298,11 +298,14 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Ship Now / Sourced for You cannot be mixed in one checkout ───────────────
-  // Sourced for You items use Stripe manual-capture (authorize now, capture only
-  // once the vendor confirms) — capture_method is set once per PaymentIntent, so
-  // a single checkout can't auto-capture some items and hold others.
+  // Every checkout is authorize-now, capture-later (Stripe manual capture):
+  //  - Sourced for You: captured once the overseas vendor confirms availability.
+  //  - Ship Now: confirmed immediately; captured by an admin after the 24-hour
+  //    change-of-mind window, so a mistaken order can be released with no
+  //    Stripe fee.
+  // The two flows confirm, email and fulfil differently, so they still check
+  // out separately.
   const presentFulfillmentTypes = new Set(validatedItems.map((i) => i.fulfillmentType));
-  const isSourcedOnlyCart = presentFulfillmentTypes.size === 1 && presentFulfillmentTypes.has("sourced_for_you");
   if (presentFulfillmentTypes.size > 1) {
     return NextResponse.json(
       { error: "Ship Now and Sourced for You items require separate checkout because sourced items must first be confirmed with our overseas partner." },
@@ -950,7 +953,7 @@ export async function POST(req: NextRequest) {
       // Sourced for You uses the same payment method selection as Ship Now — card
       // or BNPL are both authorize-then-capture capable (verified per-method).
       payment_method_types: paymentMethod === "bnpl" ? ACTIVE_BNPL_METHODS : ["card"],
-      ...(isSourcedOnlyCart ? { payment_intent_data: { capture_method: "manual" } } : {}),
+      payment_intent_data: { capture_method: "manual" },
       ...(body.customerEmail ? { customer_email: normalizeEmail(body.customerEmail) } : {}),
       line_items: lineItems,
       success_url: `${SITE_URL}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
@@ -975,7 +978,7 @@ export async function POST(req: NextRequest) {
         ...storeCreditSessionMetadata,
         ...reservationMetadata,
         payment_method: paymentMethod,
-        ...(isSourcedOnlyCart ? { capture_mode: "manual" } : {}),
+        capture_mode: "manual",
       },
     });
   } catch (err) {
