@@ -355,7 +355,9 @@ function buildBreakdown(o: RawOrder, items: RawOrderItem[], cb: RawCheckoutBreak
 
   if (cb) {
     // Stripe line items are authoritative for what the customer was charged.
-    const discount = o.discount_amount_cents ?? cb.promo_discount_cents;
+    // discount_amount_cents defaults to 0 on orders, so 0 means "not set" here:
+    // fall back to the promo discount Stripe recorded.
+    const discount = o.discount_amount_cents || cb.promo_discount_cents;
     let taxJurisdiction: string | null = null;
     let taxRate: string | null = null;
     if (cb.tax_jurisdictions && cb.tax_jurisdictions.length > 0) {
@@ -396,7 +398,15 @@ function buildBreakdown(o: RawOrder, items: RawOrderItem[], cb: RawCheckoutBreak
     }
     productSubtotal = ok ? s : null;
   }
-  const discount = o.discount_amount_cents ?? feeNum(fb, "discount") ?? (fb ? 0 : null);
+  // Manual orders (Zelle/PayPal/admin-created) record markdowns and discounts
+  // in fee_breakdown.discount while discount_amount_cents keeps its default 0.
+  // A positive discount_amount_cents wins; otherwise the fee_breakdown value.
+  // The two are the same discount when both are set, so never add them.
+  const discount =
+    (o.discount_amount_cents && o.discount_amount_cents > 0 ? o.discount_amount_cents : null) ??
+    feeNum(fb, "discount") ??
+    o.discount_amount_cents ??
+    (fb ? 0 : null);
   // A fee_breakdown object that exists but lacks a key means "none charged".
   // No fee_breakdown at all means "not recorded".
   const shipping = fb ? feeNum(fb, "shipping") ?? 0 : null;

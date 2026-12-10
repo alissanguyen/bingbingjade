@@ -761,3 +761,36 @@ describe("Stripe parsing", () => {
     expect(JSON.stringify(row)).not.toContain("private@example.com");
   });
 });
+
+describe("manual-order discounts recorded in fee_breakdown", () => {
+  it("sale markdown on a Zelle order reduces product revenue (BBJ-1428 shape)", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-1428", source: "zelle", amount_total: 375000, discount_amount_cents: 0, fee_breakdown: { discount: 935 } });
+    raw.orders.push(o);
+    raw.items.push({ order_id: o.id, product_name: "Bangle", option_label: null, price_usd: 4685, quantity: 1, line_total: 4685, sku: null });
+    raw.payments.push(ledger({ order_id: o.id, amount_paid_usd: 3750, payment_provider: "zelle" }));
+    const sale = only(rowsFor(buildReport(raw).rows, "BBJ-1428"), "sale");
+    expect(sale.productSubtotal).toBe(468500);
+    expect(sale.discount).toBe(93500);
+    expect(sale.productRevenue).toBe(375000);
+    expect(sale.otherRevenue).toBe(0);
+  });
+
+  it("doesn't double count when both fields hold the same discount", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-1278", source: "zelle", amount_total: 8000, discount_amount_cents: 2000, fee_breakdown: { discount: 20 } });
+    raw.orders.push(o);
+    raw.items.push({ order_id: o.id, product_name: "Ring", option_label: null, price_usd: 100, quantity: 1, line_total: 100, sku: null });
+    raw.payments.push(ledger({ order_id: o.id, amount_paid_usd: 80, payment_provider: "zelle" }));
+    expect(only(rowsFor(buildReport(raw).rows, "BBJ-1278"), "sale").productRevenue).toBe(8000);
+  });
+
+  it("Stripe checkout: a 0 discount_amount_cents falls back to the Stripe promo discount", () => {
+    const raw = emptyRaw();
+    const o = order({ order_number: "BBJ-2000", amount_total: 9000, discount_amount_cents: 0, stripe_session_id: "cs_1", stripe_payment_intent_id: "pi_1" });
+    raw.orders.push(o);
+    raw.checkoutBreakdowns.push(breakdown({ session_id: "cs_1", payment_intent_id: "pi_1", product_cents: 10000, promo_discount_cents: 1000, amount_total_cents: 9000 }));
+    raw.stripeTxns.push(charge({ id: "txn_1", payment_intent_id: "pi_1", amount_cents: 9000, fee_cents: 300, created_at_stripe: "2026-06-25T18:00:00Z" }));
+    expect(only(rowsFor(buildReport(raw).rows, "BBJ-2000"), "sale").productRevenue).toBe(9000);
+  });
+});
