@@ -7,6 +7,7 @@ import type { ComputedItem, CostReconciliation, InvestmentSummary, RawInvBatch }
 import type { InvestmentSettings } from "@/lib/inventory-investments/load";
 import { CURRENCIES } from "@/lib/inventory-investments/money";
 import { BulkEntry } from "../../_components/BulkEntry";
+import { AiAnalystPanel } from "../../_components/AiAnalystPanel";
 import { DocumentsPanel, type DocumentRow } from "../../_components/DocumentsPanel";
 import { AuditList, type AuditRow } from "../../_components/AuditList";
 import {
@@ -16,7 +17,8 @@ import {
 
 const SHARED_FIELDS = [["freight_cost_usd", "Int'l shipping"], ["duties_cost_usd", "Customs / duties"], ["insurance_cost_usd", "Insurance"], ["certification_cost_usd", "Shared certification"], ["misc_cost_usd", "Other direct"]] as const;
 
-export function SelfSourcedBatchDetailClient({ batch, inv, items, reconciliation, manualAllocations, documents, audit, trips, settings, existingCertificates, openAdd }: {
+export function SelfSourcedBatchDetailClient({ batch, inv, items, reconciliation, manualAllocations, documents, audit, trips, settings, existingCertificates, openAdd, ai }: {
+  ai: { enabled: boolean; reason: string | null };
   batch: RawInvBatch;
   inv: InvestmentSummary;
   items: ComputedItem[];
@@ -96,6 +98,8 @@ export function SelfSourcedBatchDetailClient({ batch, inv, items, reconciliation
         <div className="mt-4"><RecoveryKpis r={inv.recovery} /></div>
         <div className="mt-4"><RecoveryTimeline r={inv.recovery} purchaseDate={batch.purchase_date} /></div>
       </Card>
+
+      <AiAnalystPanel kind="investment" scope={`batch:${batch.id}`} title="AI Batch Analysis" enabled={ai.enabled} disabledReason={ai.reason} />
 
       <Card title="Listing Progress">
         <ListingKpis inv={inv} />

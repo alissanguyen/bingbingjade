@@ -14,6 +14,13 @@ Admin section: `/inventory-investments` (Overview · Supplier Batches · Individ
 
 No new environment variables are needed.
 
+## AI Inventory Analyst
+
+- **Deploy:** apply `supabase/migration_135.sql` (cache, usage log and optional targets). Until it's applied, the analyst panel says so and every other page works normally.
+- **Configuration (server env, optional):** `INVENTORY_AI_ENABLED` (`false` to hide it), `INVENTORY_AI_MODEL` (default `claude-opus-5-5`), `INVENTORY_AI_EFFORT` (`low`/`medium`/`high`, default `medium`), `INVENTORY_AI_MAX_OUTPUT_TOKENS` (default 8000). It uses the existing `ANTHROPIC_API_KEY`.
+- **Cost:** a portfolio analysis sends about 8k input tokens (a batch about 4k). At Claude Opus 5.5 prices that's roughly $0.10 per portfolio run. Re-clicking on unchanged data reuses the stored result for free. Limits are 12 analyses and 30 questions per hour. Usage and estimated cost are logged in `inventory_ai_analyses` and shown in the panel (last 30 days).
+- **What it can't do:** change anything; see customer details; judge cash on hand, solvency or affordability. Only `$` and `%` figures are machine-verified; figure-free claims rely on the prompt rules.
+
 ## Definitions (single source: `lib/inventory-investments/`)
 
 | Term | Definition |

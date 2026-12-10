@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { InvestmentsNav } from "../../_components/InvestmentsNav";
 import { requireAdminPage } from "../../_components/guard";
 import { TripDetailClient } from "./TripDetailClient";
+import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Sourcing Trip — Inventory Investments", robots: "noindex, nofollow" };
@@ -51,6 +52,7 @@ export default async function TripDetailPage({ params }: { params: Promise<{ id:
             attachable={attachable}
             documents={documents ?? []}
             audit={audit ?? []}
+            ai={{ enabled: aiConfig().enabled, reason: aiConfig().reason }}
           />
         </div>
       </div>

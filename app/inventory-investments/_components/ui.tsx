@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import { breakEvenDuration, daysBetween, BREAK_EVEN_BASIS_LABEL, type BreakEvenBasis, type DurationStats, type RecoveryResult, type TimelinePoint } from "@/lib/inventory-investments/recovery";
 import { ITEM_STATUS_LABEL, type InvestmentSummary, type ItemStatus } from "@/lib/inventory-investments/metrics";
+import { METRIC_DEFINITIONS, type MetricId } from "@/lib/inventory-investments/metric-definitions";
 
 export function fmtCents(c: number | null | undefined, opts: { signed?: boolean } = {}): string {
   if (c === null || c === undefined || !Number.isFinite(c)) return "—";
@@ -57,11 +58,36 @@ export function Card({ title, children, actions, className = "" }: { title?: Rea
   );
 }
 
-export function Kpi({ label, value, sub, tone, title }: { label: string; value: ReactNode; sub?: ReactNode; tone?: "good" | "bad" | "warn" | null; title?: string }) {
+/**
+ * Plain-English explanation of a metric (deterministic content from
+ * lib/inventory-investments/metric-definitions.ts — no AI call). A native
+ * <details> popover: keyboard-accessible, works without JavaScript.
+ */
+export function MetricInfo({ id, reliability }: { id: MetricId; reliability?: "reliable" | "incomplete" | "not_assessable" }) {
+  const d = METRIC_DEFINITIONS[id] as { label: string; plain: string; why: string; how: string; limitations?: string; nature: string };
+  return (
+    <details className="relative inline-block align-middle normal-case tracking-normal">
+      <summary className="list-none cursor-pointer select-none text-gray-300 hover:text-emerald-600 dark:text-gray-600 dark:hover:text-emerald-400 [&::-webkit-details-marker]:hidden" aria-label={`What is ${d.label}?`}>ⓘ</summary>
+      <div className="absolute z-30 left-0 mt-1 w-72 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-3 shadow-xl text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
+        <p className="font-semibold text-gray-900 dark:text-gray-100">{d.label}</p>
+        <p>{d.plain}</p>
+        <p><span className="font-medium">Why it matters:</span> {d.why}</p>
+        <p><span className="font-medium">How it&apos;s calculated:</span> {d.how}</p>
+        {d.limitations && <p><span className="font-medium">Keep in mind:</span> {d.limitations}</p>}
+        <p className="text-[11px] text-gray-400">{d.nature === "projected" ? "Projection: an estimate, not money earned." : d.nature === "realized" ? "Realized: from recorded sales and refunds." : null}</p>
+        {reliability && reliability !== "reliable" && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">{reliability === "incomplete" ? "Affected by incomplete data. See Financial reliability." : "Not assessable yet: there's not enough data."}</p>
+        )}
+      </div>
+    </details>
+  );
+}
+
+export function Kpi({ label, value, sub, tone, title, def, reliability }: { label: string; value: ReactNode; sub?: ReactNode; tone?: "good" | "bad" | "warn" | null; title?: string; def?: MetricId; reliability?: "reliable" | "incomplete" | "not_assessable" }) {
   const color = tone === "good" ? "text-emerald-600 dark:text-emerald-400" : tone === "bad" ? "text-red-500" : tone === "warn" ? "text-amber-600 dark:text-amber-400" : "text-gray-900 dark:text-gray-100";
   return (
     <div title={title}>
-      <p className="text-[11px] text-gray-400 uppercase tracking-wide mb-0.5">{label}</p>
+      <p className="text-[11px] text-gray-400 uppercase tracking-wide mb-0.5">{label}{def && <> <MetricInfo id={def} reliability={reliability} /></>}{reliability && reliability !== "reliable" && <span className="ml-1 text-amber-500" title={reliability === "incomplete" ? "Incomplete data" : "Not assessable"}>{reliability === "incomplete" ? "*" : "†"}</span>}</p>
       <p className={`text-base font-bold tabular-nums ${color}`}>{value}</p>
       {sub && <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">{sub}</p>}
     </div>
@@ -231,10 +257,10 @@ export function RecoveryKpis({ r, purchaseLabel = "Purchase", trip = false }: { 
   const bases: BreakEvenBasis[] = trip ? ["purchase"] : ["received", "purchase", "listed"];
   return (
     <KpiGrid cols={4}>
-      <Kpi label="Total Investment" value={fmtCents(r.investmentCents)} />
-      <Kpi label="Net Proceeds" value={fmtCents(r.cumulativeCents)} title="Net attributable sales proceeds: merchandise after discounts and refunds, plus customer-paid fees minus actual processing fees. Excludes sales tax, shipping and insurance." />
-      <Kpi label="Capital Recovery" value={fmtPct(r.recoveryPct)} tone={r.recovered ? "good" : r.status === "reversed" ? "bad" : null} sub={<RecoveryBadge r={r} />} />
-      <Kpi label={r.surplusCents >= 0 ? "Recovery Surplus" : "Remaining to Recover"} value={fmtCents(r.surplusCents >= 0 ? r.surplusCents : r.remainingCents)} tone={r.surplusCents >= 0 ? "good" : "warn"} />
+      <Kpi label="Total Investment" def="capital_invested" value={fmtCents(r.investmentCents)} />
+      <Kpi label="Net Proceeds" def="net_proceeds" value={fmtCents(r.cumulativeCents)} title="Net attributable sales proceeds: merchandise after discounts and refunds, plus customer-paid fees minus actual processing fees. Excludes sales tax, shipping and insurance." />
+      <Kpi label="Capital Recovery" def="capital_recovery" value={fmtPct(r.recoveryPct)} tone={r.recovered ? "good" : r.status === "reversed" ? "bad" : null} sub={<RecoveryBadge r={r} />} />
+      <Kpi label={r.surplusCents >= 0 ? "Recovery Surplus" : "Remaining to Recover"} def={r.surplusCents >= 0 ? "recovery_surplus" : "remaining_to_recover"} value={fmtCents(r.surplusCents >= 0 ? r.surplusCents : r.remainingCents)} tone={r.surplusCents >= 0 ? "good" : "warn"} />
       <Kpi label="First Break-Even" value={fmtDate(r.firstBreakEvenDate)}
         sub={r.firstBreakEvenDate
           ? [r.latestRecoveryDate && r.latestRecoveryDate !== r.firstBreakEvenDate ? `re-recovered ${fmtDate(r.latestRecoveryDate)}` : null, r.unitsSoldAtBreakEven !== null ? `${r.unitsSoldAtBreakEven} sold (${fmtPct(r.pctSoldAtBreakEven, 0)})` : null].filter(Boolean).join(" · ") || undefined
@@ -242,7 +268,7 @@ export function RecoveryKpis({ r, purchaseLabel = "Purchase", trip = false }: { 
       {bases.map((b) => {
         const t = breakEvenText(r, b);
         const label = trip && b === "purchase" ? `${purchaseLabel} → Break-Even` : BREAK_EVEN_BASIS_LABEL[b];
-        return <Kpi key={b} label={label} value={t.value} sub={t.sub} tone={t.tone === "warn" ? "warn" : null} title={trip ? undefined : BASIS_HINT[b]} />;
+        return <Kpi key={b} label={label} def={b === "received" ? "breakeven_received" : b === "listed" ? "breakeven_listed" : "breakeven_purchase"} value={t.value} sub={t.sub} tone={t.tone === "warn" ? "warn" : null} title={trip ? undefined : BASIS_HINT[b]} />;
       })}
     </KpiGrid>
   );
@@ -298,9 +324,9 @@ export function ListingKpis({ inv }: { inv: InvestmentSummary }) {
   const recv = inv.milestones.received;
   return (
     <KpiGrid cols={4}>
-      <Kpi label="Listing Completion" value={fmtPct(inv.listingCompletionPct, 0)} sub={`${inv.itemsHistoricallyListed} of ${inv.itemsPurchased} ever listed`} tone={inv.itemsUnlisted ? "warn" : null} />
-      <Kpi label="Listed Sell-Through" value={fmtPct(inv.listedSellThroughPct, 0)} sub={`${inv.itemsSoldListed} of ${inv.itemsHistoricallyListed} listed sold${inv.itemsSoldWithoutListing ? ` · +${inv.itemsSoldWithoutListing} sold unlisted` : ""}`} />
-      <Kpi label="Total Sell-Through" value={fmtPct(inv.sellThroughPct, 0)} sub={`${inv.itemsSold} of ${inv.itemsPurchased} purchased`} />
+      <Kpi label="Listing Completion" def="listing_completion" value={fmtPct(inv.listingCompletionPct, 0)} sub={`${inv.itemsHistoricallyListed} of ${inv.itemsPurchased} ever listed`} tone={inv.itemsUnlisted ? "warn" : null} />
+      <Kpi label="Listed Sell-Through" def="listed_sell_through" value={fmtPct(inv.listedSellThroughPct, 0)} sub={`${inv.itemsSoldListed} of ${inv.itemsHistoricallyListed} listed sold${inv.itemsSoldWithoutListing ? ` · +${inv.itemsSoldWithoutListing} sold unlisted` : ""}`} />
+      <Kpi label="Total Sell-Through" def="sell_through" value={fmtPct(inv.sellThroughPct, 0)} sub={`${inv.itemsSold} of ${inv.itemsPurchased} purchased`} />
       <Kpi label="Unlisted at Cost" value={fmtCents(inv.unlistedCostCents)} sub={inv.itemsUnlisted ? `${inv.itemsUnlisted} items · listed unsold ${fmtCents(inv.listedUnsoldCostCents)}` : `listed unsold ${fmtCents(inv.listedUnsoldCostCents)}`} tone={inv.unlistedCostCents ? "warn" : null} />
       <Kpi label="Purchase → Received" value={fmtDays(days(inv.milestones.purchased, recv))} sub={recv ? undefined : "no received date"} />
       <Kpi label="Received → First Listed" value={fmtDays(days(recv, inv.milestones.firstListed))} sub={inv.milestones.firstListedEstimated ? "listing date estimated" : undefined} />

@@ -8,6 +8,13 @@ import { Card, Kpi, KpiGrid, Pill, RecoveryBadge, RecoveryBar, fmtCents, fmtDate
 import { SettingsCard } from "./_components/SettingsCard";
 import { BasisSelector } from "./_components/BasisSelector";
 import { StatsLine } from "./_components/ui";
+import { assessDataQuality } from "@/lib/inventory-investments/data-quality";
+import { DataQualityCard } from "./_components/DataQualityCard";
+import { AiAnalystPanel } from "./_components/AiAnalystPanel";
+import { AskAnalyst } from "./_components/AskAnalyst";
+import { TargetsCard } from "./_components/TargetsCard";
+import { loadTargets } from "@/lib/inventory-investments/ai/store";
+import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 import { BREAK_EVEN_BASIS_LABEL, isBreakEvenBasis, type BreakEvenBasis } from "@/lib/inventory-investments/recovery";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +30,10 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
   const ds = await loadInvestmentDataset();
   const live = ds.investments.filter((i) => !i.archived);
   const all = aggregate(live);
+  // Deterministic reliability checks — shown with or without the AI analyst.
+  const dq = assessDataQuality({ investments: ds.investments, items: ds.items, trips: ds.tripSummaries, salesWarnings: ds.warnings });
+  const targets = await loadTargets();
+  const ai = aiConfig();
   const byMethod = METHODS.map((m) => ({ method: m, agg: aggregate(live.filter((i) => i.method === m)) }));
   const aging = agingReport(ds.items);
   const itemHref = (id: string) => {
@@ -64,31 +75,35 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
 
           <Card title="Portfolio" actions={<BasisSelector />}>
             <KpiGrid cols={5}>
-              <Kpi label="Capital Invested" value={fmtCents(all.capitalInvestedCents)} sub={`${all.investments} investments`} />
-              <Kpi label="Items Owned" value={all.itemsPurchased} sub={`${all.itemsLinked} linked (${fmtPct(all.linkingCompletionPct, 0)}) · ${all.itemsUnlinked} unlinked`} tone={all.itemsUnlinked ? "warn" : null} title="Physical inventory, whether or not it's linked to a website product. Linking isn't publishing." />
-              <Kpi label="Sold" value={all.itemsSold} sub={`${fmtPct(all.sellThroughPct, 0)} total sell-through`} />
-              <Kpi label="Listing Completion" value={fmtPct(all.listingCompletionPct, 0)} sub={`${all.itemsHistoricallyListed} of ${all.itemsPurchased} ever listed`} tone={all.listingCompletionPct !== null && all.listingCompletionPct < 80 ? "warn" : null} />
-              <Kpi label="Listed Sell-Through" value={fmtPct(all.listedSellThroughPct, 0)} sub={`${all.itemsSoldListed} of ${all.itemsHistoricallyListed} listed sold${all.itemsSoldWithoutListing ? ` · +${all.itemsSoldWithoutListing} sold unlisted` : ""}`} title="Selling performance of what has actually been listed, so listing delays don't look like weak demand" />
-              <Kpi label="Merchandise Revenue" value={fmtCents(all.realizedMerchandiseCents)} sub="after discounts & refunds" tone="good" />
-              <Kpi label="Net Proceeds" value={fmtCents(all.netProceedsCents)} sub="after fees, ex. tax/shipping" />
-              <Kpi label="Realized COGS" value={fmtCents(all.realizedCogsCents)} tone={all.cogsUnderstatedCount ? "warn" : null}
+              <Kpi label="Capital Invested" def="capital_invested" reliability={dq.reliability.capital_invested} value={fmtCents(all.capitalInvestedCents)} sub={`${all.investments} investments`} />
+              <Kpi label="Items Owned" def="linking_completion" reliability={dq.reliability.linking_completion} value={all.itemsPurchased} sub={`${all.itemsLinked} linked (${fmtPct(all.linkingCompletionPct, 0)}) · ${all.itemsUnlinked} unlinked`} tone={all.itemsUnlinked ? "warn" : null} title="Physical inventory, whether or not it's linked to a website product. Linking isn't publishing." />
+              <Kpi label="Sold" value={all.itemsSold} def="sell_through" reliability={dq.reliability.sell_through} sub={`${fmtPct(all.sellThroughPct, 0)} total sell-through`} />
+              <Kpi label="Listing Completion" def="listing_completion" reliability={dq.reliability.listing_completion} value={fmtPct(all.listingCompletionPct, 0)} sub={`${all.itemsHistoricallyListed} of ${all.itemsPurchased} ever listed`} tone={all.listingCompletionPct !== null && all.listingCompletionPct < 80 ? "warn" : null} />
+              <Kpi label="Listed Sell-Through" def="listed_sell_through" reliability={dq.reliability.listed_sell_through} value={fmtPct(all.listedSellThroughPct, 0)} sub={`${all.itemsSoldListed} of ${all.itemsHistoricallyListed} listed sold${all.itemsSoldWithoutListing ? ` · +${all.itemsSoldWithoutListing} sold unlisted` : ""}`} title="Selling performance of what has actually been listed, so listing delays don't look like weak demand" />
+              <Kpi label="Merchandise Revenue" def="merchandise_revenue" reliability={dq.reliability.merchandise_revenue} value={fmtCents(all.realizedMerchandiseCents)} sub="after discounts & refunds" tone="good" />
+              <Kpi label="Net Proceeds" def="net_proceeds" reliability={dq.reliability.net_proceeds} value={fmtCents(all.netProceedsCents)} sub="after fees, ex. tax/shipping" />
+              <Kpi label="Realized COGS" def="realized_cogs" reliability={dq.reliability.realized_cogs} value={fmtCents(all.realizedCogsCents)} tone={all.cogsUnderstatedCount ? "warn" : null}
                 sub={all.cogsUnderstatedCount ? `understated: ${all.cogsUnderstatedCount} batch${all.cogsUnderstatedCount === 1 ? "" : "es"} have unallocated cost` : undefined}
                 title="Landed cost of sold units. Where a supplier batch's cost hasn't been allocated to its products yet, sold units carry $0 cost, so COGS is understated and margin overstated until you allocate." />
-              <Kpi label="Realized Gross Profit" value={fmtCents(all.realizedGrossProfitCents)} sub={`${fmtPct(all.realizedGrossMarginPct)} margin`} tone={all.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
-              <Kpi label="Realized Contribution" value={fmtCents(all.realizedContributionCents)} sub={`${fmtPct(all.realizedContributionMarginPct)} · not company net profit`} tone={all.realizedContributionCents >= 0 ? "good" : "bad"} />
-              <Kpi label="Capital Recovery" value={fmtPct(all.capitalRecoveryPct)} sub={`${fmtCents(all.remainingToRecoverCents)} still to recover`} />
-              <Kpi label="Inventory Capital Held" value={fmtCents(all.heldCapitalCents)} sub={all.heldCapitalCents !== all.remainingCostCents ? `${fmtCents(all.remainingCostCents)} allocated + ${fmtCents(all.heldCapitalCents - all.remainingCostCents)} not yet allocated` : "unsold, still held"} title="Owned, unsold inventory at acquisition cost, including the share of batch cost not yet allocated to items. Nothing is counted twice." />
+              <Kpi label="Realized Gross Profit" def="realized_gross_profit" reliability={dq.reliability.realized_gross_profit} value={fmtCents(all.realizedGrossProfitCents)} sub={`${fmtPct(all.realizedGrossMarginPct)} margin`} tone={all.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
+              <Kpi label="Realized Contribution" def="realized_contribution" reliability={dq.reliability.realized_contribution} value={fmtCents(all.realizedContributionCents)} sub={`${fmtPct(all.realizedContributionMarginPct)} · not company net profit`} tone={all.realizedContributionCents >= 0 ? "good" : "bad"} />
+              <Kpi label="Capital Recovery" def="capital_recovery" reliability={dq.reliability.capital_recovery} value={fmtPct(all.capitalRecoveryPct)} sub={`${fmtCents(all.remainingToRecoverCents)} still to recover`} />
+              <Kpi label="Inventory Capital Held" def="capital_held" reliability={dq.reliability.capital_held} value={fmtCents(all.heldCapitalCents)} sub={all.heldCapitalCents !== all.remainingCostCents ? `${fmtCents(all.remainingCostCents)} allocated + ${fmtCents(all.heldCapitalCents - all.remainingCostCents)} not yet allocated` : "unsold, still held"} title="Owned, unsold inventory at acquisition cost, including the share of batch cost not yet allocated to items. Nothing is counted twice." />
               <Kpi label="Pending Selling Exp." value={fmtCents(all.pendingSellingExpenseCents)} sub="est. for unsold items · projected only" />
               <Kpi label="Broke Even" value={`${all.recoveredCount} / ${all.investments}`} sub={all.reversedCount ? `${all.reversedCount} reversed` : undefined} />
-              <Kpi label={BREAK_EVEN_BASIS_LABEL[basis]} value={fmtDays(all.breakEven[basis].median)} sub={<StatsLine s={all.breakEven[basis]} />} title="Median days. Only investments that have broken even and have the start date recorded are included." />
-              <Kpi label="Days to Sell" value={fmtDays(all.medianDaysToSell)} sub={`median · avg ${fmtDays(all.avgDaysToSell)}`} />
-              <Kpi label="Projected Retail" value={fmtCents(all.projectedRetailCents)} sub="unsold items at current / planned price" />
-              <Kpi label="Projected Contribution" value={fmtCents(all.projectedContributionCents)} sub="if all priced stock sells" />
+              <Kpi label={BREAK_EVEN_BASIS_LABEL[basis]} def={basis === "received" ? "breakeven_received" : basis === "listed" ? "breakeven_listed" : "breakeven_purchase"} reliability={dq.reliability[basis === "received" ? "breakeven_received" : basis === "listed" ? "breakeven_listed" : "breakeven_purchase"]} value={fmtDays(all.breakEven[basis].median)} sub={<StatsLine s={all.breakEven[basis]} />} title="Median days. Only investments that have broken even and have the start date recorded are included." />
+              <Kpi label="Days to Sell" def="days_to_sell" reliability={dq.reliability.days_to_sell} value={fmtDays(all.medianDaysToSell)} sub={`median · avg ${fmtDays(all.avgDaysToSell)}`} />
+              <Kpi label="Projected Retail" def="projected_retail" reliability={dq.reliability.projected_retail} value={fmtCents(all.projectedRetailCents)} sub="unsold items at current / planned price" />
+              <Kpi label="Projected Contribution" def="projected_contribution" reliability={dq.reliability.projected_contribution} value={fmtCents(all.projectedContributionCents)} sub="if all priced stock sells" />
             </KpiGrid>
             <p className="text-xs text-gray-400 dark:text-gray-500 mt-4">
               Realized figures come only from recorded sales, refunds and chargebacks. Projected figures use current or planned prices of unsold stock. Contribution excludes overhead, payroll and income tax, so it is not company net profit. <Link href="/inventory-investments/analytics#methodology" className="underline">Methodology</Link>
             </p>
           </Card>
+
+          <AiAnalystPanel kind="portfolio" scope="portfolio" title="AI Inventory Analyst" enabled={ai.enabled} disabledReason={ai.reason} periodSelectable />
+
+          <DataQualityCard report={dq} />
 
           <Card title="By Sourcing Method" actions={<Link href="/inventory-investments/analytics" className="text-xs text-emerald-600 dark:text-emerald-400 hover:underline">Full comparison →</Link>}>
             <div className="overflow-x-auto -mx-5 px-5">
@@ -183,7 +198,12 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
             )}
           </Card>
 
-          <SettingsCard initial={ds.settings} />
+          <AskAnalyst enabled={ai.enabled} disabledReason={ai.reason} />
+
+          <div id="settings" className="grid gap-6 lg:grid-cols-2">
+            <SettingsCard initial={ds.settings} />
+            <TargetsCard initial={targets} />
+          </div>
         </div>
       </div>
     </>

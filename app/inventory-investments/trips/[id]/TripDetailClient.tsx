@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import type { InvestmentSummary, RawTripExpense, TripSummary } from "@/lib/inventory-investments/metrics";
 import { SOURCING_METHOD_LABEL } from "@/lib/inventory-investments/metrics";
 import { DocumentsPanel, type DocumentRow } from "../../_components/DocumentsPanel";
+import { AiAnalystPanel } from "../../_components/AiAnalystPanel";
 import { AuditList, type AuditRow } from "../../_components/AuditList";
 import {
   Card, Kpi, KpiGrid, Pill, RecoveryBadge, RecoveryBar, RecoveryKpis, RecoveryTimeline,
@@ -19,7 +20,8 @@ const EXPENSE_TYPES: [string, string][] = [
 ];
 const CAPITALIZABLE = new Set(["certification", "international_shipping", "customs_duties"]);
 
-export function TripDetailClient({ summary, investments, expenses, unlinkedExpenses, attachable, documents, audit }: {
+export function TripDetailClient({ summary, investments, expenses, unlinkedExpenses, attachable, documents, audit, ai }: {
+  ai: { enabled: boolean; reason: string | null };
   summary: TripSummary;
   investments: InvestmentSummary[];
   expenses: RawTripExpense[];
@@ -92,6 +94,8 @@ export function TripDetailClient({ summary, investments, expenses, unlinkedExpen
           <div className="mt-3"><RecoveryKpis r={summary.fullTripRecovery} purchaseLabel="Trip start" trip /></div>
         </Card>
       </div>
+      <AiAnalystPanel kind="trip" scope={`trip:${t.id}`} title="AI Trip Analysis" enabled={ai.enabled} disabledReason={ai.reason} />
+
       <Card title="Recovery Timeline (full trip)"><RecoveryTimeline r={summary.fullTripRecovery} purchaseDate={t.start_date} /></Card>
 
       <Card title={`Purchases (${investments.length})`}>

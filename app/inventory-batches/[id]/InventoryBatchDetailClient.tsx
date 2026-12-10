@@ -3,6 +3,7 @@
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ProductLinker } from "@/app/inventory-investments/_components/ProductLinker";
+import { AiAnalystPanel } from "@/app/inventory-investments/_components/AiAnalystPanel";
 import { allocateCents } from "@/lib/inventory-investments/money";
 import Link from "next/link";
 import Image from "next/image";
@@ -106,7 +107,9 @@ export function InventoryBatchDetailClient({
   totalCount,
   performance,
   defaultItemExpenseUsd = 20,
+  ai = { enabled: false, reason: null },
 }: {
+  ai?: { enabled: boolean; reason: string | null };
   /** Configured default selling expense for new units (estimated shipping + packaging). */
   defaultItemExpenseUsd?: number;
   batch: Batch;
@@ -785,6 +788,12 @@ export function InventoryBatchDetailClient({
               {performance.reconciliation.differenceCents === 0 ? " ✓" : ` · difference ${fmtCents(performance.reconciliation.differenceCents)}`}
               . Partner payments are shown above and never count as sales proceeds.
             </p>
+          </div>
+        )}
+
+        {performance && (
+          <div className="mb-5">
+            <AiAnalystPanel kind="investment" scope={`batch:${batch.id}`} title="AI Batch Analysis" enabled={ai.enabled} disabledReason={ai.reason} />
           </div>
         )}
 

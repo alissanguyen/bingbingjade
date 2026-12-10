@@ -2,6 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
 import { reconcileCosts } from "@/lib/inventory-investments/metrics";
+import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { InvestmentsNav } from "../../_components/InvestmentsNav";
 import { requireAdminPage } from "../../_components/guard";
@@ -47,6 +48,7 @@ export default async function SelfSourcedBatchDetail({ params, searchParams }: {
             settings={ds.settings}
             existingCertificates={(certRows ?? []).map((c) => c.certificate_id as string)}
             openAdd={sp.add === "1" || items.length === 0}
+            ai={{ enabled: aiConfig().enabled, reason: aiConfig().reason }}
           />
         </div>
       </div>

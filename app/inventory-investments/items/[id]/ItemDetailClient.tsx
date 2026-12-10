@@ -15,6 +15,7 @@ import { PricingCalculator } from "../../_components/PricingCalculator";
 import { ProductLinker } from "../../_components/ProductLinker";
 import { DocumentsPanel, type DocumentRow } from "../../_components/DocumentsPanel";
 import { AuditList, type AuditRow } from "../../_components/AuditList";
+import { AiAnalystPanel } from "../../_components/AiAnalystPanel";
 
 const CATEGORIES = ["bangle", "bracelet", "beads", "pendant", "ring", "necklace", "earring", "carving", "set", "raw_material", "other"];
 const EXPENSE_TYPES = ["certification", "polishing", "restringing", "setting", "restoration", "shipping", "duties", "photography", "marketing", "other"];
@@ -22,7 +23,8 @@ const CLASS_LABEL: Record<string, string> = { capitalized: "Capitalized (landed 
 
 interface Expense { id: string; expense_type: string; classification: string; description: string | null; currency: string; amount_original: number; exchange_rate: number; amount_usd: number; expense_date: string | null }
 
-export function ItemDetailClient({ item, raw, recovery, batch, product, expenses, documents, audit, trips, selfSourcedBatches, settings }: {
+export function ItemDetailClient({ item, raw, recovery, batch, product, expenses, documents, audit, trips, selfSourcedBatches, settings, ai }: {
+  ai: { enabled: boolean; reason: string | null };
   item: ComputedItem;
   raw: Record<string, unknown>;
   recovery: RecoveryResult | null;
@@ -309,6 +311,10 @@ export function ItemDetailClient({ item, raw, recovery, batch, product, expenses
           </div>
         )}
       </Card>
+
+      {recovery && item.method === "individual" && (
+        <AiAnalystPanel kind="investment" scope={`item:${item.id}`} title="AI Item Analysis" enabled={ai.enabled} disabledReason={ai.reason} />
+      )}
 
       {recovery && (
         <Card title="Financial Performance & Capital Recovery">

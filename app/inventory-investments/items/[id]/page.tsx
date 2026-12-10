@@ -7,6 +7,7 @@ import { productSlug } from "@/lib/slug";
 import { InvestmentsNav } from "../../_components/InvestmentsNav";
 import { requireAdminPage } from "../../_components/guard";
 import { ItemDetailClient } from "./ItemDetailClient";
+import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Inventory Item — Admin", robots: "noindex, nofollow" };
@@ -60,6 +61,7 @@ export default async function ItemDetailPage({ params }: { params: Promise<{ id:
             trips={ds.trips.filter((t) => !t.archived_at || t.id === item.tripId).map((t) => ({ id: t.id, name: t.name }))}
             selfSourcedBatches={ds.batches.filter((b) => b.sourcing_type === "self_sourced_batch" && !b.archived_at).map((b) => ({ id: b.id, name: b.name }))}
             settings={ds.settings}
+            ai={{ enabled: aiConfig().enabled, reason: aiConfig().reason }}
           />
         </div>
       </div>

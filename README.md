@@ -325,7 +325,33 @@ flowchart LR
 - Before release, ran the engine read-only against all production supplier batches. Every batch's costs reconciled to the cent, and "sold" status matched recorded sales for every unit. The run also surfaced batches whose cost had never been allocated to products.
 - Separated listing delays from demand. Received-, purchase- and listing-based break-even durations, listing completion and listed sell-through are computed from historical milestones with explicit sample sizes and missing-data counts. On real data this showed that a large share of unsold capital sat in stock that hadn't been listed yet, rather than stock that wasn't selling.
 - Separated physical inventory from storefront associations and made unallocated acquisition cost visible in capital-held reporting without double counting. On production data, verified against a batch of 11 unlinked, unallocated pieces: every count, average and reconciliation matched the expected values exactly.
+- Built an AI analysis layer grounded in the deterministic financial engine. The model only interprets a validated analytics snapshot. Its schema-constrained output passes a validator that drops figures, metrics, records and links it can't match to computed data. Analyses are cached by snapshot hash, deduplicated, rate-limited and cost-logged. 31 tests cover the trust boundary: fabricated figures, invalid structures, prompt injection, admin-only access, cache reuse, in-flight dedup, read-only behaviour, and graceful degradation when the provider is unavailable.
 - Added 117 Vitest tests: unlinked inventory counts, pending allocation, selling-expense defaults and overrides, in-place line-item edits, bulk create idempotency, reconcilable proportional allocation, currency precision, missing received dates, presales, staggered listings, estimated listing dates, returned-then-resold units, allocation rounding, every break-even and reversal scenario, multi-product attribution, write-offs, trip double-counting, CSV formula injection, admin-only authorization on all 16 new endpoints, bulk-save atomicity and idempotency, and a static check that every new table has RLS enabled.
+
+### AI Inventory Analyst
+
+A plain-English analysis layer over Inventory Investments, for an owner who isn't an accountant. It explains what the numbers mean, flags problems and suggests next steps. It never calculates or changes anything.
+
+```mermaid
+flowchart LR
+  D[(Inventory, orders,<br/>refunds, expenses)] --> E[Deterministic<br/>financial engine]
+  E --> Q[Data-quality &<br/>reliability checks]
+  Q --> S[Structured analytics<br/>snapshot + hash]
+  S -->|unchanged hash| C[(Cached analysis)]
+  S -->|on demand| M[Claude: interpret only]
+  M --> V[Validator: schema,<br/>metric ids, entity refs,<br/>figure verification]
+  V --> C
+  C --> UI[Admin: executive summary,<br/>action center, Q&A]
+```
+
+- **Grounded in the deterministic engine.** The model gets a structured analytics snapshot: metric values with units, calculation definitions, a reliability state for each metric, a like-for-like period comparison, entity references, and data-quality findings. It is told to interpret, not calculate. Its output is JSON constrained by a schema (structured outputs). Before anything is stored or shown, a validator removes unknown metric ids and unknown entity references. It also strips any sentence whose `$` or `%` figure doesn't match a number the engine produced (within rounding). Links in the Action Center are never taken from model text; they're built server-side from a fixed destination list and validated record ids. Figures in the metric chips beside each insight come from the current snapshot, not from the model.
+- **Executive summary and Action Center.** These sit on the Overview and on every batch, item and sourcing-trip page. The summary is split into what's going well, concerns, opportunities, data limitations and next steps. Each recommendation has a priority, the supporting metrics, the records involved and a direct link. Built-in rules keep the language honest: contribution and recovery are never called net profit; nothing is graded without a target, comparison period or reference point; cash or solvency is never inferred from inventory metrics; and recent trips aren't judged before their stock has been on sale long enough.
+- **Financial reliability engine (deterministic, no AI).** Thirteen checks run before anything reaches the model: unallocated batch cost (COGS understated, so margins overstated), unlinked or unrecorded items, missing prices, missing dates, estimated listing dates, estimated refund splits, missing exchange rates, trips with no travel expenses, and Stripe sync notices. Each metric is marked *reliable*, *incomplete* or *not assessable* under explicit materiality rules rather than an invented confidence score. The checks are shown on the dashboard even when the AI is off.
+- **Metric explanations.** KPI info popovers are deterministic content from one shared definitions module, the same text the model receives. Each covers what the metric means, why it matters, how it's calculated, its limits, and whether it's realized or projected.
+- **Ask your analyst.** A Q&A box backed by eight narrow read-only tools over the engine's output: portfolio summary, ranked investments, investment detail, trip detail, categories, aging, period comparison and data quality. There's no SQL access and no write path. Answers state their scope, period and limitations. When the data can't answer a question, the reply says what information would be needed instead of guessing.
+- **Like-for-like history.** Comparison periods are week, month, quarter, year or custom. Each compares the current period to date with the same elapsed length of the previous period. Sales-period and purchase-cohort figures are kept apart, and stock levels at each period end are rebuilt from recorded dates.
+- **Cost control.** Analysis runs only when an admin clicks Generate. The result is stored with a hash of the snapshot's financial content, deliberately ignoring fields that change just because a day passed. While the data is unchanged, clicking again reuses the stored analysis with no model call; when it changes, the panel shows a "data changed" indicator instead of regenerating automatically. A partial unique index stops two identical runs at once, and hourly request caps apply. Every call is logged with its token usage and estimated cost. The stable system prompt is prompt-cached.
+- **Safety and degradation.** The analyst is admin-only on every endpoint and the API key stays on the server. Only aggregated figures are sent: no customer names, emails, addresses, order contents or documents. Admin-typed names are sanitized and fenced as untrusted data, and the prompt says never to follow instructions found in the data. Model refusals reroute through server-side fallback. If the AI is disabled, misconfigured, rate-limited or down, every financial page keeps working and the panel says why.
 
 ### Customer Reviews
 
@@ -646,6 +672,10 @@ jade-shop/
 │
 ├── lib/
 │   ├── inventory-investments/          # Inventory Investments engine (pure, integer cents)
+│   │   ├── data-quality.ts             #   Deterministic reliability checks (reliable / incomplete / not assessable)
+│   │   ├── metric-definitions.ts       #   Plain-English metric definitions (tooltips + AI context)
+│   │   ├── periods.ts                  #   Like-for-like period comparisons, cohort vs sales period
+│   │   ├── ai/                         #   AI analyst: snapshot, prompt, contract/validator, read-only tools, cache
 │   │   ├── money.ts                    #   Currency conversion, cost basis, allocation
 │   │   ├── attribution.ts              #   Order-line split of Sales & Tax money events
 │   │   ├── recovery.ts                 #   Chronological break-even, aging buckets, stats
@@ -681,7 +711,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_134.sql
+│   └── migration_001.sql → migration_135.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -894,6 +924,11 @@ NEXT_PUBLIC_WHATSAPP_NUMBER=        # E.164 format, no +
 
 # Anthropic Claude API (server-only)
 ANTHROPIC_API_KEY=
+# AI Inventory Analyst (optional; defaults shown)
+INVENTORY_AI_ENABLED=true            # "false" hides the analyst; financial pages are unaffected
+INVENTORY_AI_MODEL=claude-opus-5-5
+INVENTORY_AI_EFFORT=medium           # low | medium | high
+INVENTORY_AI_MAX_OUTPUT_TOKENS=8000
 
 # ISR
 REVALIDATE_SECRET=                  # Shared secret for /api/revalidate
@@ -1020,6 +1055,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 129 | `inventory_batch_items.certificate_id` — lab certificate ID tracked per linked product |
 | 133 | Sales & Tax Reports cache — `stripe_balance_transactions`, `stripe_checkout_breakdowns`, `sales_report_sync_runs` (additive, RLS service-role only; see `docs/sales-tax-report.md`) |
 | 134 | Inventory Investments — `inventory_batches.sourcing_type` (existing rows default to supplier batches) and self-sourced batch settings; `inventory_batch_items` becomes the per-unit table for every sourcing method (`batch_id` nullable, original currency/amount/historical rate, actual-USD override, disposition, archival, `INV-` codes, unique active `product_id`); `inventory_item_expenses` with capitalized/selling/operating classification; `sourcing_trips`; trip links on `business_expenses`; default rates in `accounting_settings`; private `inventory-documents` bucket + `inventory_documents`. Additive only, rollback block included |
+| 135 | AI Inventory Analyst — `inventory_ai_analyses` (cached analyses + usage/cost log, unique pending index for in-flight dedup, RLS service-role only) and optional business-target columns on `accounting_settings`. Additive only |
 
 ---
 
@@ -1150,6 +1186,12 @@ Before `lib/revenue.ts`, the legacy accounting dashboard, Full Detailed Accounti
 
 **Why store the exchange rate on every purchase instead of converting with the current setting?**
 Overseas purchases are paid weeks before the pieces sell, and the rate the business budgets with changes. If cost were derived from the current setting, every historical margin would shift whenever the setting changed. Storing the original amount, currency and rate on each purchase makes cost a fact recorded at purchase time. An *actual USD paid* field (from a card or remittance statement) can override the estimate without losing the original amount, so the record shows both the estimate and the real payment.
+
+**Why does the AI analyst interpret a snapshot instead of querying the database or doing the math?**
+Language models are good at explanation and bad at arithmetic you can audit. Every figure the analyst sees has already been computed, reconciled and labelled with a reliability state by the deterministic engine. The model's job is to say what those figures mean. That makes its output checkable: any `$` or `%` it writes must match a computed number, any record it names must be one it was shown, and any link is built by the server, not typed by the model. Handing the model SQL or raw rows would have made all three guarantees impossible, and would have sent customer data to a third party for no benefit.
+
+**Why cache by snapshot hash instead of regenerating on every page load?**
+The dashboard loads often and the numbers change rarely. Hashing only the snapshot's financial content (not fields that change as days pass) means a repeat click on unchanged data costs nothing. A real change shows a "data changed" badge rather than starting a model call in the background, so the owner decides when to spend on a fresh read.
 
 **Why one per-unit table for every sourcing method instead of a new table for self-sourced items?**
 A separate table would need its own product-link rules, its own duplicate checks across tables, and a merge step in every report. Making `inventory_batch_items.batch_id` nullable means an individual item is simply a unit with no batch. The existing supplier screens (which filter by `batch_id`) never see these rows, and one partial unique index on `product_id` enforces "one physical piece, one acquisition cost" across every method. A transfer between an individual item and a batch is a single-column update that leaves the purchase history intact.

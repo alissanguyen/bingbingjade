@@ -6,6 +6,7 @@ import { requireAdminPage } from "@/app/inventory-investments/_components/guard"
 import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
 import { BATCH_ITEM_SELECT, shapeBatchItem, type BatchItemRow } from "@/lib/inventory-investments/batch-items";
 import { reconcileCosts } from "@/lib/inventory-investments/metrics";
+import { aiConfig } from "@/lib/inventory-investments/ai/provider";
 
 export const dynamic = "force-dynamic";
 
@@ -96,6 +97,7 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
         batch={batch}
         items={finalItems}
         defaultItemExpenseUsd={ds.settings.fixedSellingUsd}
+        ai={{ enabled: aiConfig().enabled, reason: aiConfig().reason }}
         revenue={revenue}
         soldCount={soldCount}
         totalCount={productIds.length}
