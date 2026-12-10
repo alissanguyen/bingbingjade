@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
-import { sendAuthorizationReleasedEmail, getOrderShippingAddress } from "@/lib/orders";
+import { sendAuthorizationReleasedEmail, getOrderShippingAddress, isShipNowOrder } from "@/lib/orders";
 import { restoreStoreCredit } from "@/lib/store-credit";
 
 // Statuses from which an authorization can still be released. 'authorized' is
@@ -117,6 +117,11 @@ export async function POST(
   // Livestream authorizations are released when the buyer cancels within their
   // 24-hour window, not because the piece is unavailable.
   const isLivestream = order.source === "livestream";
+  // Ship Now pieces are in hand — a release there is the customer changing
+  // their mind, never "piece unavailable".
+  const { data: itemTypes } = await supabaseAdmin.from("order_items").select("inventory_type").eq("order_id", order.id);
+  const isShipNow = !isLivestream && isShipNowOrder(itemTypes ?? []);
+  const customerCancelled = isLivestream || isShipNow;
 
   const now = new Date().toISOString();
   const { data: updated } = await supabaseAdmin
@@ -126,7 +131,7 @@ export async function POST(
       authorization_canceled_at: now,
       latest_stripe_status: "canceled",
       order_status: "order_cancelled",
-      cancellation_reason: isLivestream ? "customer_cancelled" : "piece_unavailable",
+      cancellation_reason: customerCancelled ? "customer_cancelled" : "piece_unavailable",
     })
     .eq("id", order.id)
     .select("*")
@@ -139,7 +144,7 @@ export async function POST(
       storeCreditId: order.store_credit_id,
       amountCents: order.store_credit_used_cents,
       orderId: order.id,
-      reason: `Order ${order.order_number ?? order.id} authorization released — piece unavailable`,
+      reason: `Order ${order.order_number ?? order.id} authorization released — ${customerCancelled ? "customer cancelled" : "piece unavailable"}`,
       createdBy: "admin",
     });
   }
@@ -185,6 +190,7 @@ export async function POST(
         orderNumber: order.order_number,
         customerName: order.customer_name,
         customerEmail: order.customer_email,
+        reason: isShipNow ? "customer_cancelled" : "piece_unavailable",
         shippingAddress,
       });
     } catch (err) {

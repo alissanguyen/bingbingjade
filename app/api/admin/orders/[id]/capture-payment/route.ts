@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
-import { createShipmentsForOrder, recordOrderPayment, sendOrderConfirmationEmail, fetchEmailItems, getOrderShippingAddress } from "@/lib/orders";
+import { createShipmentsForOrder, recordOrderPayment, sendOrderConfirmationEmail, fetchEmailItems, getOrderShippingAddress, isShipNowOrder } from "@/lib/orders";
 
 type OrderRow = {
   id: string;
@@ -14,9 +14,12 @@ type OrderRow = {
   capture_status: string | null;
 };
 
-// Admin action: "Confirm Available & Capture Payment" for a Sourced for You
-// order that was authorized (not charged) at checkout. Captures the exact
-// authorized amount — no amount override — and triggers normal fulfillment.
+// Admin action: capture a payment that was authorized (not charged) at
+// checkout — "Confirm Available & Capture Payment" for Sourced for You,
+// "Capture Payment" for Ship Now (after the 24-hour change-of-mind window).
+// Captures the exact authorized amount — no amount override — and triggers
+// normal fulfillment. Ship Now customers already got their confirmation at
+// checkout, so no email is sent for them here.
 //
 // Idempotent: safe to click twice, safe to race against the payment_intent.succeeded
 // webhook reconciliation in app/api/stripe/webhook/route.ts.
@@ -140,7 +143,10 @@ async function finalizeCapture(order: OrderRow, pi: Stripe.PaymentIntent) {
     notes: `Stripe manual capture ${pi.id}`,
   });
 
-  if (order.order_number && order.customer_name && order.customer_email) {
+  const { data: orderItems } = await supabaseAdmin.from("order_items").select("inventory_type").eq("order_id", order.id);
+  const shipNow = isShipNowOrder(orderItems ?? []);
+
+  if (!shipNow && order.order_number && order.customer_name && order.customer_email) {
     try {
       const [items, shippingAddress] = await Promise.all([
         fetchEmailItems(order.id),
