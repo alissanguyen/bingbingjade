@@ -11,6 +11,14 @@ import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { validateExchangeRate } from "@/lib/inventory-investments/money";
 import { auditInventory } from "@/lib/inventory-investments/service";
+import { validateBuffers } from "@/lib/pricing/engine";
+
+/** Pricing buffers (migration_139) — used only by the Suggest Price engine for new prices. */
+const BUFFER_FIELDS = {
+  pricing_transaction_buffer_pct: "transactionPct",
+  pricing_insurance_buffer_pct: "insurancePct",
+  pricing_tax_processing_buffer_pct: "taxProcessingPct",
+} as const;
 
 export const dynamic = "force-dynamic";
 
@@ -37,16 +45,34 @@ export async function PATCH(req: NextRequest) {
     const n = Number(body.default_fixed_selling_usd);
     if (!Number.isFinite(n) || n < 0) errors.push("Fixed selling expense cannot be negative."); else update.default_fixed_selling_usd = Math.round(n * 100) / 100;
   }
+  for (const k of Object.keys(BUFFER_FIELDS) as (keyof typeof BUFFER_FIELDS)[]) {
+    if (!(k in body)) continue;
+    const n = Number(body[k]);
+    if (body[k] === "" || body[k] === null || !Number.isFinite(n)) errors.push("Pricing buffers must be numbers."); else update[k] = n;
+  }
   if (errors.length) return NextResponse.json({ error: errors.join(" ") }, { status: 400 });
   if (Object.keys(update).length === 0) return NextResponse.json({ error: "Nothing to update." }, { status: 400 });
 
   const { data: existing } = await supabaseAdmin.from("accounting_settings").select("*").limit(1).maybeSingle();
   if (!existing) return NextResponse.json({ error: "accounting_settings row missing — run migration_058." }, { status: 500 });
+
+  const touchesBuffers = Object.keys(BUFFER_FIELDS).some((k) => k in update);
+  if (touchesBuffers) {
+    if (!("pricing_transaction_buffer_pct" in existing)) {
+      return NextResponse.json({ error: "Pricing buffers need migration_139 — run it first." }, { status: 400 });
+    }
+    // Validate the combined result (each 0–100, total under 50%).
+    const merged = Object.fromEntries(
+      (Object.entries(BUFFER_FIELDS) as [keyof typeof BUFFER_FIELDS, string][]).map(([col, key]) => [key, update[col] ?? Number((existing as Record<string, unknown>)[col])])
+    ) as { transactionPct: number; insurancePct: number; taxProcessingPct: number };
+    const bufErrors = validateBuffers(merged);
+    if (bufErrors.length) return NextResponse.json({ error: bufErrors.join(" ") }, { status: 400 });
+  }
   const { data, error } = await supabaseAdmin
     .from("accounting_settings")
     .update({ ...update, updated_at: new Date().toISOString() })
     .eq("id", existing.id)
-    .select("cny_per_usd, vnd_per_usd, default_variable_selling_pct, default_fixed_selling_usd")
+    .select("*")
     .single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   await auditInventory(

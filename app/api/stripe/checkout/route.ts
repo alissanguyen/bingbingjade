@@ -748,20 +748,7 @@ export async function POST(req: NextRequest) {
       validatedItems.filter((i) => i.optionId).map((i) => [i.optionId as string, i.optionLabel ?? null])
     );
 
-    // COGS for accounting — this path skips the normal checkout price fetch,
-    // which doesn't select imported_price_vnd, so fetch it here.
-    let cogsCents = 0;
-    try {
-      const { data: cogsRows } = await supabaseAdmin
-        .from("products")
-        .select("id, imported_price_vnd")
-        .in("id", validatedItems.map((i) => i.productId));
-      const VND_PER_USD = 26000;
-      const costMap = new Map((cogsRows ?? []).map((p) => [p.id, (p.imported_price_vnd as number) ?? 0]));
-      cogsCents = validatedItems.reduce((sum, i) => sum + Math.round(((costMap.get(i.productId) ?? 0) / VND_PER_USD) * 100), 0);
-    } catch (err) {
-      console.error("[stripe/checkout] Zero-balance COGS lookup failed (non-fatal):", err);
-    }
+    // COGS is snapshotted inside finalizeProductOrder (lib/pricing/cost-snapshot.ts).
 
     // orders.amount_total must be the TRUE full sale price — grandTotalBeforeStoreCreditCents
     // already correctly excludes store credit, but it also nets out the reservation
@@ -795,7 +782,6 @@ export async function POST(req: NextRequest) {
         })),
         productNameMap,
         optionLabelMap,
-        cogsCents,
         feeBreakdown: Object.keys(fees).length > 0 ? fees : null,
         discountMeta: discountAmountCents > 0 ? {
           source: (discountMetadata.disc ? JSON.parse(discountMetadata.disc).source : "campaign") as string,

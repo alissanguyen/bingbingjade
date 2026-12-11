@@ -11,6 +11,9 @@ import {
   uploaderIdentity,
   verifySessionImages,
 } from "@/lib/product-images/server";
+import { loadPricingSettings } from "@/lib/pricing/settings";
+import { parseProductCostFields, pricingVersionFor } from "@/lib/pricing/product-cost";
+import { saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
 
 interface OptionInput {
   label: string;
@@ -54,6 +57,13 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
   const name = formData.get("name") as string;
   const productStatus = (formData.get("status") as string) || "available";
 
+  // Imported cost — recomputed and validated here with the shared engine;
+  // the browser's preview is never trusted. Partners never record cost.
+  const pricingSettings = approvedUser ? null : await loadPricingSettings();
+  const cost = pricingSettings ? parseProductCostFields((k) => formData.get(k), pricingSettings.rates) : ({ ok: true, present: false } as const);
+  if (!cost.ok) return { error: cost.error };
+  const displayPrice = formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null;
+
   const { data, error } = await supabaseAdmin
     .from("products")
     .insert({
@@ -81,7 +91,7 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
       sourcing_notes: (formData.get("sourcing_notes") as string) || null,
       price_display_usd: formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null,
       sale_price_usd: formData.get("sale_price_usd") ? Number(formData.get("sale_price_usd")) : null,
-      imported_price_vnd: approvedUser ? 0 : (formData.get("imported_price_vnd") ? Number(formData.get("imported_price_vnd")) : null),
+      imported_price_vnd: approvedUser ? 0 : (cost.present ? cost.importedPriceVnd : null),
       inventory_type: (!approvedUser && formData.get("inventory_type")) ? formData.get("inventory_type") as string : null,
       vendor_id,
       is_featured: formData.get("is_featured") === "true",
@@ -124,6 +134,13 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
     } else {
       return { error: error.message };
     }
+  }
+
+  if (productId && !alreadyCreated && pricingSettings) {
+    await saveProductPricingColumns(productId, {
+      ...(cost.present ? cost.columns : {}),
+      ...pricingVersionFor(displayPrice, cost, pricingSettings.buffers),
+    });
   }
 
   if (uploadSessionId && productId) {

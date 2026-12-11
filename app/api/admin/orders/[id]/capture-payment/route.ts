@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { createShipmentsForOrder, recordOrderPayment, sendOrderConfirmationEmail, fetchEmailItems, getOrderShippingAddress, isShipNowOrder } from "@/lib/orders";
+import { checkBlacklist, type OrderReviewFlags } from "@/lib/order-review";
 
 type OrderRow = {
   id: string;
@@ -33,10 +34,11 @@ export async function POST(
   }
 
   const { id } = await params;
+  const body = (await req.json().catch(() => ({}))) as { acknowledgeBlacklist?: boolean };
 
   const { data: order, error: fetchErr } = await supabaseAdmin
     .from("orders")
-    .select("id, order_number, customer_name, customer_email, stripe_payment_intent_id, capture_status")
+    .select("id, order_number, customer_name, customer_email, customer_phone_snapshot, customer_id, stripe_payment_intent_id, capture_status")
     .eq("id", id)
     .single();
 
@@ -58,6 +60,42 @@ export async function POST(
       { error: `This authorization can no longer be captured (current status: ${order.capture_status}).` },
       { status: 409 }
     );
+  }
+
+  // ── Blacklist re-check (server-side, at approval time) ───────────────────────
+  // Run fresh — never trust flags rendered on a possibly stale admin page. A
+  // match never blocks approval outright, but it must be explicitly
+  // acknowledged by the admin.
+  const shippingAddress = await getOrderShippingAddress(order.id);
+  const blacklist = await checkBlacklist({
+    email: order.customer_email,
+    phone: order.customer_phone_snapshot ?? null,
+    customerId: order.customer_id ?? null,
+    address: shippingAddress ?? null,
+  });
+  if (blacklist.length > 0 && body.acknowledgeBlacklist !== true) {
+    return NextResponse.json(
+      {
+        error: "This customer matches a blacklist record. Review the record and confirm to approve anyway.",
+        requiresAcknowledgement: true,
+        blacklist,
+      },
+      { status: 409 }
+    );
+  }
+  if (blacklist.length > 0) {
+    const { data: current } = await supabaseAdmin.from("orders").select("review_flags").eq("id", order.id).maybeSingle();
+    const prev = (current?.review_flags ?? null) as OrderReviewFlags | null;
+    const now = new Date().toISOString();
+    await supabaseAdmin
+      .from("orders")
+      .update({
+        review_flags: { ...(prev ?? { version: 1, discountAbuse: null }), severity: "blacklist", checkedAt: now, blacklist },
+        review_acknowledged_at: now,
+        review_acknowledged_by: "admin",
+      })
+      .eq("id", order.id);
+    console.info("[capture-payment] Admin approved order", order.id, "despite blacklist match:", blacklist.map((b) => b.restrictionId).join(","));
   }
 
   // Always verify against live Stripe state before acting — never trust our

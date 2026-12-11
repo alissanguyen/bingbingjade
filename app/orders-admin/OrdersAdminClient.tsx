@@ -23,6 +23,9 @@ interface OrderListItem {
   // Net external revenue (Stripe/Zelle/etc., store credit excluded) — null
   // when store_credit_used_cents is 0, since it then equals amount_total.
   new_payment_cents: number | null;
+  /** 'blacklist' | 'discount_abuse' | 'none' | null — lib/order-review.ts */
+  review_severity?: string | null;
+  capture_status?: string | null;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -663,6 +666,15 @@ export function OrdersAdminClient() {
                     >
                       <td className="px-4 py-3 font-mono font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">
                         {order.order_number ?? <span className="text-gray-400 font-sans text-xs">no number</span>}
+                        {order.review_severity === "blacklist" && (
+                          <span title="Blacklisted customer — review before approving" className="ml-1.5 inline-flex items-center rounded-full bg-red-600 px-1.5 py-0.5 align-middle font-sans text-[10px] font-bold uppercase text-white">Blacklist</span>
+                        )}
+                        {order.review_severity === "discount_abuse" && (
+                          <span title="Possible first-order discount reuse" className="ml-1.5 inline-flex items-center rounded-full bg-amber-400 px-1.5 py-0.5 align-middle font-sans text-[10px] font-bold uppercase text-amber-950">Discount?</span>
+                        )}
+                        {order.capture_status === "authorized" && (
+                          <span title="Payment authorized — awaiting approval / capture" className="ml-1.5 inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/40 px-1.5 py-0.5 align-middle font-sans text-[10px] font-semibold text-amber-700 dark:text-amber-300">Awaiting approval</span>
+                        )}
                         <span className="block text-xs font-normal text-gray-400 font-sans">{order.item_count} item{order.item_count !== 1 ? "s" : ""}</span>
                       </td>
                       <td className="px-4 py-3 max-w-[200px]">

@@ -8,6 +8,8 @@ import { useRouter } from "next/navigation";
 import type { OrderStatus } from "@/types/orders";
 import type { OrderRevenueBreakdown } from "@/lib/revenue";
 import { IssueStoreCreditForm } from "@/app/components/IssueStoreCreditForm";
+import { OrderReviewBanners } from "./OrderReviewBanners";
+import type { OrderReviewFlags } from "@/lib/order-review";
 import { ClaimsSummaryCard } from "./ClaimsSummaryCard";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -141,6 +143,12 @@ interface Order {
   authorization_canceled_at: string | null;
   latest_stripe_status: string | null;
   capture_payment_method: string | null;
+  authorization_expires_at_source?: "stripe" | "estimated" | null;
+  // Post-authorization review (lib/order-review.ts)
+  review_flags?: OrderReviewFlags | null;
+  review_acknowledged_at?: string | null;
+  discount_amount_cents?: number | null;
+  checkout_flow?: string | null;
   // Store credit — distinct payment method, never mixed into fee_breakdown.discount
   store_credit_id: string | null;
   store_credit_used_cents: number;
@@ -222,7 +230,17 @@ const CAPTURE_PAYMENT_METHOD_LABELS: Record<string, string> = {
   afterpay_clearpay: "Afterpay/Clearpay",
   affirm: "Affirm",
   zip: "Zip",
+  link: "Link",
 };
+
+/** "3d 4h", "5h 12m", "expired" — remaining time until an authorization deadline. */
+function timeRemaining(expiresAt: string): string {
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (ms <= 0) return "expired";
+  const h = Math.floor(ms / 3_600_000);
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h left`;
+  return `${h}h ${Math.floor((ms % 3_600_000) / 60_000)}m left`;
+}
 
 // Deadline badge tier for a manual-capture authorization. Returns null when
 // there's no deadline to show (already captured/released/etc).
@@ -916,11 +934,29 @@ export function OrderDetailClient({
     const captureMsg = isShipNowHold
       ? "Capture payment now? This charges the customer's authorized card and starts fulfillment. No email is sent (the customer was already confirmed at checkout)."
       : "Capture payment now? This charges the customer's authorized card and begins fulfillment.";
-    if (!confirm(captureMsg)) return;
+    const blacklisted = (order.review_flags?.blacklist?.length ?? 0) > 0;
+    if (blacklisted) {
+      // Explicit, separate confirmation for a blacklisted customer.
+      if (!confirm("BLACKLISTED CUSTOMER — this customer matches a blacklist record.\n\nApprove this order and capture payment anyway?")) return;
+    } else if (order.review_flags?.discountAbuse) {
+      if (!confirm("Potential first-order discount abuse was flagged on this order.\n\n" + captureMsg)) return;
+    } else if (!confirm(captureMsg)) return;
     setActionLoading("capture-payment");
     try {
-      const res = await fetch(`/api/admin/orders/${order.id}/capture-payment`, { method: "POST" });
-      const data = await res.json();
+      const post = (ack: boolean) => fetch(`/api/admin/orders/${order.id}/capture-payment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acknowledgeBlacklist: ack }),
+      });
+      let res = await post(blacklisted);
+      let data = await res.json();
+      if (res.status === 409 && data.requiresAcknowledgement) {
+        // The server's fresh blacklist check found a match this page didn't show.
+        setOrder((prev) => ({ ...prev, review_flags: { version: 1, severity: "blacklist", checkedAt: new Date().toISOString(), discountAbuse: prev.review_flags?.discountAbuse ?? null, blacklist: data.blacklist ?? [] } }));
+        if (!confirm("BLACKLISTED CUSTOMER — a blacklist match was just found for this customer.\n\nApprove this order and capture payment anyway?")) return;
+        res = await post(true);
+        data = await res.json();
+      }
       if (!res.ok) { showToast("err", data.error ?? "Capture failed"); return; }
       setOrder((prev) => ({ ...prev, ...data.order }));
       setEditStatus(data.order?.order_status ?? "order_confirmed");
@@ -1055,6 +1091,12 @@ export function OrderDetailClient({
           </svg>
           All Orders
         </button>
+
+        <OrderReviewBanners
+          flags={order.review_flags ?? null}
+          acknowledgedAt={order.review_acknowledged_at ?? null}
+          discountAmountCents={order.discount_amount_cents ?? 0}
+        />
 
         {/* Order header */}
         <div className="mb-5">
@@ -1239,7 +1281,10 @@ export function OrderDetailClient({
             {/* Payment — manual-capture (authorized at checkout) orders only */}
             {order.capture_status && (() => {
               const deadlineBadge = captureDeadlineBadge(order.authorization_expires_at, order.capture_status);
-              const isExpired = order.capture_status === "authorization_expired" || deadlineBadge?.label === "Expired";
+              // A deadline Stripe reported (card capture_before) is authoritative;
+              // an estimated one only warns — the server re-checks Stripe on capture.
+              const pastDeadline = deadlineBadge?.label === "Expired";
+              const isExpired = order.capture_status === "authorization_expired" || (pastDeadline && order.authorization_expires_at_source !== "estimated");
               const canCapture = order.capture_status === "authorized" && !isExpired;
               const canRelease = order.capture_status === "authorized" || order.capture_status === "authorization_expired";
               return (
@@ -1277,6 +1322,9 @@ export function OrderDetailClient({
                         <span className="text-gray-500 dark:text-gray-400">Capture deadline</span>
                         <span className="flex items-center gap-1.5">
                           <span className="font-medium text-gray-900 dark:text-gray-100">{fmtDate(order.authorization_expires_at)}</span>
+                          {order.capture_status === "authorized" && (
+                            <span className="text-xs text-gray-500 dark:text-gray-400">({timeRemaining(order.authorization_expires_at)}{order.authorization_expires_at_source === "estimated" ? ", estimated" : ""})</span>
+                          )}
                           {deadlineBadge && (
                             <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${deadlineBadge.color}`}>
                               {deadlineBadge.label}
@@ -1311,7 +1359,17 @@ export function OrderDetailClient({
 
                   {isExpired && order.capture_status === "authorized" && (
                     <p className="text-xs text-red-600 dark:text-red-400">
-                      This authorization has passed its estimated expiration — capture is disabled. Verify status on Stripe or release the authorization.
+                      This authorization has passed its expiration — capture is disabled. Verify status on Stripe or release the authorization.
+                    </p>
+                  )}
+                  {pastDeadline && !isExpired && order.capture_status === "authorized" && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      Past the estimated authorization window for this payment method. Capture will be verified against Stripe and refused if the hold has lapsed.
+                    </p>
+                  )}
+                  {order.capture_status === "authorization_expired" && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      The hold expired before capture. The piece, any store credit and any coupon redemption were released automatically. To proceed, ask the customer to check out again.
                     </p>
                   )}
                 </div>

@@ -6,6 +6,7 @@ import { InvestmentsNav } from "./_components/InvestmentsNav";
 import { requireAdminPage } from "./_components/guard";
 import { Card, Kpi, KpiGrid, Pill, RecoveryBadge, RecoveryBar, fmtCents, fmtDate, fmtDays, fmtPct } from "./_components/ui";
 import { SettingsCard } from "./_components/SettingsCard";
+import { loadPricingSettings } from "@/lib/pricing/settings";
 import { BasisSelector } from "./_components/BasisSelector";
 import { StatsLine } from "./_components/ui";
 import { assessDataQuality } from "@/lib/inventory-investments/data-quality";
@@ -33,6 +34,7 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
   // Deterministic reliability checks — shown with or without the AI analyst.
   const dq = assessDataQuality({ investments: ds.investments, items: ds.items, trips: ds.tripSummaries, salesWarnings: ds.warnings });
   const targets = await loadTargets();
+  const pricingSettings = await loadPricingSettings();
   const ai = aiConfig();
   const byMethod = METHODS.map((m) => ({ method: m, agg: aggregate(live.filter((i) => i.method === m)) }));
   const aging = agingReport(ds.items);
@@ -201,7 +203,7 @@ export default async function InventoryInvestmentsOverview({ searchParams }: { s
           <AskAnalyst enabled={ai.enabled} disabledReason={ai.reason} />
 
           <div id="settings" className="grid gap-6 lg:grid-cols-2">
-            <SettingsCard initial={ds.settings} />
+            <SettingsCard initial={ds.settings} buffers={pricingSettings.buffers} />
             <TargetsCard initial={targets} />
           </div>
         </div>

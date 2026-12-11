@@ -1,5 +1,7 @@
 "use client";
 
+import { ImportedCostPricing, appendCostFields, initialCostState, type CostFormState } from "@/app/components/pricing/ImportedCostPricing";
+import { convertImportedCost, DEFAULT_PRICING_SETTINGS, type PricingSettings } from "@/lib/pricing/engine";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { updateProduct, deleteProduct } from "./actions";
@@ -191,6 +193,12 @@ interface ProductData {
   price_display_usd: number | null;
   sale_price_usd: number | null;
   imported_price_vnd: number;
+  // migration_139 — absent on legacy products / before the migration
+  imported_amount?: number | null;
+  imported_currency?: string | null;
+  exchange_rate_vnd_per_usd?: number | null;
+  exchange_rate_cny_per_usd?: number | null;
+  pricing_model_version?: string | null;
   show_price: boolean;
   vendor_id: string;
   is_featured: boolean;
@@ -249,9 +257,13 @@ interface Props {
    * this — this prop only controls rendering, never write authorization.
    */
   canViewVendors?: boolean;
+  /** Server pricing settings (rates + buffers) for Suggest Price — lib/pricing/settings.ts. */
+  pricingSettings?: PricingSettings;
+  /** True when the piece has been sold at least once (cost edits don't rewrite past COGS). */
+  hasSales?: boolean;
 }
 
-export function EditForm({ product, vendors, initialOptions = [], mode = "admin", hasPendingApproval = false, sku, onEmployeeSubmit, onEmployeeSaveDraft, initialCostCurrency, initialCostAmount, canViewVendors = false }: Props) {
+export function EditForm({ product, vendors, initialOptions = [], mode = "admin", hasPendingApproval = false, sku, onEmployeeSubmit, onEmployeeSaveDraft, initialCostCurrency, initialCostAmount, canViewVendors = false, pricingSettings = DEFAULT_PRICING_SETTINGS, hasSales = false }: Props) {
   const isApprovedUser = mode === "partner"; // preserves 100% of existing partner behavior/rendering
   const isEmployeeMode = mode === "employee-create" || mode === "employee-edit";
   const router = useRouter();
@@ -522,10 +534,7 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
   // Employee mode only — the single Cost of Goods field shown in place of the Pricing section.
   const [costCurrency, setCostCurrency] = useState<"VND" | "CNY">(initialCostCurrency ?? "VND");
   const [costAmount, setCostAmount] = useState(initialCostAmount != null ? String(initialCostAmount) : "");
-  const computedImportedPriceVnd =
-    costAmount && Number.isFinite(parseFloat(costAmount))
-      ? Math.round(costCurrency === "CNY" ? parseFloat(costAmount) * 3950 * 1.1 : parseFloat(costAmount))
-      : null;
+  const employeeConverted = costAmount ? convertImportedCost(costAmount.replace(/,/g, ""), costCurrency, pricingSettings.rates) : null;
 
   const [form, setForm] = useState({
     name: product.name,
@@ -547,22 +556,15 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
     return [0, 1, 2].map((i) => (sd?.[i] != null ? String(sd[i]) : ""));
   };
   const [sizeDetailed, setSizeDetailed] = useState<string[]>(initSizeDetailed);
-  const [priceHint, setPriceHint] = useState<string | null>(null);
-
-  function suggestPrice() {
-    const vnd = parseFloat(form.imported_price_vnd);
-    if (!vnd || vnd <= 0) return;
-    const costUsd = vnd / 26000;
-    const multiplier = costUsd < 1000 ? 3.0 : costUsd < 3000 ? 2.7 : costUsd < 8000 ? 2.3 : 2.0;
-    const raw = costUsd * multiplier;
-    const suggested = raw < 2000
-      ? Math.round(raw / 50) * 50
-      : Math.round(raw / 100) * 100;
-    setForm(prev => ({ ...prev, price_display_usd: String(suggested) }));
-    setPriceHint(
-      `Suggested from ₫${Number(vnd).toLocaleString()} import cost → $${costUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} cost • ${multiplier}× tier. You can edit this price manually.`
-    );
-  }
+  // Imported cost: the product's own saved currency/amount/rates. A legacy
+  // product (no recorded rate) shows its VND cost with today's default rates
+  // for preview only — nothing cost-related is saved unless it's changed.
+  const isLegacyCost = !product.imported_currency && (product.imported_price_vnd ?? 0) > 0;
+  const [initialCost] = useState<CostFormState>(() => initialCostState(pricingSettings, product.imported_currency
+    ? { currency: product.imported_currency, amount: product.imported_amount ?? null, vndPerUsd: product.exchange_rate_vnd_per_usd ?? null, cnyPerUsd: product.exchange_rate_cny_per_usd ?? null }
+    : { currency: "VND", amount: product.imported_price_vnd || null }));
+  const [cost, setCost] = useState<CostFormState>(initialCost);
+  const costDirty = JSON.stringify(cost) !== JSON.stringify(initialCost);
 
   const blankRow = (): OptionRow => ({
     label: "",
@@ -967,6 +969,13 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
       const { orderedImageUrls, videoUrls } = await uploadNewFiles();
       const fd = new FormData();
       Object.entries(form).forEach(([k, v]) => fd.append(k, v));
+      // Cost is sent in structured fields, and only when it was changed —
+      // an untouched legacy cost is never re-derived at today's rates.
+      fd.delete("imported_price_vnd");
+      if (!isApprovedUser && costDirty) {
+        appendCostFields(fd, cost);
+        fd.set("cost_dirty", "true");
+      }
       fd.append("vendor_id", vendorId);
       fd.append("is_featured", String(isFeatured));
       fd.append("is_published", String(isPublished));
@@ -1526,8 +1535,8 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
                   className={`${inputClass} pl-7`}
                 />
               </div>
-              {costCurrency === "CNY" && computedImportedPriceVnd != null && (
-                <p className="mt-1 text-xs text-gray-400">≈ ₫{computedImportedPriceVnd.toLocaleString()} imported price (¥1 = ₫3,950 × 1.1)</p>
+              {costCurrency === "CNY" && employeeConverted && (
+                <p className="mt-1 text-xs text-gray-400">≈ ₫{employeeConverted.equivalentVnd.toLocaleString()} equivalent (approximate; converted on save at the store&apos;s rates)</p>
               )}
             </div>
           </div>
@@ -1544,26 +1553,17 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
                   <input
                     type="number" step="0.01" min="0"
                     value={form.price_display_usd}
-                    onChange={e => { set("price_display_usd")(e); setPriceHint(null); }}
+                    onChange={set("price_display_usd")}
                     placeholder="0.00"
                     className={`${inputClass} pl-7`}
                   />
                 </div>
-                {!isApprovedUser && (
-                  <button
-                    type="button"
-                    onClick={suggestPrice}
-                    className="shrink-0 px-3 py-2 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors whitespace-nowrap"
-                  >
-                    Suggest Price
-                  </button>
-                )}
+
               </div>
-              {priceHint ? (
-                <p className="mt-1 text-[11px] text-gray-400 dark:text-gray-500 leading-snug">{priceHint}</p>
-              ) : (
-                <p className="mt-1 text-xs text-gray-400">Control visibility with the toggle below.</p>
-              )}
+              <p className="mt-1 text-xs text-gray-400">
+                Control visibility with the toggle below.
+                {!isApprovedUser && product.pricing_model_version && <> · Pricing: {product.pricing_model_version === "manual" ? "manual" : product.pricing_model_version === "legacy" ? "legacy" : "formula"}</>}
+              </p>
             </div>
             {!isApprovedUser && (
               <div className="sm:col-span-2 pt-1">
@@ -1595,13 +1595,26 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
               <p className="mt-1 text-xs text-gray-400">Shown as the discounted price when status is On Sale</p>
             </div>
             {!isApprovedUser && (
-              <div>
-                <label className={labelClass}>Imported Price (VND)</label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-gray-400">₫</span>
-                  <input type="number" min="0" value={form.imported_price_vnd} onChange={set("imported_price_vnd")} className={`${inputClass} pl-7`} />
-                </div>
-              </div>
+              <ImportedCostPricing
+                settings={pricingSettings}
+                value={cost}
+                onChange={setCost}
+                displayPrice={form.price_display_usd}
+                onApplyPrice={(p) => setForm((f) => ({ ...f, price_display_usd: String(p) }))}
+                persistPreferences={false}
+                inputClass={inputClass}
+                labelClass={labelClass}
+                notice={
+                  <>
+                    {isLegacyCost && !costDirty && (
+                      <p className="text-xs text-gray-400">Legacy cost: no exchange rate was recorded for this product. The preview uses today&apos;s default rates; the cost is only re-saved if you change it.</p>
+                    )}
+                    {hasSales && costDirty && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">This piece has already sold. Changing its cost won&apos;t change the cost of goods already recorded on past orders.</p>
+                    )}
+                  </>
+                }
+              />
             )}
           </div>
         </section>

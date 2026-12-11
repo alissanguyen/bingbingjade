@@ -115,7 +115,7 @@ async function syncCheckoutSessions(gte: number, lt: number): Promise<{ sessions
   for await (const cs of stripe.checkout.sessions.list({
     created: { gte: Math.floor(gte / 1000), lt: Math.floor(lt / 1000) },
     limit: 100,
-    expand: ["data.line_items"],
+    expand: ["data.line_items", "data.total_details.breakdown"],
   })) {
     if (cs.status !== "complete") continue; // expired / abandoned checkouts never collected money
     const lineItems = await fetchAllLineItems(cs);
