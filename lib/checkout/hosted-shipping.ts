@@ -52,7 +52,7 @@ export function buildShippingOptions(params: {
     {
       shipping_rate_data: {
         type: "fixed_amount",
-        display_name: domestic ? "Complimentary U.S. Shipping" : "International Shipping",
+        display_name: domestic ? "Free U.S. Shipping" : "International Shipping",
         fixed_amount: { amount: Math.round(fee * 100), currency: "usd" },
         tax_behavior: "exclusive",
         tax_code: SHIPPING_TAX_CODE,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 
 const WHATSAPP_NUMBER = process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "";
 const MESSAGE = "Hi, I'd like to inquire about your jade pieces. Could you help me?";
@@ -16,6 +17,9 @@ function isDismissed() {
 export function WhatsAppFloatingButton() {
   const href = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(MESSAGE)}`;
   const btnRef = useRef<HTMLAnchorElement>(null);
+  // The checkout page pins its Proceed button to the bottom on mobile/tablet;
+  // sit above it there instead of covering it.
+  const onCheckout = usePathname()?.startsWith("/checkout") ?? false;
   const [dismissed, setDismissed] = useState(true); // start hidden to avoid flash
 
   useEffect(() => {
@@ -45,7 +49,7 @@ export function WhatsAppFloatingButton() {
   if (dismissed) return null;
 
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex items-center gap-1.5">
+    <div className={`fixed right-6 z-50 flex items-center gap-1.5 ${onCheckout ? "bottom-32 lg:bottom-6" : "bottom-6"}`}>
       <a
         ref={btnRef}
         href={href}
