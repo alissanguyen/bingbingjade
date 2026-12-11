@@ -509,7 +509,7 @@ describe("commitDiscount", () => {
         orderId: "order-123",
         discountAmountCents: 1000,
       })
-    ).resolves.toEqual({});
+    ).resolves.toEqual({ potentialAbuse: false });
 
     await expect(
       commitDiscount({
@@ -519,7 +519,7 @@ describe("commitDiscount", () => {
         orderId: "order-123",
         discountAmountCents: 1000,
       })
-    ).resolves.toEqual({});
+    ).resolves.toEqual({ potentialAbuse: false });
   });
 });
 
@@ -543,9 +543,9 @@ describe("processReferralRewardOnDelivery", () => {
       error: null,
     });
 
-    const result = await processReferralRewardOnDelivery("order-123", "ref-1");
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 30000);
 
-    expect(result).toBe("referrer-1");
+    expect(result).toEqual({ referrerCustomerId: "referrer-1", rewardDollars: 10 });
     expect(mockChain.insert).toHaveBeenCalled(); // store_credit_ledger entry
     expect(mockChain.update).toHaveBeenCalled(); // balance + referral status update
   });
@@ -561,7 +561,7 @@ describe("processReferralRewardOnDelivery", () => {
       error: null,
     });
 
-    const result = await processReferralRewardOnDelivery("order-123", "ref-1");
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 30000);
 
     expect(result).toBeNull();
     expect(mockChain.insert).not.toHaveBeenCalled();
@@ -578,8 +578,8 @@ describe("processReferralRewardOnDelivery", () => {
       error: null,
     });
 
-    const first = await processReferralRewardOnDelivery("order-1", "ref-1");
-    expect(first).toBe("ref-cust");
+    const first = await processReferralRewardOnDelivery("order-1", "ref-1", 30000);
+    expect(first).toEqual({ referrerCustomerId: "ref-cust", rewardDollars: 10 });
     expect(mockChain.insert).toHaveBeenCalledTimes(1);
 
     vi.clearAllMocks();
@@ -597,7 +597,7 @@ describe("processReferralRewardOnDelivery", () => {
       error: null,
     });
 
-    const second = await processReferralRewardOnDelivery("order-1", "ref-1");
+    const second = await processReferralRewardOnDelivery("order-1", "ref-1", 30000);
     expect(second).toBeNull();
     expect(mockChain.insert).not.toHaveBeenCalled();
   });
@@ -613,7 +613,7 @@ describe("processReferralRewardOnDelivery", () => {
       error: null,
     });
 
-    const result = await processReferralRewardOnDelivery("order-123", "ref-1");
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 30000);
 
     expect(result).toBeNull();
     expect(mockChain.insert).not.toHaveBeenCalled();
@@ -621,7 +621,7 @@ describe("processReferralRewardOnDelivery", () => {
 
   it("returns null if referral record does not exist", async () => {
     // Default: maybySingle resolves to { data: null }
-    const result = await processReferralRewardOnDelivery("order-999", "ref-missing");
+    const result = await processReferralRewardOnDelivery("order-999", "ref-missing", 30000);
 
     expect(result).toBeNull();
   });

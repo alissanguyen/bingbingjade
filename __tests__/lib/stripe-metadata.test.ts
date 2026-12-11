@@ -76,8 +76,18 @@ describe("encodeCheckoutItems", () => {
 
 describe("decodeCheckoutItems", () => {
   it("round-trips a single item", () => {
-    const original: MetaItem[] = [{ productId: UUID_A, optionId: UUID_B, price: 99.99 }];
+    const original: MetaItem[] = [{ productId: UUID_A, optionId: UUID_B, price: 99.99, fulfillmentType: "sourced_for_you" }];
     expect(decodeCheckoutItems(encodeCheckoutItems(original))).toEqual(original);
+  });
+
+  it("round-trips the Ship Now fulfillment type (used to tell Ship Now orders apart)", () => {
+    const original: MetaItem[] = [{ productId: UUID_A, optionId: null, price: 120, fulfillmentType: "available_now" }];
+    expect(decodeCheckoutItems(encodeCheckoutItems(original))).toEqual(original);
+  });
+
+  it("defaults items encoded without a fulfillment type to Sourced for You", () => {
+    const decoded = decodeCheckoutItems(encodeCheckoutItems([{ productId: UUID_A, optionId: null, price: 50 }]));
+    expect(decoded[0].fulfillmentType).toBe("sourced_for_you");
   });
 
   it("round-trips 10 items across multiple chunks", () => {
@@ -85,6 +95,7 @@ describe("decodeCheckoutItems", () => {
       productId: UUID_A,
       optionId: i % 2 === 0 ? UUID_B : null,
       price: i * 10 + 1.5,
+      fulfillmentType: (i % 3 === 0 ? "available_now" : "sourced_for_you") as MetaItem["fulfillmentType"],
     }));
     const decoded = decodeCheckoutItems(encodeCheckoutItems(original));
     expect(decoded).toEqual(original);
@@ -104,7 +115,7 @@ describe("decodeCheckoutItems", () => {
     };
     const result = decodeCheckoutItems(legacy);
     expect(result).toHaveLength(1);
-    expect(result[0]).toEqual({ productId: UUID_A, optionId: null, price: 150 });
+    expect(result[0]).toEqual({ productId: UUID_A, optionId: null, price: 150, fulfillmentType: "sourced_for_you" });
   });
 
   it("returns [] for null metadata", () => {
