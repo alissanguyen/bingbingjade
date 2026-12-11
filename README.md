@@ -120,9 +120,9 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
 
 ### Admin CMS (Password-Protected)
 
-- **Add product** — rich form with media upload, image crop (react-easy-crop), video trim, category/origin/color/tier tagging, pricing, and vendor attribution
+- **Add product** — rich form with media upload, image crop (react-easy-crop), video trim, category/origin/color/tier tagging, pricing, and vendor attribution. Photos are processed and uploaded **in the background as each crop is confirmed**, so Add Product only waits for whatever is still in flight (see *Background Image Uploads* below)
 - **AI-assisted copy generation** — admin can click "Generate Copy" to have Claude analyse the actual uploaded product photos (via vision API) alongside structured product facts and raw vendor notes (Vietnamese or English). Claude generates an elevated product title, a luxury single-paragraph description, and a trust-building blemishes note. All fields are editable before saving. Claude also extracts size, dimensions, origin, and imported price from the vendor notes. A pre-flight token-count check enforces a per-request cost cap ($0.20) before any tokens are billed
-- **Edit product** — same full-featured form, pre-populated with existing data; includes lightbox for existing images and inline video preview; pending images (pre-background-processing) are also uploaded and saved when the form is submitted
+- **Edit product** — same full-featured form, pre-populated with existing data; includes lightbox for existing images and inline video preview; pending images (pre-background-processing) are also saved to the listing when the form is submitted. New and re-cropped photos upload in the background; published photos are never touched until Save, and re-cropping one starts from its clean pre-watermark original so the logo is never doubled
 - **Draft/publish workflow** — products default to draft and are hidden from the storefront until explicitly published; `published_at` timestamp set only on first publish
 - **Product status values** — `available`, `on_sale`, `sold`, `archived`; `is_clearance` boolean is independent from status and can coexist with any status
 - **Bulk operations** — select multiple products to batch-update status (available / on sale / sold) or bulk delete
@@ -172,7 +172,7 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - Displays vendor name, platform, and contact alongside product metadata
   - Individual delete (removes from DB + storage) and **bulk delete** — checkbox-select multiple images, single `DELETE ?ids=...` request removes all from both DB and Supabase storage
   - Originals are stored in a separate private bucket path (`originals/`) during the upload pipeline; vendor provenance snapshot stored in `product_originals` at upload time
-- **Coupon campaign management** (`/coupons-admin`) — create seasonal/promotional codes with configurable discount type (fixed, percent, or tiered $10/$20), active date window, minimum order amount, per-customer and global redemption caps, and new-customer restriction; toggle active/inactive; live redemption count per campaign
+- **Coupon campaign management** (`/coupons-admin`) — create seasonal/promotional codes with configurable discount type (fixed, percent, or tiered $10/$20), active date window, minimum order amount, per-customer and global redemption caps, and new-customer restriction; toggle active/inactive; live redemption count per campaign. Each coupon shows its **effective status** (Active / Expired / Redeemed / Inactive / Scheduled — see *Coupon status & email lifecycle*), with filter tabs including *Expiring soon*, an **Edit expiration** dialog, a **Send Email** dialog and a per-coupon email/expiration history
 - **Subscriber management** (`/subscribers-admin`) — view all email subscribers with their coupon code, expiry, and status (Active / Used / Expired / No code); filter tabs; resend welcome coupon email to individual subscriber; bulk email with custom subject and message body targeting all or unused-coupon subscribers; backfill coupon codes for pre-migration subscribers
 - **Admin profile** (`/profile`) — at-a-glance action items: pending product approvals and pending partner token requests with inline approve/deny and adjustable grant amount
 - **Beta checkout mode** — checkout locked to admin during soft-launch; toggle to public with `NEXT_PUBLIC_CHECKOUT_MODE=live`
@@ -437,16 +437,34 @@ A public, brand-only masonry photo gallery at `/bingbing-gallery` — separate f
 
 ### Image Processing Pipeline
 
-Every uploaded product image goes through an automated server-side processing pipeline before being stored:
+Every product photo goes through one server-side Sharp pipeline (`lib/watermark.ts`):
 
 1. **EXIF rotation correction** — eliminates sideways iPhone photos
 2. **Resize to 2000px max** — reduces 15–20 MB originals by ~70%
-3. **Watermark compositing** — SVG logo rasterized by Sharp; position is category-aware:
-   - **Bangle / Necklace** → center-right
-   - **All other categories** → bottom-left
-4. **Single JPEG encode at quality 90** — one-pass pipeline eliminates double-compression artifacts
-5. Both originals and watermarked versions stored in a private Supabase bucket, served via short-lived signed URLs
-6. **SKU assignment** — each product is assigned a unique 8-digit SKU on creation; every uploaded image is recorded in `product_original_images` tied to that SKU for vendor provenance tracking
+3. **Watermark compositing** — SVG logo rasterized by Sharp (cached per output width) at 70% opacity; placement is chosen per listing (see below):
+   - **Center** — center-right (right edge 30% in from the right, vertically centered); default for bangles and necklaces
+   - **Bottom left** — 10% from the left and bottom edges; default for every other category
+4. **Single WebP encode at quality 90** — one-pass pipeline, no double compression
+5. Watermarked output stored at `wm/<id>.webp` in the public `jade-images` bucket; the clean (pre-watermark) source sits next to it at `originals/<id>`, so any published image can be re-processed later without watermarking a watermark
+6. **SKU assignment** — each product gets a unique 8-digit SKU on creation; every original photo added to the listing is recorded in `product_original_images` against that SKU for vendor provenance
+
+### Background Image Uploads (`/add`, `/edit`)
+
+The admin still crops every photo by hand, but uploading no longer waits for the Add Product click. Previously every image was sent one at a time through a Vercel function at submit, followed by a second sequential loop re-uploading every original; a 30-photo listing meant ~60 sequential requests and 1–3 minutes of waiting.
+
+- **On crop confirm** the crop modal closes instantly and returns crop coordinates; the image is rendered in a **Web Worker** (`OffscreenCanvas` + `createImageBitmap`, EXIF-oriented; main-thread fallback), uploaded **straight to Storage** via a single-use signed URL (no Vercel body-size limit), then watermarked on the server with the pipeline above
+- **Bounded queue** (`lib/product-images/queue.ts`) — at most 2 images rendering and 4 uploading at once; originals upload once each at low priority. Measured server-side: watermarking 30 real photos takes 3.0s at 4-way concurrency vs 11.4s sequentially, with byte-identical output
+- **Quality** — crops keep full source resolution at JPEG 0.95 before the single WebP encode; no automatic enhancement (saturation / vibrance stay manual)
+- **Per-image lifecycle** — Awaiting crop → Queued → Processing → Uploading → Uploaded (or Failed), shown on each tile with a progress summary (selected / cropped / uploading / uploaded / failed), per-image retry and *Retry all failed*. Photos with no crop chosen can be uploaded with **Use as-is**
+- **Listing-level logo placement** — Center / Bottom left selector, defaulting by category; a manual choice is never overridden by a later category change, and *Reset to category default* restores it. Changing it re-watermarks finished photos **from their clean source on the server** — nothing is re-uploaded and the logo is never applied twice. Tiles preview where the logo will go
+- **Revisions** — re-crop (always from the untouched original), placement change and retry each bump the image's revision; a result for an older revision is discarded on both the client and the server, so a slow stale upload can never replace a newer crop
+- **Remove / reorder** — remove cancels in-flight work and the server refuses any late completion and deletes the files; reorder only changes order (index 0 = cover)
+- **Fast, safe finalize** — Add Product / Save verifies every path is the latest finished upload of the caller's session (`verifySessionImages`), blocks on anything uncropped or failed, then writes the product row and links the session (`finalizeSession`). A duplicate submit of the same listing (same SKU + same image paths) completes idempotently instead of creating a second product; the SKU is regenerated after each successful add
+- **Draft recovery (`/add`)** — originals, crop settings and form fields are kept in IndexedDB; after a refresh a banner offers *Restore* (finished uploads are recovered from the server, not re-sent) or *Discard* (deletes the session's files). The tab warns before closing while uploads are running
+- **`/edit`** — published photos stay as they are until Save and are never re-watermarked; *Re-apply logo placement to published photos* re-processes them from their clean originals when available. Leaving without saving discards the session's uploads
+- **Catalog contributors** — same flow, writing only to the private `jade-employee-drafts` bucket with no separate originals copy (unchanged rules)
+- **Cleanup** — `/api/cron/cleanup-image-uploads` (daily) expires sessions untouched for `IMAGE_UPLOAD_SESSION_TTL_HOURS` (default 72) and deletes their files. Nothing is ever deleted while a product, product option, pending partner edit or employee submission references it (`image_path_is_referenced()`), and finalized images are never touched
+- **Security** — tracking table `product_image_uploads` (migration 138) has RLS on with no policies (service role only); the browser only ever receives single-use signed upload URLs, and each session is bound to the account that created it
 
 ### Payment & Order Processing
 
@@ -505,9 +523,9 @@ A production-hardened discount engine with no stacking (exactly one discount sou
 **Personal customer coupons:** admin can issue one-time coupons to specific customers from `/coupons-admin` → "Customer Coupon":
 - Customer field is a live search combobox (debounced, searches by name or email via `/api/admin/customers`)
 - Purpose: "Thank You Note" or "Retention Encourage" — each generates distinct email copy
-- Auto 3-month validity — `ends_at` is always set to 90 days from creation; no manual expiry input
+- Auto 3-month validity — `ends_at` is set to 90 days from creation, once, when the coupon is created; it is never recomputed afterwards (resending an email no longer resets it). Admins can change it intentionally with **Edit expiration** (see below)
 - Optional scheduled send — leave blank to send immediately, or pick a future datetime; a Vercel cron job picks up pending sends daily (09:00 UTC)
-- **Automatic reminder emails** — sent at 30 days ("still waiting", green) and 60 days ("expires soon", amber warning) after the original send, only if the coupon hasn't been redeemed and is still valid; tracked via `reminder1_sent_at` / `reminder2_sent_at` columns
+- **Automatic reminder emails** — sent at 30 days ("still waiting", green) and 60 days ("expires soon", amber warning) after the original send, only if the coupon is still Active (unredeemed, unexpired, switched on); tracked via `reminder1_sent_at` / `reminder2_sent_at`. Because sends no longer overwrite `email_sent_at`, the schedule doesn't restart after a manual resend
 
 **Giveaway coupons:** admin can issue never-expiring single-use coupons to anyone (including non-clients) from `/coupons-admin` → "Giveaway":
 - Free-text recipient email — no customer search required; works for contest winners, influencers, or anyone not yet in the system
@@ -515,6 +533,14 @@ A production-hardened discount engine with no stacking (exactly one discount sou
 - `never_expires: true` flag bypasses the 3-month auto-expiry that normally applies to customer coupons; `ends_at` is stored as `null`
 - Sends the thank-you coupon email immediately on creation
 - Shown with an amber "Giveaway" badge in the campaign table (distinguished from "Thank You" by `ends_at IS NULL`)
+
+**Coupon status & email lifecycle** (`lib/coupon-status.ts`, `lib/coupon-lifecycle.ts`):
+- **Effective status is computed, not stored** — the `active` flag is only the admin's on/off switch. Every surface (admin list, API routes, checkout validation, email eligibility, cron) derives the same status from the row and the clock: *Scheduled* (before `starts_at`), *Active*, *Expired* (past `ends_at`, even if `active` is still true), *Redeemed* (redemption cap reached) or *Inactive*. Checkout rejects anything not Active
+- **Business timezone** — admin-chosen expiration dates are calendar days in America/Los_Angeles, stored as the last millisecond of that day; dates in emails and the admin UI are formatted in the same timezone
+- **Edit expiration** — extend by 7 / 14 / 30 / 60 / 90 days (from the current expiry, or from today if already expired), pick a custom date, or remove the expiration; every change is written to `audit_logs` with the old/new date and reason. Toggling active never touches `ends_at`, and vice versa
+- **Send Email** — *Initial*, *Reminder* or *Expiring soon*, all built from the stored row (the preview and the sent email are the same builder). Sending is refused for expired, redeemed, inactive or scheduled coupons; *Expiring soon* is refused for coupons with no expiry and warns when expiry is more than 7 days away. A short send lock prevents double sends, and delivery tracking (`last_email_sent_at`, `last_email_type`, per-type counters) never changes the coupon's expiry, status or redemptions
+- **Race-safe redemption** — the redemption cap is enforced inside `redeem_coupon_campaign()` with a row lock (migration 137), so two simultaneous checkouts can't both use the last redemption
+- **History** — `GET /api/admin/coupons/[id]` returns the coupon with its live redemption count and its email/expiration history
 
 **Email subscribers (`/api/subscribe`):**
 - Upserts email into `email_subscribers`; returns `{ alreadySubscribed: true }` for duplicates (idempotent, handles `23505` race)
@@ -697,7 +723,10 @@ jade-shop/
 │   ├── active-event-prices.ts          # Resolves live campaign event pricing per product
 │   ├── collection-email.ts             # Collection drop email HTML rendering
 │   ├── claude.ts
-│   ├── watermark.ts
+│   ├── watermark.ts                    # Sharp pipeline; listing-level logo placement
+│   ├── product-images/                 # Background uploads: queue, crop worker, IndexedDB drafts, server lib
+│   ├── coupon-status.ts                # Effective coupon status, expiry math, email eligibility (pure)
+│   ├── coupon-lifecycle.ts             # Coupon email send/track, audited expiration changes
 │   ├── storage.ts
 │   ├── stripe.ts
 │   ├── supabase.ts
@@ -717,7 +746,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_136.sql
+│   └── migration_001.sql → migration_138.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -857,12 +886,17 @@ Page renders (RSC) → resolveImageUrl("wm/abc123.jpg")
 | `/api/subscribe` | POST | — | Add email to subscribers list; generate 6-digit coupon; fire welcome email |
 | `/api/validate-discount` | POST | — | Preview discount (read-only); returns amount + message |
 | `/api/unsubscribe` | GET | — | Soft-delete subscriber by token (`?token=<uuid>`) |
-| `/api/upload-image` | POST | `admin_session` cookie | Watermark + upload product image; record in `product_original_images` |
+| `/api/upload-image` | POST | `admin_session` cookie | Legacy single-request watermark + upload (kept for older open tabs; the product forms now use `/api/product-images`) |
+| `/api/product-images` | POST | admin / partner / contributor session | Background uploads: `slot` (signed upload URL), `raw-done`, `process` (watermark a session source with a logo placement), `remove`, `discard` (whole session) |
+| `/api/product-images?session=<id>` | GET | admin / partner / contributor session | The caller's upload rows for a session (draft recovery) |
+| `/api/cron/cleanup-image-uploads` | GET | `CRON_SECRET` bearer | Expire abandoned upload sessions and delete their unreferenced files |
 | `/api/create-upload-url` | POST | `admin_session` cookie | Signed URL for direct video upload |
 | `/api/generate-product-copy` | POST | session cookie | Claude vision → title, description, blemishes, facts; token-gated for partners |
 | `/api/revalidate` | POST | `?secret=` query param | Clear Next.js ISR cache for product pages |
 | `/api/admin/coupons` | GET / POST | `admin_session` cookie | List campaigns with redemption counts / create campaign |
-| `/api/admin/coupons/[id]` | PATCH | `admin_session` cookie | Update campaign (toggle active, edit fields) |
+| `/api/admin/coupons/[id]` | GET | `admin_session` cookie | Coupon with live redemption count + email/expiration history |
+| `/api/admin/coupons/[id]` | PATCH | `admin_session` cookie | Update campaign (toggle active, edit fields); `ends_at` + `expiration_reason` for an audited expiration change |
+| `/api/admin/coupons/[id]/resend` | POST | `admin_session` cookie | Send `initial` / `reminder` / `expiring_soon` email, subject to eligibility rules |
 | `/api/admin/subscribers` | GET | `admin_session` cookie | List subscribers filtered by status |
 | `/api/admin/subscribers/[id]/resend` | POST | `admin_session` cookie | Resend welcome coupon email to subscriber |
 | `/api/admin/subscribers/bulk-email` | POST | `admin_session` cookie | Send broadcast email to all or unused-coupon subscribers |
@@ -954,9 +988,12 @@ REVALIDATE_SECRET=                  # Shared secret for /api/revalidate
 # Generate with: openssl rand -hex 32
 CRON_SECRET=
 ADMIN_REMINDER_EMAIL=               # Optional; daily authorized-payment reminder recipient (default contact@bingbingjade.com)
+
+# Background image uploads (optional)
+IMAGE_UPLOAD_SESSION_TTL_HOURS=72   # Unsaved upload sessions older than this are cleaned up (minimum 24)
 ```
 
-**Scheduled jobs** (`vercel.json`, all daily, UTC): `auto-archive-products` 02:00, `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
+**Scheduled jobs** (`vercel.json`, all daily, UTC): `auto-archive-products` 02:00, `cleanup-image-uploads` 03:30, `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
 
 ---
 
@@ -1081,6 +1118,8 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 134 | Inventory Investments — `inventory_batches.sourcing_type` (existing rows default to supplier batches) and self-sourced batch settings; `inventory_batch_items` becomes the per-unit table for every sourcing method (`batch_id` nullable, original currency/amount/historical rate, actual-USD override, disposition, archival, `INV-` codes, unique active `product_id`); `inventory_item_expenses` with capitalized/selling/operating classification; `sourcing_trips`; trip links on `business_expenses`; default rates in `accounting_settings`; private `inventory-documents` bucket + `inventory_documents`. Additive only, rollback block included |
 | 135 | AI Inventory Analyst — `inventory_ai_analyses` (cached analyses + usage/cost log, unique pending index for in-flight dedup, RLS service-role only) and optional business-target columns on `accounting_settings`. Additive only |
 | 136 | Hybrid cost allocation: item reference price / preserved original / source / lock / placeholder columns, batch allocation status + missing-price strategy + input hash, `inventory_allocation_runs` history (RLS service-role only), transactional `apply_inventory_allocation()` function. Existing supplier batches with any assigned cost are backfilled as `provisional`. Additive only |
+| 137 | Coupon email lifecycle — `coupon_campaigns.last_email_sent_at` / `last_email_type` / `reminder_email_count` / `expiring_soon_email_count` / `email_send_lock_until`; `redeem_coupon_campaign()` enforces the redemption cap under a row lock. No existing expiration dates changed |
+| 138 | Background image uploads — `product_image_uploads` tracking table (session, revision, crop, logo placement, status, storage paths; RLS on, service role only) and `image_path_is_referenced()` used before any file delete. Additive only |
 
 ---
 
@@ -1121,6 +1160,12 @@ Deployed on Vercel with the following non-default configuration:
 
 **Why private storage buckets with signed URLs instead of public buckets?**
 Public bucket URLs are permanent and predictable — watermarked product images could be hotlinked or scraped by knowing the path. Private buckets require a signed URL (24-hour TTL) to access any file. The tradeoff is a small latency cost on cache misses when signed URLs must be generated at render time.
+
+**Why upload images while the admin is still cropping instead of at submit?**
+Cropping is the slow, human part of listing a piece, and the network sat idle during it. Doing all the work at submit meant every photo was sent one after another through a Vercel function, then every original was sent again. Starting each image's work the moment its crop is confirmed overlaps that work with the admin's own time, so by the time the form is filled in there is usually nothing left to wait for. Watermarking stays on the server with the same Sharp code, so output is identical and nothing depends on browser image encoders (Safari can't encode WebP from a canvas). Uploads go straight to Storage via signed URLs, which also removes Vercel's request-size limit from the path. Revisions plus conditional updates make stale results harmless, and permanent paths from the start mean saving the product never moves or copies a file.
+
+**Why is coupon status computed instead of stored?**
+The old model trusted an `active` flag plus whatever date happened to be in `ends_at`, and resending an email recomputed `ends_at` from "now", silently extending coupons. Deriving status from the row and the clock on every read means a coupon expires exactly when its date passes, with no job that has to flip a flag. The admin UI, checkout, the email rules and the cron job can't disagree, because they call the same pure function. Expiration only changes through an explicit, audited admin action.
 
 **Why a single Sharp pipeline instead of two passes?**
 An early implementation resized to a JPEG buffer first, then composited the watermark onto that buffer and encoded again. This caused visible degradation (each JPEG encode is lossy). The final implementation computes post-resize dimensions analytically from original metadata, positions the watermark against those dimensions, then runs a single pipeline: rotate → resize → composite → JPEG. One encode, no quality loss.
