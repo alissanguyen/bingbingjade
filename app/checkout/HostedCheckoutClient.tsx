@@ -241,9 +241,9 @@ export function HostedCheckoutClient() {
     <div className="min-h-screen bg-white dark:bg-gray-950 text-gray-800 dark:text-gray-200">
       <div className="mx-auto max-w-7xl px-4 sm:px-8 pt-8 sm:pt-12 pb-40 lg:pb-16">
         <p className="text-[11px] sm:text-xs uppercase tracking-[0.3em] text-emerald-700 dark:text-emerald-400">Secure checkout</p>
-        <h1 className="mt-2 font-serif text-3xl sm:text-4xl text-gray-900 dark:text-gray-50">Your order</h1>
+        <h1 className="mt-2 font-serif text-3xl sm:text-4xl text-gray-900 dark:text-gray-50">Your cart</h1>
 
-        <div className="mt-8 lg:grid lg:grid-cols-[1fr_460px] lg:gap-10 xl:gap-14 items-start">
+        <div className="mt-8 sm:px-0 lg:grid lg:grid-cols-[1fr_460px] lg:gap-10 xl:gap-14 items-start">
           {/* ── LEFT: items ───────────────────────────────────── */}
           <div>
             <div className="mb-5 flex items-center justify-between">
@@ -280,7 +280,7 @@ export function HostedCheckoutClient() {
                     </Link>
                     <div className="min-w-0 flex-1 flex flex-col justify-between">
                       <div>
-                        <Link href={href} className="block text-sm sm:text-base font-medium text-gray-900 dark:text-gray-100 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors line-clamp-2">
+                        <Link href={href} className="block text-[15px] sm:text-base font-medium text-gray-900 dark:text-gray-100 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors line-clamp-2">
                           {item.productName}
                         </Link>
                         {item.optionLabel && <p className="mt-1 text-xs sm:text-sm text-gray-500 dark:text-gray-400">{item.optionLabel}</p>}
@@ -340,13 +340,13 @@ export function HostedCheckoutClient() {
                 </div>
 
                 {/* Totals */}
-                <div className="space-y-2 text-sm">
-                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400">Subtotal · {available.length} {available.length === 1 ? "piece" : "pieces"}</span><span className="font-medium text-emerald-700 dark:text-emerald-400">{usd(subtotal)}</span></div>
-                  {discountPreview && <div className="flex justify-between text-emerald-700 dark:text-emerald-400"><span>{discountPreview.message}</span><span>−{usd(discountPreview.amountCents / 100)}</span></div>}
-                  {depositCredit > 0 && <div className="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Reservation deposit</span><span>−{usd(depositCredit)}</span></div>}
-                  {creditPreview && <div className="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Store credit {creditPreview.masked}</span><span>−{usd(creditPreview.eligibleCents / 100)}</span></div>}
-                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400">Shipping</span><span className="text-gray-700 dark:text-gray-300">{isUS ? "Free" : "Calculated at next step"}</span></div>
-                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400">Tax</span><span className="text-gray-700 dark:text-gray-300">Calculated at next step, if applicable</span></div>
+                <div className="space-y-2 ">
+                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400 text-[12px] sm:text-sm">Subtotal · {available.length} {available.length === 1 ? "piece" : "pieces"}</span><span className="font-medium text-emerald-700 dark:text-emerald-400">{usd(subtotal)}</span></div>
+                  {discountPreview && <div className="flex justify-between text-emerald-700 dark:text-emerald-400 text-sm"><span>{discountPreview.message}</span><span>−{usd(discountPreview.amountCents / 100)}</span></div>}
+                  {depositCredit > 0 && <div className="flex justify-between text-emerald-700 dark:text-emerald-400 text-[12px] sm:text-sm"><span>Reservation deposit</span><span>−{usd(depositCredit)}</span></div>}
+                  {creditPreview && <div className="flex justify-between text-emerald-700 dark:text-emerald-400 text-[12px] sm:text-sm"><span>Store credit {creditPreview.masked}</span><span>−{usd(creditPreview.eligibleCents / 100)}</span></div>}
+                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400 text-[12px] sm:text-sm">Shipping</span><span className="text-gray-700 dark:text-gray-300 text-[12px] sm:text-sm">{isUS ? "Free" : "Calculated at next step"}</span></div>
+                  <div className="flex justify-between"><span className="text-gray-500 dark:text-gray-400 text-[12px] sm:text-sm">Tax</span><span className="text-gray-700 dark:text-gray-300 text-[12px] sm:text-sm">Calculated at next step, if applicable</span></div>
                   {(discountPreview || creditPreview || depositCredit > 0) && (
                     <div className="flex justify-between border-t border-gray-100 dark:border-gray-800 pt-2 font-medium"><span className="text-gray-700 dark:text-gray-300">Estimated before shipping &amp; tax</span><span className="text-gray-900 dark:text-gray-50">{usd(estimate)}</span></div>
                   )}
@@ -362,18 +362,18 @@ export function HostedCheckoutClient() {
                     <div className="space-y-4 border-t border-gray-200 dark:border-gray-800 p-4">
                       <div>
                         <div className="flex gap-2">
-                          <input value={discountCode} onChange={(e) => { setDiscountCode(e.target.value); setDiscountPreview(null); }} placeholder="Discount or referral code" className={inputCls} autoCapitalize="characters" />
+                          <input value={discountCode} onChange={(e) => { setDiscountCode(e.target.value); setDiscountPreview(null); }} placeholder="Discount or referral code" className={inputCls + " text-[12px] sm:text-sm"} autoCapitalize="characters" />
                           <button onClick={applyDiscount} className="shrink-0 rounded-lg border border-emerald-600/50 px-4 text-sm text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10">Apply</button>
                         </div>
                         {discountError && <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{discountError}</p>}
                       </div>
                       <div>
-                        <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" placeholder="Email (only for store credit or account rewards)" className={inputCls} autoComplete="email" />
+                        <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" placeholder="Email (only for store credit/rewards)" className={inputCls + " text-[12px] sm:text-sm"} autoComplete="email" />
                         <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">Otherwise you&apos;ll enter your email securely on the next page.</p>
                       </div>
                       <div>
                         <div className="flex gap-2">
-                          <input value={storeCreditCode} onChange={(e) => { setStoreCreditCode(e.target.value); setCreditPreview(null); }} placeholder="Store credit code" className={inputCls} autoCapitalize="characters" />
+                          <input value={storeCreditCode} onChange={(e) => { setStoreCreditCode(e.target.value); setCreditPreview(null); }} placeholder="Store credit code" className={inputCls + " text-[12px] sm:text-sm"} autoCapitalize="characters" />
                           <button onClick={applyStoreCredit} disabled={!storeCreditCode.trim() || !email.trim()} className="shrink-0 rounded-lg border border-emerald-600/50 px-4 text-sm text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 disabled:opacity-40">Apply</button>
                         </div>
                         {creditError && <p className="mt-1.5 text-xs text-red-600 dark:text-red-400">{creditError}</p>}
