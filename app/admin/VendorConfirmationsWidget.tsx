@@ -1,12 +1,17 @@
 import Link from "next/link";
+import { classifyAuthorization, KIND_LABEL, STAGE_LABEL, type AuthorizedOrderRow } from "@/lib/authorization-reminders";
 
-export type VendorConfirmationOrder = {
-  id: string;
-  order_number: string | null;
-  customer_name: string | null;
-  authorized_amount: number | null;
-  authorization_expires_at: string | null;
-};
+export type VendorConfirmationOrder = AuthorizedOrderRow;
+
+const STAGE_COLOR = {
+  ready_to_capture: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
+  in_window: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300",
+  awaiting_vendor: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+} as const;
+
+function fmtTime(iso: string) {
+  return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
 
 function fmt(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -47,6 +52,10 @@ export function VendorConfirmationsWidget({ orders }: { orders: VendorConfirmati
           <ul className="space-y-2">
             {orders.map((order) => {
               const badge = badgeFor(order.authorization_expires_at);
+              const r = classifyAuthorization(order);
+              const stageText = r.stage === "in_window" && r.readyAt
+                ? `${STAGE_LABEL.in_window} · ready ${fmtTime(r.readyAt)}`
+                : STAGE_LABEL[r.stage];
               return (
                 <li key={order.id}>
                   <Link
@@ -60,6 +69,10 @@ export function VendorConfirmationsWidget({ orders }: { orders: VendorConfirmati
                       <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
                         {order.authorized_amount != null ? `$${(order.authorized_amount / 100).toFixed(2)} authorized` : "Amount unknown"}
                         {order.authorization_expires_at ? ` · deadline ${fmt(order.authorization_expires_at)}` : ""}
+                      </p>
+                      <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="text-gray-500 dark:text-gray-400">{KIND_LABEL[r.kind]}</span>
+                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${STAGE_COLOR[r.stage]}`}>{stageText}</span>
                       </p>
                     </div>
                     <span className={`shrink-0 inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${badge.color}`}>

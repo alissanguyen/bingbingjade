@@ -28,7 +28,7 @@ export default async function AdminProfilePage() {
       .order("created_at", { ascending: false }),
     supabaseAdmin
       .from("orders")
-      .select("id, order_number, customer_name, authorized_amount, authorization_expires_at")
+      .select("id, order_number, customer_name, source, order_status, authorized_amount, authorized_at, authorization_expires_at, order_items(inventory_type)")
       .eq("capture_status", "authorized")
       .order("authorization_expires_at", { ascending: true }),
   ]);
