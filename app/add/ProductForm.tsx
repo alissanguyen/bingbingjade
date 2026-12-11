@@ -1,10 +1,25 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { createProduct } from "./actions";
 import { createVendor } from "@/app/addvendor/actions";
 import { ImageCropModal, VideoTrimModal } from "./MediaCroppers";
+import { generateSku } from "@/lib/slug";
+import { ImageUploadQueue, newUuid, type SerializedItem } from "@/lib/product-images/queue";
+import { browserQueueApi, fetchSessionRows } from "@/lib/product-images/api-client";
+import { renderCroppedSource } from "@/lib/product-images/crop-client";
+import type { CropSpec } from "@/lib/product-images/crop-render";
+import { effectiveLogoPlacement, isLogoPlacement, type LogoPlacement } from "@/lib/product-images/placement";
+import { clearDraft, DRAFT_MAX_AGE_MS, loadDraft, saveDraftFile, saveDraftMeta } from "@/lib/product-images/draft-store";
+import {
+  LogoPlacementSelector,
+  TileStatus,
+  UploadProgress,
+  WatermarkPreview,
+  useQueueSnapshot,
+  useUnloadGuard,
+} from "./ImageUploadUI";
 import type { Vendor, VendorPlatform } from "@/types/vendor";
 import type { ProductCategory, OptionStatus } from "@/types/product";
 
@@ -337,15 +352,24 @@ function VendorSearch({ vendors: initialVendors, value, onChange }: { vendors: V
   );
 }
 
-export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, onEmployeeSaveDraft, canViewVendors = false }: Props) {
+const browserPreviews = { create: (b: Blob) => URL.createObjectURL(b), revoke: (u: string) => URL.revokeObjectURL(u) };
+
+export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmployeeSubmit, onEmployeeSaveDraft, canViewVendors = false }: Props) {
   const isApprovedUser = mode === "partner"; // preserves 100% of existing partner behavior/rendering
   const isEmployeeMode = mode === "employee-create" || mode === "employee-edit";
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
 
+  // A new SKU per listing (regenerated after each successful Add so a second
+  // product added from the same page never collides on products.sku).
+  const [sku, setSku] = useState(initialSku);
+
   // ── Two-queue image system ────────────────────────────────────────────────────
-  // Pending Process: originals land here — never leave, saved to originals/ on submit
-  // Accepted: processed/skipped images that go into products.images
+  // Pending Process: originals land here — every one is saved to originals/
+  //   (uploaded once, in the background) and linked to the SKU on save.
+  // Accepted: the listing's photos. Each is cropped by hand; on confirm it is
+  //   processed + watermarked + uploaded in the background (ImageUploadQueue),
+  //   so Add Product only waits for whatever is still in flight.
   type PendingItem = {
     id: string;
     file: File;
@@ -353,16 +377,25 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
     processing: "navy" | "beige" | null;
     error?: string | null;
   };
-  type AcceptedItem = {
-    id: string;
-    file: File;
-    preview: string | null;
-    broken?: boolean;
-  };
   const [pendingImages, setPendingImages] = useState<PendingItem[]>([]);
-  const [acceptedImages, setAcceptedImages] = useState<AcceptedItem[]>([]);
-  // Every original file added by the user — never removed, always saved to originals/ on submit
-  const originalsRef = useRef<File[]>([]);
+  const draftKey = isEmployeeMode ? "employee-add" : "add";
+  const makeQueue = useCallback((sessionId: string = newUuid(), placement: LogoPlacement = "bottom_left", category = "bracelet") =>
+    new ImageUploadQueue({
+      sessionId,
+      context: "add",
+      category,
+      placement,
+      api: browserQueueApi,
+      render: renderCroppedSource,
+      // Catalog contributors never get a separate originals copy (same as before).
+      uploadOriginals: !isEmployeeMode,
+      previews: browserPreviews,
+    }), [isEmployeeMode]);
+  const [queue, setQueue] = useState(() => makeQueue());
+  const snap = useQueueSnapshot(queue);
+  const acceptedImages = snap.items;
+  const [placementOverride, setPlacementOverride] = useState<LogoPlacement | null>(null);
+  const [finishingUploads, setFinishingUploads] = useState(false);
   const acceptedDragRef = useRef<number | null>(null);
   const [acceptedDragOver, setAcceptedDragOver] = useState<number | null>(null);
 
@@ -378,19 +411,22 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
   const [status, setStatus] = useState<"available" | "sold" | "on_sale">("available");
   const [isIsClearance, setIsIsClearance] = useState(false);
 
-  const [cropTarget, setCropTarget] = useState<{ index: number; src: string; fileName: string } | null>(null);
+  const [cropTarget, setCropTarget] = useState<{ id: string; src: string; fileName: string } | null>(null);
   const [trimTarget, setTrimTarget] = useState<{ index: number; file: File } | null>(null);
 
-  const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const [brokenPreviews, setBrokenPreviews] = useState<Set<string>>(() => new Set());
 
   const addImages = (files: FileList | null) => {
     if (!files) return;
     Array.from(files).forEach((file) => {
       const isPdf = file.name.toLowerCase().endsWith(".pdf");
       const preview = isPdf ? null : URL.createObjectURL(file);
-      setPendingImages((prev) => [...prev, { id: newId(), file, preview, processing: null }]);
-      // Always accumulate originals — survives Skip/remove from pending queue
-      originalsRef.current.push(file);
+      const id = newUuid();
+      setPendingImages((prev) => [...prev, { id, file, preview, processing: null }]);
+      // Every original is kept (survives Skip/remove) — uploaded once in the
+      // background and linked to the SKU when the listing is saved.
+      queue.addOriginal(file, { id });
+      void saveDraftFile(draftKey, id, file, file.name);
     });
   };
 
@@ -403,26 +439,37 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
   };
 
   const removeFromAccepted = (id: string) => {
-    setAcceptedImages((prev) => {
-      const removedIdx = prev.findIndex((a) => a.id === id);
-      const item = prev[removedIdx];
-      if (item?.preview) URL.revokeObjectURL(item.preview);
-      if (removedIdx >= 0) {
-        setOptionRows((rows) => rows.map((row) => {
-          if (row.imageIndex === null) return row;
-          if (row.imageIndex === removedIdx) return { ...row, imageIndex: null };
-          if (row.imageIndex > removedIdx) return { ...row, imageIndex: row.imageIndex - 1 };
-          return row;
-        }));
-      }
-      return prev.filter((a) => a.id !== id);
-    });
+    const removedIdx = queue.ids().indexOf(id);
+    // Cancels any in-flight work; the server refuses a late completion and cleans up.
+    queue.remove(id);
+    if (removedIdx >= 0) {
+      setOptionRows((rows) => rows.map((row) => {
+        if (row.imageIndex === null) return row;
+        if (row.imageIndex === removedIdx) return { ...row, imageIndex: null };
+        if (row.imageIndex > removedIdx) return { ...row, imageIndex: row.imageIndex - 1 };
+        return row;
+      }));
+    }
   };
 
+  const openCrop = (id: string) => {
+    const item = queue.get(id);
+    if (!item?.file) return;
+    setCropTarget({ id, src: URL.createObjectURL(item.file), fileName: item.name });
+  };
+
+  const closeCrop = () => {
+    setCropTarget((t) => { if (t) URL.revokeObjectURL(t.src); return null; });
+  };
+
+  // Accept a pending original into the listing and go straight to cropping it
+  // (every photo is cropped by hand). Cancel leaves it "Awaiting crop".
   const skipImage = (id: string) => {
     const item = pendingImages.find((p) => p.id === id);
     if (!item) return;
-    setAcceptedImages((prev) => [...prev, { id: newId(), file: item.file, preview: item.preview }]);
+    const newItemId = queue.addLocal(item.file, item.file.name);
+    void saveDraftFile(draftKey, newItemId, item.file, item.file.name);
+    if (item.preview) openCrop(newItemId);
   };
 
   // AI Navy/Beige background replacement — disabled for now (not in use, but
@@ -583,17 +630,12 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
     }
   };
 
-  const handleCropConfirm = (croppedFile: File) => {
+  // Crop confirmed: close instantly; rendering + upload continue in the background.
+  // A re-crop always starts again from the untouched original.
+  const handleCropConfirm = (crop: CropSpec) => {
     if (!cropTarget) return;
-    const preview = URL.createObjectURL(croppedFile);
-    setAcceptedImages((prev) => {
-      const updated = [...prev];
-      const old = updated[cropTarget.index];
-      if (old?.preview) URL.revokeObjectURL(old.preview);
-      updated[cropTarget.index] = { ...old, file: croppedFile, preview };
-      return updated;
-    });
-    setCropTarget(null);
+    queue.setCrop(cropTarget.id, crop);
+    closeCrop();
   };
 
   const handleTrimConfirm = (trimmedFile: File) => {
@@ -692,34 +734,186 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
 
   const removeVideo = (i: number) => setVideos((prev) => prev.filter((_, idx) => idx !== i));
 
-  const uploadFiles = async () => {
-    // Upload accepted images (watermarked) → products.images
-    const imageUrls: string[] = [];
-    for (const item of acceptedImages) {
-      const fd = new FormData();
-      fd.append("file", item.file);
-      fd.append("category", form.category);
-      const res = await fetch("/api/upload-image", { method: "POST", body: fd });
-      if (!res.ok) {
-        const { error } = await res.json().catch(() => ({ error: "Unknown error" }));
-        throw new Error(`Image upload failed: ${error}`);
-      }
-      const { path } = await res.json();
-      imageUrls.push(path);
-    }
+  // ── Logo placement (listing-level) ─────────────────────────────────────────
+  // Category default unless the admin picked one by hand; a manual choice is
+  // never overridden by a later category change. Changing it re-watermarks
+  // finished photos from their clean source (never on top of a watermark).
+  const logoPlacement = effectiveLogoPlacement(form.category, placementOverride);
+  useEffect(() => {
+    queue.setCategory(form.category);
+    queue.setPlacement(logoPlacement);
+  }, [queue, form.category, logoPlacement]);
 
-    // Upload ALL original files → originals/ bucket + product_original_images
-    // Uses originalsRef so originals are saved even if the user removed them from Pending
-    if (sku) {
-      for (const file of originalsRef.current) {
-        const fd = new FormData();
-        fd.append("file", file);
-        fd.append("sku", sku);
-        if (vendorId) fd.append("vendor_id", vendorId);
-        await fetch("/api/image/record-original", { method: "POST", body: fd })
-          .catch((e) => console.warn("[record-original]", e));
+  useUnloadGuard(!snap.counts.total ? false : (snap.counts.queued + snap.counts.processing + snap.counts.uploading) > 0);
+
+  // ── Local draft: survive a refresh / crash ─────────────────────────────────
+  // Originals + crop settings + form fields live in IndexedDB on this device;
+  // finished uploads are recovered from the server and never re-uploaded.
+  const formSnapshot = {
+    sku, form, selectedColors, selectedTiers, sizeDetailed, isOval, wristSize, vendorId, inventoryType,
+    status, isFeatured, isPublished, isQuickShip, showPrice, isIsClearance, hasVariants, optionRows,
+    sourceNotes, costCurrency, costAmount,
+  };
+  type FormSnapshot = typeof formSnapshot;
+  const formSnapshotJson = JSON.stringify(formSnapshot);
+  type LoadedDraft = NonNullable<Awaited<ReturnType<typeof loadDraft>>>;
+  const [draftOffer, setDraftOffer] = useState<LoadedDraft | null>(null);
+  const [restoringDraft, setRestoringDraft] = useState(false);
+  // Don't overwrite a stored draft until the admin has decided what to do with it.
+  const draftReady = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const d = await loadDraft(draftKey);
+      if (cancelled) return;
+      if (!d || Date.now() - d.meta.savedAt > DRAFT_MAX_AGE_MS || (!d.meta.images.length && !d.meta.pending.length)) {
+        if (d) {
+          void clearDraft(draftKey);
+          // Server-side files of an expired draft (finalized ones are never touched).
+          browserQueueApi.discard(d.meta.sessionId).catch(() => {});
+        }
+        draftReady.current = true;
+        return;
       }
+      setDraftOffer(d);
+    })();
+    return () => { cancelled = true; };
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftReady.current) return;
+    const t = setTimeout(() => {
+      const images = queue.serialize();
+      if (!images.length && !pendingImages.length) {
+        void clearDraft(draftKey);
+        return;
+      }
+      void saveDraftMeta({
+        key: draftKey,
+        sessionId: queue.sessionId,
+        savedAt: Date.now(),
+        form: JSON.parse(formSnapshotJson),
+        images,
+        pending: pendingImages.map((p) => ({ id: p.id, name: p.file.name, originalId: p.id })),
+        originals: queue.originalIds(),
+        placementOverride,
+      });
+    }, 500);
+    return () => clearTimeout(t);
+  }, [queue, snap, pendingImages, formSnapshotJson, placementOverride, draftKey]);
+
+  const discardDraft = async () => {
+    const d = draftOffer;
+    setDraftOffer(null);
+    draftReady.current = true;
+    if (!d) return;
+    await clearDraft(draftKey);
+    browserQueueApi.discard(d.meta.sessionId).catch(() => {});
+  };
+
+  const restoreDraft = async () => {
+    const d = draftOffer;
+    if (!d) return;
+    setRestoringDraft(true);
+    try {
+      const { meta, files } = d;
+      const rows = await fetchSessionRows(meta.sessionId);
+      if (rows?.some((r) => r.status === "finalized")) {
+        // That listing was actually saved — nothing to restore.
+        await clearDraft(draftKey);
+        setResult({ error: "That unsaved listing had already been added as a product, so the draft was cleared." });
+        return;
+      }
+      const f = (meta.form ?? {}) as Partial<FormSnapshot>;
+      if (f.sku) setSku(f.sku);
+      if (f.form) setForm(f.form);
+      if (f.selectedColors) setSelectedColors(f.selectedColors);
+      if (f.selectedTiers) setSelectedTiers(f.selectedTiers);
+      if (f.sizeDetailed) setSizeDetailed(f.sizeDetailed);
+      if (f.isOval !== undefined) setIsOval(f.isOval);
+      if (f.wristSize !== undefined) setWristSize(f.wristSize);
+      if (f.vendorId !== undefined) setVendorId(f.vendorId);
+      if (f.inventoryType !== undefined) setInventoryType(f.inventoryType);
+      if (f.status) setStatus(f.status);
+      if (f.isFeatured !== undefined) setIsFeatured(f.isFeatured);
+      if (f.isPublished !== undefined) setIsPublished(f.isPublished);
+      if (f.isQuickShip !== undefined) setIsQuickShip(f.isQuickShip);
+      if (f.showPrice !== undefined) setShowPrice(f.showPrice);
+      if (f.isIsClearance !== undefined) setIsIsClearance(f.isIsClearance);
+      if (f.hasVariants !== undefined) setHasVariants(f.hasVariants);
+      if (f.optionRows) setOptionRows(f.optionRows);
+      if (f.sourceNotes !== undefined) setSourceNotes(f.sourceNotes);
+      if (f.costCurrency) setCostCurrency(f.costCurrency);
+      if (f.costAmount !== undefined) setCostAmount(f.costAmount);
+
+      const override = isLogoPlacement(meta.placementOverride) ? meta.placementOverride : null;
+      setPlacementOverride(override);
+      const category = f.form?.category ?? "bracelet";
+      const q = makeQueue(meta.sessionId, effectiveLogoPlacement(category, override), category);
+      const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+      const usable = (st?: string) => st !== "removed" && st !== "expired" && st !== "finalized";
+
+      setPendingImages(meta.pending.flatMap((p) => {
+        const file = files.get(p.id);
+        if (!file) return [];
+        return [{ id: p.id, file, preview: file.name.toLowerCase().endsWith(".pdf") ? null : URL.createObjectURL(file), processing: null }];
+      }));
+      for (const o of meta.originals) {
+        const file = files.get(o.id);
+        if (!file) continue;
+        const row = byId.get(o.id);
+        if (row?.raw_path) q.addOriginal(file, { id: o.id, done: true });
+        else q.addOriginal(file, usable(row?.status) ? { id: o.id } : {});
+      }
+      for (const it of meta.images as SerializedItem[]) {
+        const file = files.get(it.id) ?? null;
+        const row = byId.get(it.id);
+        const crop = it.crop === "awaiting" ? undefined : it.crop;
+        const verified = !!it.wmPath && row?.status === "uploaded" && row.wm_path === it.wmPath;
+        if (verified) {
+          q.addRecovered({
+            id: it.id, name: it.name, file, crop, revision: Math.max(it.revision, row!.revision),
+            wmPath: it.wmPath, wmPlacement: it.wmPlacement, sourcePath: it.sourcePath, existingPath: null,
+          });
+          continue;
+        }
+        if (!file) continue; // nothing on this device to redo it from
+        const reuse = !row || usable(row.status);
+        const id = reuse ? it.id : newUuid();
+        if (!reuse) void saveDraftFile(draftKey, id, file, it.name);
+        q.addRecovered({
+          id, name: it.name, file, crop, revision: reuse ? Math.max(it.revision, row?.revision ?? 0) : 0,
+          wmPath: null, wmPlacement: null, sourcePath: reuse ? it.sourcePath : null, existingPath: null,
+        });
+      }
+      queue.dispose();
+      setQueue(q);
+    } finally {
+      draftReady.current = true;
+      setDraftOffer(null);
+      setRestoringDraft(false);
     }
+  };
+
+  /**
+   * Images are already uploading in the background — just wait for whatever
+   * is still in flight. Blocks on anything not cropped yet or failed.
+   */
+  const finishImageUploads = async (): Promise<string[]> => {
+    const blocked = queue.blocker();
+    if (blocked) throw new Error(blocked);
+    if (!queue.isIdle()) {
+      setFinishingUploads(true);
+      try { await queue.whenIdle(); } finally { setFinishingUploads(false); }
+    }
+    const stillBlocked = queue.blocker();
+    if (stillBlocked) throw new Error(stillBlocked);
+    return queue.finalPaths();
+  };
+
+  const uploadFiles = async () => {
+    const imageUrls = await finishImageUploads();
 
     // Videos
     const videoUrls: string[] = [];
@@ -767,6 +961,7 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
     if (sourceNotes) fd.append("sourcing_notes", sourceNotes);
     imageUrls.forEach((url) => fd.append("imageUrls", url));
     videoUrls.forEach((url) => fd.append("videoUrls", url));
+    fd.append("upload_session_id", queue.sessionId);
     if (costAmount) {
       fd.append("costCurrency", costCurrency);
       fd.append("costAmount", costAmount);
@@ -816,6 +1011,11 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
         setResult({ error: "At least one photo is required to submit." });
         return;
       }
+      const blocked = queue.blocker();
+      if (blocked) {
+        setResult({ error: blocked });
+        return;
+      }
       setIsSubmitting(true);
       setResult(null);
       try {
@@ -826,6 +1026,7 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
           return;
         }
         setResult({ success: true, pendingApproval: true });
+        void clearDraft(draftKey);
       } catch (err) {
         setResult({ error: err instanceof Error ? err.message : "Something went wrong" });
       } finally {
@@ -841,6 +1042,13 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
     if (hasVariants && status === "sold" && optionRows.some((r) => r.status !== "sold")) {
       setResult({ error: "All variants must be marked as Sold before the product can be marked Sold." });
       return;
+    }
+    {
+      const blocked = queue.blocker();
+      if (blocked) {
+        setResult({ error: blocked });
+        return;
+      }
     }
     setIsSubmitting(true);
     setResult(null);
@@ -867,6 +1075,7 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
       if (sourceNotes) fd.append("sourcing_notes", sourceNotes);
       imageUrls.forEach((url) => fd.append("imageUrls", url));
       videoUrls.forEach((url) => fd.append("videoUrls", url));
+      fd.append("upload_session_id", queue.sessionId);
 
       const rowsToSubmit = hasVariants ? optionRows : [{ ...blankRow(), status: status === "sold" ? "sold" as OptionStatus : "available" as OptionStatus }];
       const optionsForJson = rowsToSubmit.map((row) => ({
@@ -891,8 +1100,12 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
         setVendorId("");
         setSelectedColors([]);
         setPendingImages([]);
-        setAcceptedImages([]);
-        originalsRef.current = [];
+        // Fresh upload session + SKU for the next listing; this one is finalized.
+        queue.dispose();
+        setQueue(makeQueue(newUuid(), effectiveLogoPlacement("bracelet", null), "bracelet"));
+        setPlacementOverride(null);
+        setSku(generateSku());
+        void clearDraft(draftKey);
         setVideos([]);
         setIsFeatured(false);
         setSizeDetailed(["", "", ""]);
@@ -914,6 +1127,22 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
+
+      {draftOffer && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center gap-3">
+          <p className="flex-1 min-w-[12rem] text-sm text-amber-900 dark:text-amber-200">
+            You have an unsaved listing from {new Date(draftOffer.meta.savedAt).toLocaleString()} with{" "}
+            {draftOffer.meta.images.length} photo{draftOffer.meta.images.length === 1 ? "" : "s"}. Restore it?
+            <span className="block text-[11px] text-amber-700 dark:text-amber-400">Changes here aren&apos;t saved as a draft until you choose.</span>
+          </p>
+          <button type="button" onClick={restoreDraft} disabled={restoringDraft} className="rounded-full bg-emerald-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50">
+            {restoringDraft ? "Restoring…" : "Restore"}
+          </button>
+          <button type="button" onClick={discardDraft} disabled={restoringDraft} className="rounded-full border border-amber-400 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30">
+            Discard
+          </button>
+        </div>
+      )}
 
       {/* Basic Info */}
       <section className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-4 sm:px-6 sm:py-6">
@@ -1181,6 +1410,16 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
           </div>
 
           {/* ── Accepted ───────────────────────────────────────────── */}
+          <LogoPlacementSelector
+            category={form.category}
+            override={placementOverride}
+            onChange={setPlacementOverride}
+          />
+          <UploadProgress
+            snap={snap}
+            onRetryAll={() => queue.retryAllFailed()}
+            onRetryOriginals={() => queue.retryOriginals()}
+          />
           {acceptedImages.length > 0 && (
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 mb-2">
@@ -1198,12 +1437,8 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
                       const from = acceptedDragRef.current;
                       if (from === null || from === i) { setAcceptedDragOver(null); return; }
                       const to = i;
-                      setAcceptedImages((prev) => {
-                        const next = [...prev];
-                        const [moved] = next.splice(from, 1);
-                        next.splice(to, 0, moved);
-                        return next;
-                      });
+                      // Order only — nothing is re-uploaded.
+                      queue.move(from, to);
                       setOptionRows((rows) => rows.map((row) => {
                         if (row.imageIndex === null) return row;
                         const idx = row.imageIndex;
@@ -1223,29 +1458,53 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
                     {i === 0 && (
                       <span className="absolute top-1 left-1 z-10 text-[9px] font-bold uppercase tracking-wider bg-emerald-500 text-white px-1.5 py-0.5 rounded-sm leading-none">Cover</span>
                     )}
-                    {item.preview && !item.broken ? (
-                      <img
-                        src={item.preview}
-                        alt={item.file.name}
-                        className="w-full h-full rounded-lg object-cover pointer-events-none"
-                        onError={() => setAcceptedImages((prev) => prev.map((a, idx) => idx === i ? { ...a, broken: true } : a))}
-                      />
-                    ) : (
-                      <div className="w-full h-full rounded-lg bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-lg">🪨</div>
-                    )}
+                    <div className="absolute inset-0 rounded-lg overflow-hidden">
+                      {item.previewUrl && !brokenPreviews.has(item.id) ? (
+                        <img
+                          src={item.previewUrl}
+                          alt={item.name}
+                          className="w-full h-full object-cover pointer-events-none"
+                          onError={() => setBrokenPreviews((prev) => new Set(prev).add(item.id))}
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-lg">🪨</div>
+                      )}
+                      {item.crop !== undefined && <WatermarkPreview placement={logoPlacement} />}
+                      <TileStatus item={item} onRetry={() => queue.retry(item.id)} />
+                    </div>
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); removeFromAccepted(item.id); }}
-                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shadow"
+                      className="absolute -top-1.5 -right-1.5 z-20 w-5 h-5 rounded-full bg-red-500 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shadow"
                     >
                       <XIcon />
                     </button>
-                    {item.preview && !item.broken && (
+                    {item.status === "awaiting_crop" ? (
+                      <div className="absolute inset-x-1 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1">
+                        {item.previewUrl && !brokenPreviews.has(item.id) && (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}
+                            className="rounded-md bg-emerald-600 text-white text-[10px] font-semibold py-1 hover:bg-emerald-500"
+                          >
+                            Crop
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); queue.setCrop(item.id, null); }}
+                          className="rounded-md bg-black/60 text-white text-[10px] font-semibold py-1 hover:bg-black/80"
+                          title="Upload this photo without cropping"
+                        >
+                          Use as-is
+                        </button>
+                      </div>
+                    ) : item.previewUrl && !brokenPreviews.has(item.id) && (
                       <button
                         type="button"
-                        onClick={(e) => { e.stopPropagation(); setCropTarget({ index: i, src: item.preview!, fileName: item.file.name }); }}
-                        className="absolute bottom-1 right-1 w-6 h-6 rounded-md bg-black/60 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-emerald-600"
-                        title="Crop"
+                        onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}
+                        className="absolute top-1 right-1 z-20 w-6 h-6 rounded-md bg-black/60 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-emerald-600"
+                        title="Re-crop (from the original)"
                       >
                         <CropIcon />
                       </button>
@@ -1616,8 +1875,8 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
                             onClick={() => setVariantImageIndex(i, row.imageIndex === imgIdx ? null : imgIdx)}
                             className={`relative w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${row.imageIndex === imgIdx ? "border-emerald-500" : "border-transparent opacity-60 hover:opacity-100"}`}
                           >
-                            {img.preview ? (
-                              <img src={img.preview} alt="" className="w-full h-full object-cover" />
+                            {img.previewUrl ? (
+                              <img src={img.previewUrl} alt="" className="w-full h-full object-cover" />
                             ) : (
                               <div className="w-full h-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center text-xs text-gray-400">{imgIdx + 1}</div>
                             )}
@@ -1911,7 +2170,7 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
             disabled={isSubmitting || isSavingDraft}
             className="flex-1 rounded-full bg-emerald-700 py-3 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
-            {isSubmitting ? "Uploading & saving…" : "Submit for Approval"}
+            {finishingUploads ? `Finishing uploads (${snap.counts.uploaded}/${snap.counts.total})…` : isSubmitting ? "Saving…" : "Submit for Approval"}
           </button>
         </div>
       ) : (
@@ -1920,7 +2179,7 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
           disabled={isSubmitting}
           className="w-full rounded-full bg-emerald-700 py-3 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {isSubmitting ? "Uploading & saving…" : "Add Product"}
+          {finishingUploads ? `Finishing uploads (${snap.counts.uploaded}/${snap.counts.total})…` : isSubmitting ? "Saving…" : "Add Product"}
         </button>
       )}
 
@@ -1928,8 +2187,8 @@ export function ProductForm({ vendors, mode = "admin", sku, onEmployeeSubmit, on
         <ImageCropModal
           src={cropTarget.src}
           fileName={cropTarget.fileName}
-          onConfirm={handleCropConfirm}
-          onClose={() => setCropTarget(null)}
+          onConfirmCrop={handleCropConfirm}
+          onClose={closeCrop}
         />
       )}
 

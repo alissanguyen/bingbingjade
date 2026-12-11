@@ -5,6 +5,12 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { toStoragePath } from "@/lib/storage";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
+import {
+  finalizeSession,
+  recordSessionOriginals,
+  uploaderIdentity,
+  verifySessionImages,
+} from "@/lib/product-images/server";
 
 interface OptionInput {
   label: string;
@@ -62,6 +68,25 @@ export async function updateProduct(
   const imageUrls = (formData.getAll("imageUrls") as string[]).map(toStoragePath);
   const videoUrls = (formData.getAll("videoUrls") as string[]).map(toStoragePath);
   const productStatus = (formData.get("status") as string) || "available";
+
+  // Background-uploaded images: verify new ones are finished uploads from this
+  // caller's session (unchanged published paths pass through untouched).
+  const uploadSessionId = (formData.get("upload_session_id") as string) || null;
+  if (uploadSessionId) {
+    if (!session) return { error: "Unauthorized" };
+    const verified = await verifySessionImages(uploadSessionId, imageUrls, {
+      requireAllFromSession: false,
+      createdBy: uploaderIdentity(session).createdBy,
+    });
+    if (!verified.ok) return { error: verified.error };
+  }
+  /** After a successful save: link this session's uploads and record originals for the SKU. */
+  const finalizeUploads = async () => {
+    if (!uploadSessionId) return;
+    const rows = await finalizeSession(uploadSessionId, id, imageUrls);
+    const { data: p } = await supabaseAdmin.from("products").select("sku, vendor_id").eq("id", id).maybeSingle();
+    await recordSessionOriginals(rows, (p?.sku as string | null) ?? null, (p?.vendor_id as string | null) ?? null);
+  };
 
   // ── Approved user path ──────────────────────────────────────────────────────
   if (approvedUser) {
@@ -156,6 +181,7 @@ export async function updateProduct(
       if (error) return { error: error.message };
     }
 
+    await finalizeUploads();
     return { success: true, pendingApproval: true };
   }
 
@@ -198,6 +224,7 @@ export async function updateProduct(
     .eq("id", id);
 
   if (error) return { error: error.message };
+  await finalizeUploads();
 
   // Set published_at the first time a product is published (skip if already set)
   if (adminUser && formData.get("is_published") === "true") {

@@ -13,6 +13,7 @@
 import sharp from "sharp";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { defaultLogoPlacement, type LogoPlacement } from "./product-images/placement";
 
 // ── Tweak these to adjust watermark appearance ───────────────────────────────
 export const WATERMARK = {
@@ -40,13 +41,9 @@ function getSvgBuffer(): Buffer {
   return _svgBuffer;
 }
 
-/**
- * Categories where the subject fills the center (bangle hole, pendant drop) —
- * watermark goes center-right so it sits in the empty space.
- * Everything else (ring, bracelet, etc.) gets bottom-left so it doesn't obscure
- * the main subject sitting in the middle of the frame.
- */
-const CENTER_CATEGORIES = new Set(["bangle", "necklace"]);
+// Category → default placement lives in lib/product-images/placement.ts
+// (bangle / necklace → "center", everything else → "bottom_left") so the
+// client can show the same default the server applies.
 
 /**
  * Pure position math, split out from applyWatermark so it can be unit
@@ -59,8 +56,11 @@ export function resolveWatermarkPosition(params: {
   wmarkH: number;
   category?: string;
   position?: { xPercent: number; yPercent: number };
+  /** Listing-level override; when absent the category default applies. */
+  placement?: LogoPlacement;
 }): { left: number; top: number } {
   const { width, height, wmarkW, wmarkH, category = "", position } = params;
+  const placement = params.placement ?? defaultLogoPlacement(category);
 
   if (position) {
     // Center the watermark on the chosen point, clamped so it stays fully on-canvas.
@@ -69,7 +69,7 @@ export function resolveWatermarkPosition(params: {
       top: Math.min(Math.max(0, Math.round((position.yPercent / 100) * height - wmarkH / 2)), height - wmarkH),
     };
   }
-  if (CENTER_CATEGORIES.has(category)) {
+  if (placement === "center") {
     // Center-right: right edge 30% inset from right, vertically centered
     return {
       left: Math.max(0, width - wmarkW - Math.round(width * WATERMARK.marginRightPercent)),
@@ -94,10 +94,46 @@ export function resolveWatermarkPosition(params: {
  *       bangle / necklace  → center-right (30% inset from right, vertically centered)
  *       everything else    → bottom-left  (10% from left, 10% from bottom)
  */
+// Rasterized, 70%-opacity logo PNGs keyed by pixel width. Most product photos
+// share a handful of output widths (e.g. 2000), so this skips re-rasterizing
+// the SVG for every image. Bounded so odd sizes can't grow it without limit.
+const _wmarkCache = new Map<number, { png: Buffer; height: number }>();
+const WMARK_CACHE_MAX = 32;
+
+async function getWatermarkPng(wmarkW: number): Promise<{ png: Buffer; height: number }> {
+  const hit = _wmarkCache.get(wmarkW);
+  if (hit) return hit;
+
+  // Rasterize SVG to PNG at the target width, then scale alpha channel to 70%.
+  // Sharp's composite has no built-in opacity param, so we manipulate raw pixels.
+  const { data: rawWmark, info: wmarkInfo } = await sharp(getSvgBuffer())
+    .resize(wmarkW, null, { fit: "inside", withoutEnlargement: false })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const wmarkBuf = Buffer.from(rawWmark);
+  for (let i = 3; i < wmarkBuf.length; i += 4) {
+    wmarkBuf[i] = Math.round(wmarkBuf[i] * 0.7);
+  }
+
+  const png = await sharp(wmarkBuf, {
+    raw: { width: wmarkInfo.width, height: wmarkInfo.height, channels: 4 },
+  })
+    .png()
+    .toBuffer();
+
+  const entry = { png, height: wmarkInfo.height };
+  if (_wmarkCache.size >= WMARK_CACHE_MAX) _wmarkCache.delete(_wmarkCache.keys().next().value!);
+  _wmarkCache.set(wmarkW, entry);
+  return entry;
+}
+
 export async function applyWatermark(
   input: Buffer,
   category = "",
-  position?: { xPercent: number; yPercent: number }
+  position?: { xPercent: number; yPercent: number },
+  opts: { placement?: LogoPlacement } = {}
 ): Promise<Buffer> {
   // Compute post-resize dimensions without encoding an intermediate JPEG.
   // Sharp's fit:"inside" with withoutEnlargement scales by min(2000/w, 2000/h, 1).
@@ -116,28 +152,11 @@ export async function applyWatermark(
 
   const wmarkW = Math.max(60, Math.round(width * WATERMARK.sizePercent));
 
-  // Rasterize SVG to PNG at the target width, then scale alpha channel to 70%.
-  // Sharp's composite has no built-in opacity param, so we manipulate raw pixels.
-  const { data: rawWmark, info: wmarkInfo } = await sharp(getSvgBuffer())
-    .resize(wmarkW, null, { fit: "inside", withoutEnlargement: false })
-    .ensureAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  const { png: wmarkPng, height: wmarkH } = await getWatermarkPng(wmarkW);
 
-  const wmarkBuf = Buffer.from(rawWmark);
-  for (let i = 3; i < wmarkBuf.length; i += 4) {
-    wmarkBuf[i] = Math.round(wmarkBuf[i] * 0.7);
-  }
-
-  const wmarkPng = await sharp(wmarkBuf, {
-    raw: { width: wmarkInfo.width, height: wmarkInfo.height, channels: 4 },
-  })
-    .png()
-    .toBuffer();
-
-  const { height: wmarkH = wmarkW } = await sharp(wmarkPng).metadata();
-
-  const { left, top } = resolveWatermarkPosition({ width, height, wmarkW, wmarkH, category, position });
+  const { left, top } = resolveWatermarkPosition({
+    width, height, wmarkW, wmarkH, category, position, placement: opts.placement,
+  });
 
   // Single pipeline: rotate → resize → composite → WebP. No intermediate encoding.
   return sharp(input)

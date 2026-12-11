@@ -22,6 +22,7 @@ import { slugify, generatePublicId } from "@/lib/slug";
 import { logAudit } from "@/lib/audit";
 import { getEmployeeCanViewVendors } from "@/lib/employee-permissions";
 import { toStoragePath } from "@/lib/storage";
+import { finalizeSession, verifySessionImages } from "@/lib/product-images/server";
 
 type EmployeeFields = {
   name: string;
@@ -165,6 +166,18 @@ async function applyContributorCost(productId: string, formData: FormData): Prom
   );
 }
 
+/**
+ * Background-uploaded photos (lib/product-images): new paths must be this
+ * employee's finished uploads. Throws a readable error otherwise.
+ */
+async function verifyEmployeeUploads(employeeId: string, formData: FormData, images: string[]): Promise<string | null> {
+  const sessionId = String(formData.get("upload_session_id") ?? "") || null;
+  if (!sessionId) return null;
+  const v = await verifySessionImages(sessionId, images, { requireAllFromSession: false, createdBy: `employee:${employeeId}` });
+  if (!v.ok) throw new Error(v.error);
+  return sessionId;
+}
+
 async function requireEmployeeId(): Promise<string> {
   const session = await getSessionUser();
   if (!session || !isCatalogContributor(session)) {
@@ -230,18 +243,21 @@ export async function saveEmployeeDraft(formData: FormData): Promise<{ error: st
     const canViewVendors = await getEmployeeCanViewVendors(employeeId);
     const fields = extractFields(formData);
     const productId = String(formData.get("productId") ?? "");
+    const uploadSessionId = await verifyEmployeeUploads(employeeId, formData, fields.images);
 
     if (productId) {
       await requireEditableOwnedDraft(employeeId, productId);
       if (!fields.name) throw new Error("Name is required.");
       const { error } = await supabaseAdmin.from("products").update(fieldsToRow(fields, canViewVendors)).eq("id", productId);
       if (error) throw new Error(error.message);
+      if (uploadSessionId) await finalizeSession(uploadSessionId, productId, fields.images);
       await applyContributorCost(productId, formData);
       revalidatePath(`/employee/${employeeId}/listings/${productId}/edit`);
       return;
     }
 
     const newId = await insertDraft(employeeId, fields, canViewVendors);
+    if (uploadSessionId) await finalizeSession(uploadSessionId, newId, fields.images);
     await applyContributorCost(newId, formData);
     revalidatePath(`/employee/${employeeId}/listings`);
     redirect(`/employee/${employeeId}/listings/${newId}/edit`);
@@ -266,6 +282,7 @@ export async function submitEmployeeListing(formData: FormData): Promise<{ error
     const fields = extractFields(formData);
     if (!fields.name) throw new Error("Name is required.");
     if (fields.images.length === 0) throw new Error("At least one photo is required to submit.");
+    const uploadSessionId = await verifyEmployeeUploads(employeeId, formData, fields.images);
 
     let productId = String(formData.get("productId") ?? "");
 
@@ -276,6 +293,7 @@ export async function submitEmployeeListing(formData: FormData): Promise<{ error
     } else {
       productId = await insertDraft(employeeId, fields, canViewVendors);
     }
+    if (uploadSessionId) await finalizeSession(uploadSessionId, productId, fields.images);
 
     const cost = extractContributorCost(formData);
     await applyContributorCost(productId, formData);

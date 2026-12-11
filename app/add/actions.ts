@@ -5,6 +5,12 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { slugify, generatePublicId } from "@/lib/slug";
 import { getSessionUser, isAdmin, isApproved, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
+import {
+  finalizeSession,
+  recordSessionOriginals,
+  uploaderIdentity,
+  verifySessionImages,
+} from "@/lib/product-images/server";
 
 interface OptionInput {
   label: string;
@@ -29,6 +35,21 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
 
   const vendor_id = formData.get("vendor_id") as string;
   if (!vendor_id) return { error: "Please select a vendor before saving." };
+
+  // Background-uploaded images (lib/product-images): they're already processed
+  // and in Storage, so saving only verifies them — every path must be the
+  // latest finished upload of this caller's session. Older clients that don't
+  // send a session keep the previous behavior.
+  const uploadSessionId = (formData.get("upload_session_id") as string) || null;
+  if (uploadSessionId) {
+    if (!session) return { error: "Unauthorized" };
+    const verified = await verifySessionImages(uploadSessionId, imageUrls, {
+      requireAllFromSession: true,
+      createdBy: uploaderIdentity(session).createdBy,
+    });
+    if (!verified.ok) return { error: verified.error };
+  }
+  const skuValue = (formData.get("sku") as string) || null;
 
   const name = formData.get("name") as string;
   const productStatus = (formData.get("status") as string) || "available";
@@ -81,7 +102,35 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
     .select("id")
     .single();
 
-  if (error) return { error: error.message };
+  // Duplicate submit (double click, retry after a dropped response): the SKU
+  // is unique per listing and the image paths are unique per upload, so an
+  // existing product with this SKU *and* these exact images is this same
+  // listing — finish the save idempotently instead of failing or duplicating.
+  let productId = data?.id as string | undefined;
+  let alreadyCreated = false;
+  if (error) {
+    if (error.code === "23505" && skuValue && uploadSessionId) {
+      const { data: existing } = await supabaseAdmin
+        .from("products")
+        .select("id, images")
+        .eq("sku", skuValue)
+        .maybeSingle();
+      if (existing && JSON.stringify(existing.images ?? []) === JSON.stringify(imageUrls)) {
+        productId = existing.id;
+        alreadyCreated = true;
+      } else {
+        return { error: "This SKU is already used by another product. Reload the page to start a new listing." };
+      }
+    } else {
+      return { error: error.message };
+    }
+  }
+
+  if (uploadSessionId && productId) {
+    // Link uploads to the product, drop unused ones, and record every original for the SKU.
+    const rows = await finalizeSession(uploadSessionId, productId, imageUrls);
+    await recordSessionOriginals(rows, skuValue, vendor_id);
+  }
 
   // Record SKU → vendor mapping in product_originals (non-fatal)
   const sku = (formData.get("sku") as string) || null;
@@ -105,12 +154,20 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
 
   // Insert product options
   const optionsJson = formData.get("options_json") as string | null;
-  if (optionsJson && data?.id) {
+  let optionsAlreadySaved = false;
+  if (alreadyCreated && productId) {
+    const { count } = await supabaseAdmin
+      .from("product_options")
+      .select("id", { count: "exact", head: true })
+      .eq("product_id", productId);
+    optionsAlreadySaved = (count ?? 0) > 0;
+  }
+  if (optionsJson && productId && !optionsAlreadySaved) {
     try {
       const parsedOptions = JSON.parse(optionsJson) as OptionInput[];
       const isSingleNoLabel = parsedOptions.length === 1 && !parsedOptions[0].label;
       const optionsToInsert = parsedOptions.map((o, i) => ({
-        product_id: data.id,
+        product_id: productId,
         label: o.label || null,
         size: o.size ? Number(o.size) : null,
         price_usd: o.price ? Number(o.price) : null,

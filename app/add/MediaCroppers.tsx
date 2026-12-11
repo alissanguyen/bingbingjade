@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef } from "react";
 import Cropper from "react-easy-crop";
 import type { Area } from "react-easy-crop";
+import type { CropSpec } from "@/lib/product-images/crop-render";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -189,11 +190,17 @@ const ASPECTS = [
 interface ImageCropModalProps {
   src: string;
   fileName: string;
-  onConfirm: (file: File) => void;
+  /** Legacy: encode the crop here (main thread) and hand back a file. */
+  onConfirm?: (file: File) => void;
+  /**
+   * Background-upload flow: hand back the crop settings instantly; the image
+   * is rendered off the main thread and uploaded while the admin keeps working.
+   */
+  onConfirmCrop?: (crop: CropSpec) => void;
   onClose: () => void;
 }
 
-export function ImageCropModal({ src, fileName, onConfirm, onClose }: ImageCropModalProps) {
+export function ImageCropModal({ src, fileName, onConfirm, onConfirmCrop, onClose }: ImageCropModalProps) {
   const [aspect, setAspect] = useState<number | undefined>(1);
 
   // Fixed-aspect state (react-easy-crop)
@@ -236,8 +243,16 @@ export function ImageCropModal({ src, fileName, onConfirm, onClose }: ImageCropM
         const img = await createImage(src);
         return { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight };
       })();
+      if (onConfirmCrop) {
+        onConfirmCrop({
+          x: pixels.x, y: pixels.y, width: pixels.width, height: pixels.height,
+          ...(saturation ? { saturation } : {}),
+          ...(vibrance ? { vibrance } : {}),
+        });
+        return;
+      }
       const file = await cropImageFile(src, pixels, fileName, { saturation, vibrance });
-      onConfirm(file);
+      onConfirm?.(file);
     } finally {
       setLoading(false);
     }
