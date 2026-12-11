@@ -14,74 +14,70 @@ describe("recommendRingSize", () => {
   });
 
   // ── Diameter only ──────────────────────────────────────────────────────────
+  // Chart rows (US size: diameter mm / circumference mm), e.g.
+  //   3.75: 14.7/46.1 · 4.25: 15.1/47.4 · 4.5: 15.3/48.0 · 5: 15.7/49.3 · 5.25: 15.9/50.0
+  //   5.5: 16.1/50.6 · 6: 16.5/51.9 · 6.25: 16.7/52.5 · 13: 22.2/69.7
 
   it("recommends a size from diameter only", () => {
-    const result = recommendRingSize(16.5);
-    expect(result).toEqual({ status: "ok", size: 12, source: "diameter" });
+    expect(recommendRingSize(16.5)).toEqual({ status: "ok", size: 6, source: "diameter" });
   });
 
-  it("recommends nearest size for a diameter that falls between two sizes", () => {
-    // 15.05 is between size 7 (15.0) and size 8 (15.3) — closer to 7, but ties go to larger
-    const result = recommendRingSize(15.15);
-    // 15.15 - 15.0 = 0.15, 15.3 - 15.15 = 0.15 → equidistant, picks larger (8)
-    expect(result).toEqual({ status: "ok", size: 8, source: "diameter" });
+  it("recommends the nearest size for a diameter between two sizes", () => {
+    // 15.25 is 0.15 from 4.25 (15.1) and 0.05 from 4.5 (15.3) → 4.5
+    expect(recommendRingSize(15.25)).toEqual({ status: "ok", size: 4.5, source: "diameter" });
   });
 
-  it("recommends size 7 for diameter 15.0", () => {
-    expect(recommendRingSize(15.0)).toEqual({ status: "ok", size: 7, source: "diameter" });
+  it("an exact halfway diameter picks the larger size (comfort), despite floating-point rounding", () => {
+    expect(recommendRingSize(15.2)).toEqual({ status: "ok", size: 4.5, source: "diameter" });   // 4.25 | 4.5
+    expect(recommendRingSize(16.0)).toEqual({ status: "ok", size: 5.5, source: "diameter" });   // 5.25 | 5.5
+    expect(recommendRingSize(19.7)).toEqual({ status: "ok", size: 10, source: "diameter" });    // 9.75 | 10
+    expect(recommendRingSize(15.0)).toEqual({ status: "ok", size: 4.25, source: "diameter" });  // 4 | 4.25
   });
 
   it("handles decimal diameter input", () => {
-    const result = recommendRingSize(16.7);
-    expect(result).toEqual({ status: "ok", size: 13, source: "diameter" });
+    expect(recommendRingSize(16.7)).toEqual({ status: "ok", size: 6.25, source: "diameter" });
   });
 
   // ── Circumference only ─────────────────────────────────────────────────────
 
   it("recommends a size from circumference only", () => {
-    const result = recommendRingSize(undefined, 52);
-    expect(result).toEqual({ status: "ok", size: 11, source: "circumference" });
+    // 52 is closest to 51.9 → 6
+    expect(recommendRingSize(undefined, 52)).toEqual({ status: "ok", size: 6, source: "circumference" });
   });
 
-  it("matches a circumference range (size 7 spans 47–48 mm)", () => {
-    expect(recommendRingSize(undefined, 47)).toEqual({ status: "ok", size: 7, source: "circumference" });
-    expect(recommendRingSize(undefined, 48)).toEqual({ status: "ok", size: 7, source: "circumference" });
-    expect(recommendRingSize(undefined, 47.5)).toEqual({ status: "ok", size: 7, source: "circumference" });
+  it("matches an exact circumference row", () => {
+    expect(recommendRingSize(undefined, 48)).toEqual({ status: "ok", size: 4.5, source: "circumference" });
   });
 
   it("handles circumference that falls between two rows", () => {
-    // 50 falls between size 9 (49.6) and size 10 (51) — closer to 9 (0.4) vs 10 (1.0) → picks 9
-    const result = recommendRingSize(undefined, 50);
-    expect(result).toEqual({ status: "ok", size: 9, source: "circumference" });
+    // 49.5 is 0.2 from 49.3 (5) and 0.5 from 50.0 (5.25) → 5
+    expect(recommendRingSize(undefined, 49.5)).toEqual({ status: "ok", size: 5, source: "circumference" });
+  });
+
+  it("an exact halfway circumference picks the larger size", () => {
+    expect(recommendRingSize(undefined, 49.65)).toEqual({ status: "ok", size: 5.25, source: "circumference" }); // 5 | 5.25
   });
 
   it("handles decimal circumference input", () => {
-    const result = recommendRingSize(undefined, 49.6);
-    expect(result).toEqual({ status: "ok", size: 9, source: "circumference" });
+    expect(recommendRingSize(undefined, 49.3)).toEqual({ status: "ok", size: 5, source: "circumference" });
   });
 
   // ── Both inputs — matching ─────────────────────────────────────────────────
 
   it("returns both_agree when diameter and circumference point to the same size", () => {
-    // Size 12: 16.5 mm diameter, 53 mm circumference
-    const result = recommendRingSize(16.5, 53);
-    expect(result).toEqual({ status: "ok", size: 12, source: "both_agree" });
+    expect(recommendRingSize(16.5, 51.9)).toEqual({ status: "ok", size: 6, source: "both_agree" });
   });
 
   // ── Both inputs — conflicting ──────────────────────────────────────────────
 
   it("returns conflict and recommends the larger size when methods disagree", () => {
-    // Size 11: diam 16.1, circ 52 → size 11
-    // Size 12: diam 16.5, circ 53 → size 12
-    // Feed diam=16.1 (→11) and circ=53 (→12) — conflict, recommends 12
-    const result = recommendRingSize(16.1, 53);
-    expect(result).toMatchObject({ status: "conflict", size: 12, sizeDiam: 11, sizeCirc: 12 });
+    // diam 16.1 → 5.5, circ 51.9 → 6
+    expect(recommendRingSize(16.1, 51.9)).toMatchObject({ status: "conflict", size: 6, sizeDiam: 5.5, sizeCirc: 6 });
   });
 
   it("conflict always returns the larger of the two sizes", () => {
-    // diam=16.5 (→12) and circ=52 (→11) — conflict, recommends 12
-    const result = recommendRingSize(16.5, 52);
-    expect(result).toMatchObject({ status: "conflict", size: 12, sizeDiam: 12, sizeCirc: 11 });
+    // diam 16.5 → 6, circ 50.6 → 5.5
+    expect(recommendRingSize(16.5, 50.6)).toMatchObject({ status: "conflict", size: 6, sizeDiam: 6, sizeCirc: 5.5 });
   });
 
   // ── Below minimum ──────────────────────────────────────────────────────────
@@ -114,13 +110,13 @@ describe("recommendRingSize", () => {
 
   // ── Edge / boundary cases ──────────────────────────────────────────────────
 
-  it("handles the smallest size (5) correctly", () => {
-    expect(recommendRingSize(14.7)).toEqual({ status: "ok", size: 5, source: "diameter" });
-    expect(recommendRingSize(undefined, 45)).toEqual({ status: "ok", size: 5, source: "circumference" });
+  it("handles the smallest size (US 3.75) correctly", () => {
+    expect(recommendRingSize(14.7)).toEqual({ status: "ok", size: 3.75, source: "diameter" });
+    expect(recommendRingSize(undefined, 46.1)).toEqual({ status: "ok", size: 3.75, source: "circumference" });
   });
 
-  it("handles the largest size (29) correctly", () => {
-    expect(recommendRingSize(22.3)).toEqual({ status: "ok", size: 29, source: "diameter" });
-    expect(recommendRingSize(undefined, 70.1)).toEqual({ status: "ok", size: 29, source: "circumference" });
+  it("handles the largest size (US 13) correctly", () => {
+    expect(recommendRingSize(22.2)).toEqual({ status: "ok", size: 13, source: "diameter" });
+    expect(recommendRingSize(undefined, 69.7)).toEqual({ status: "ok", size: 13, source: "circumference" });
   });
 });

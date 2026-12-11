@@ -70,6 +70,8 @@ export type RingRecommendation =
   | { status: "below" | "above" }
   | { status: "empty" };
 
+const TIE_EPSILON_MM = 1e-9;
+
 /** Find the best ring size from an inside diameter (mm) measurement. */
 function findByDiameter(diamMm: number): number | "below" | "above" {
   const first = RING_SIZE_ROWS[0];
@@ -84,8 +86,10 @@ function findByDiameter(diamMm: number): number | "below" | "above" {
   for (let i = 0; i < RING_SIZE_ROWS.length; i++) {
     const diff = Math.abs(RING_SIZE_ROWS[i].diameterMm - diamMm);
 
-    // On tie, prefer larger size for comfort
-    if (diff < bestDiff || diff === bestDiff) {
+    // On tie, prefer larger size for comfort. Compare with a tolerance:
+    // decimal mm values aren't exact in floating point (|15.1 - 15.2| and
+    // |15.3 - 15.2| differ in the last bit), so `===` would miss real ties.
+    if (diff < bestDiff - TIE_EPSILON_MM || Math.abs(diff - bestDiff) <= TIE_EPSILON_MM) {
       bestDiff = diff;
       bestIdx = i;
     }
@@ -108,8 +112,10 @@ function findByCircumference(circMm: number): number | "below" | "above" {
   for (let i = 0; i < RING_SIZE_ROWS.length; i++) {
     const diff = Math.abs(RING_SIZE_ROWS[i].circumferenceMm - circMm);
 
-    // On tie, prefer larger size for comfort
-    if (diff < bestDiff || diff === bestDiff) {
+    // On tie, prefer larger size for comfort. Compare with a tolerance:
+    // decimal mm values aren't exact in floating point (|15.1 - 15.2| and
+    // |15.3 - 15.2| differ in the last bit), so `===` would miss real ties.
+    if (diff < bestDiff - TIE_EPSILON_MM || Math.abs(diff - bestDiff) <= TIE_EPSILON_MM) {
       bestDiff = diff;
       bestIdx = i;
     }

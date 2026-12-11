@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 
 // Mock supabase-admin before importing storage so the module never tries to
 // initialise a real Supabase client (which would need env vars).
@@ -20,7 +20,11 @@ vi.mock("@/lib/supabase-admin", () => ({
 
 import { isStoragePath, toStoragePath, resolveImageUrl, resolveImageUrls } from "@/lib/storage";
 
-const PROJECT = "cszryoixzqtzikvgeksh";
+// Public URLs are built from NEXT_PUBLIC_SUPABASE_URL (set in every real
+// environment). Use a placeholder project here — never the real one.
+vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://proj.supabase.co");
+
+const PROJECT = "proj";
 const BASE = `https://${PROJECT}.supabase.co/storage/v1/object`;
 
 // ── isStoragePath ─────────────────────────────────────────────────────────────

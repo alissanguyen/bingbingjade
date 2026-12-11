@@ -119,11 +119,12 @@ describe("getTimelineSurchargeCents", () => {
 });
 
 describe("computeTotalDepositCents", () => {
-  it("standard + within_3_months = 5000",  () => expect(computeTotalDepositCents("standard", "within_3_months")).toBe(5000));
+  it("standard + within_2_months = 5000",  () => expect(computeTotalDepositCents("standard", "within_2_months")).toBe(5000));
   it("standard + asap = 10000",            () => expect(computeTotalDepositCents("standard", "asap")).toBe(10000));
-  it("premium + within_1_month = 12500",   () => expect(computeTotalDepositCents("premium", "within_1_month")).toBe(12500));
+  it("premium + within_1_month = 11000",   () => expect(computeTotalDepositCents("premium", "within_1_month")).toBe(11000));
+  it("premium + within_2_weeks = 12500",   () => expect(computeTotalDepositCents("premium", "within_2_weeks")).toBe(12500));
   it("concierge + asap = 20000",           () => expect(computeTotalDepositCents("concierge", "asap")).toBe(20000));
-  it("concierge + within_3_months = 15000", () => expect(computeTotalDepositCents("concierge", "within_3_months")).toBe(15000));
+  it("concierge + within_2_months = 15000", () => expect(computeTotalDepositCents("concierge", "within_2_months")).toBe(15000));
 });
 
 describe("classifyFromInputs", () => {
