@@ -47,6 +47,12 @@ vi.mock("@/lib/supabase-admin", () => ({
 }));
 
 vi.mock("@/lib/audit", () => ({ logAudit: vi.fn() }));
+// Store rates come from accounting_settings in production; tests use the documented defaults.
+vi.mock("@/lib/pricing/settings", async () => {
+  const { DEFAULT_PRICING_SETTINGS } = await import("@/lib/pricing/engine");
+  return { loadPricingSettings: async () => DEFAULT_PRICING_SETTINGS };
+});
+vi.mock("@/lib/pricing/product-cost-store", () => ({ saveProductPricingColumns: vi.fn() }));
 vi.mock("@/lib/employee-permissions", () => ({
   getEmployeeCanViewVendors: () => Promise.resolve(canViewVendors),
 }));
@@ -176,11 +182,11 @@ describe("employee actions — contributor cost currency", () => {
     expect(products[0].imported_price_vnd).toBe(1500000);
   });
 
-  it("converts a Yuan cost amount to VND via amount * 3950 * 1.1", async () => {
+  it("converts a Yuan cost to its VND equivalent through USD at the store rates (no separate CNY→VND rate)", async () => {
     products.push({ id: "p1", created_by_employee_id: EMP_A, listing_status: "EMPLOYEE_DRAFT", name: "Old" });
     await saveEmployeeDraft(fd({ productId: "p1", name: "Updated", costCurrency: "CNY", costAmount: "500" }));
-    // 500 * 3950 * 1.1 = 2,172,500
-    expect(products[0].imported_price_vnd).toBe(2172500);
+    // ¥500 ÷ 6.45 × 25,200 = ₫1,953,488.37 → ₫1,953,488
+    expect(products[0].imported_price_vnd).toBe(1953488);
   });
 
   it("leaves imported_price_vnd untouched when no cost amount is provided", async () => {

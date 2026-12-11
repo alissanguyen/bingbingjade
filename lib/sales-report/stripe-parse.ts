@@ -110,10 +110,15 @@ export function parseCheckoutSession(cs: Stripe.Checkout.Session): CheckoutBreak
     lines.push({ description, quantity: li.quantity ?? null, amount_subtotal: sub, amount_total: li.amount_total ?? 0, kind });
   }
 
-  // Stripe automatic tax, if ever enabled, is reported in total_details
+  // Hosted checkout: shipping is a Checkout shipping option (shipping_cost),
+  // not a line item.
+  if (cs.shipping_cost) shipping += cs.shipping_cost.amount_subtotal ?? 0;
+
+  // Stripe automatic tax (hosted checkout) is reported in total_details
   // rather than as a line item.
   const automaticTax = cs.total_details?.amount_tax ?? 0;
   tax += automaticTax;
+  const automaticTaxDetail = automaticTax > 0 ? summarizeAutomaticTax(cs) : null;
 
   const couponTotal = cs.total_details?.amount_discount ?? 0;
   const promo = decodeDiscountMeta(md)?.amountCents ?? 0;
@@ -152,10 +157,47 @@ export function parseCheckoutSession(cs: Stripe.Checkout.Session): CheckoutBreak
     ship_city: md.ship_city ?? shippingAddr?.city ?? null,
     ship_postal: md.ship_postal ?? shippingAddr?.postal_code ?? null,
     tax_calculation_id: md.tax_calculation_id ?? null,
-    tax_detail_status: md.tax_calculation_id ? null : "not_applicable",
-    tax_taxable_amount_cents: null,
-    tax_jurisdictions: null,
+    tax_detail_status: automaticTaxDetail ? "captured" : md.tax_calculation_id ? null : automaticTax > 0 ? "unavailable" : "not_applicable",
+    tax_taxable_amount_cents: automaticTaxDetail?.taxableAmountCents ?? null,
+    tax_jurisdictions: automaticTaxDetail?.jurisdictions ?? null,
   };
+}
+
+/**
+ * Jurisdiction detail for Stripe automatic tax, from
+ * total_details.breakdown.taxes (requires the session to be fetched with
+ * expand: ["total_details.breakdown"]). Null when the breakdown wasn't
+ * expanded.
+ */
+export function summarizeAutomaticTax(cs: Stripe.Checkout.Session): { taxableAmountCents: number; jurisdictions: TaxJurisdictionDetail[] } | null {
+  const taxes = cs.total_details?.breakdown?.taxes;
+  if (!taxes || taxes.length === 0) return null;
+  const byKey = new Map<string, TaxJurisdictionDetail>();
+  let taxable = 0;
+  for (const t of taxes) {
+    const rate = t.rate;
+    const name = rate?.display_name && rate?.jurisdiction ? `${rate.jurisdiction} ${rate.display_name}` : rate?.jurisdiction ?? rate?.display_name ?? "Sales tax";
+    const level = (rate as { jurisdiction_level?: string | null } | undefined)?.jurisdiction_level ?? null;
+    const pct = rate?.effective_percentage ?? rate?.percentage ?? null;
+    const key = `${level}|${name}|${pct ?? ""}`;
+    const existing = byKey.get(key);
+    const taxableAmount = (t as { taxable_amount?: number | null }).taxable_amount ?? 0;
+    if (existing) {
+      existing.amount_cents += t.amount;
+      existing.taxable_amount_cents += taxableAmount;
+    } else {
+      byKey.set(key, {
+        name,
+        level: level ? level.toUpperCase() : null,
+        state: rate?.state ?? null,
+        rate: pct != null ? String(pct) : null,
+        amount_cents: t.amount,
+        taxable_amount_cents: taxableAmount,
+      });
+    }
+    taxable = Math.max(taxable, taxableAmount);
+  }
+  return { taxableAmountCents: taxable, jurisdictions: [...byKey.values()] };
 }
 
 /** Collapse a Stripe Tax calculation's per-line breakdowns into one row per jurisdiction. */

@@ -13,13 +13,18 @@
 
 export type Cents = number;
 
+import { DEFAULT_EXCHANGE_RATES } from "@/lib/pricing/engine";
+
 export const CURRENCIES = ["CNY", "VND", "USD"] as const;
 export type PurchaseCurrency = (typeof CURRENCIES)[number];
 
-/** Business defaults used when accounting_settings has no value yet. */
+/**
+ * Business defaults used when accounting_settings has no value yet — the
+ * single source is lib/pricing/engine.ts (25,200 VND and 6.45 CNY per USD).
+ */
 export const DEFAULT_RATES: Record<PurchaseCurrency, number> = {
-  CNY: 6.45,
-  VND: 25_000,
+  CNY: DEFAULT_EXCHANGE_RATES.cnyPerUsd,
+  VND: DEFAULT_EXCHANGE_RATES.vndPerUsd,
   USD: 1,
 };
 

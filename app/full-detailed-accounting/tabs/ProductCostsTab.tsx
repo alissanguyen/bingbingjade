@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_EXCHANGE_RATES } from "@/lib/pricing/engine";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { IMAGE_BUCKET } from "@/lib/storage";
@@ -54,7 +55,9 @@ function emptyEdit(cost: ProductRow["cost"]): EditState {
     vendor_id:                  cost?.vendor_id ?? "",
     purchase_price_original:    String(cost?.purchase_price_original ?? ""),
     purchase_currency:          cost?.purchase_currency ?? "VND",
-    exchange_rate_to_usd:       String(cost?.exchange_rate_to_usd ?? "26000"),
+    // New rows default to the shared business rate for their currency;
+    // saved rows always keep the rate they were recorded with.
+    exchange_rate_to_usd:       String(cost?.exchange_rate_to_usd ?? (cost?.purchase_currency === "CNY" ? DEFAULT_EXCHANGE_RATES.cnyPerUsd : DEFAULT_EXCHANGE_RATES.vndPerUsd)),
     purchase_price_usd:         String(cost?.purchase_price_usd ?? ""),
     import_cost_usd:            String(cost?.import_cost_usd ?? "0"),
     certification_cost_usd:     String(cost?.certification_cost_usd ?? "0"),

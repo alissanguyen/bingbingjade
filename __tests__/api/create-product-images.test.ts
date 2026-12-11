@@ -41,6 +41,11 @@ function table(name: keyof typeof db) {
 
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: (t: keyof typeof db) => table(t) } }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/pricing/settings", async () => {
+  const { DEFAULT_PRICING_SETTINGS } = await import("@/lib/pricing/engine");
+  return { loadPricingSettings: async () => DEFAULT_PRICING_SETTINGS };
+});
+vi.mock("@/lib/pricing/product-cost-store", () => ({ saveProductPricingColumns: vi.fn() }));
 vi.mock("@/lib/approved-auth", () => ({
   getSessionUser: async () => ({ type: "admin" }),
   isAdmin: (s: { type: string } | null) => s?.type === "admin",

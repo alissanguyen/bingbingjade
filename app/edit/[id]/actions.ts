@@ -2,6 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { loadPricingSettings } from "@/lib/pricing/settings";
+import { parseProductCostFields, pricingVersionFor } from "@/lib/pricing/product-cost";
+import { saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
 import { toStoragePath } from "@/lib/storage";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
@@ -186,6 +189,16 @@ export async function updateProduct(
   }
 
   // ── Admin path — update live columns directly ───────────────────────────────
+  // Cost: only when the form says it changed (cost_dirty). Recomputed here
+  // with the shared engine. An untouched cost — including a legacy product's
+  // VND cost with no recorded rate — is left exactly as it is.
+  const pricingSettings = await loadPricingSettings();
+  const costDirty = formData.get("cost_dirty") === "true";
+  const cost = costDirty ? parseProductCostFields((k) => formData.get(k), pricingSettings.rates) : null;
+  if (cost && !cost.ok) return { error: cost.error };
+  const newDisplayPrice = formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null;
+  const { data: before } = await supabaseAdmin.from("products").select("*").eq("id", id).maybeSingle();
+
   const { error } = await supabaseAdmin
     .from("products")
     .update({
@@ -209,7 +222,7 @@ export async function updateProduct(
       price_display_usd: formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null,
       sale_price_usd: formData.get("sale_price_usd") ? Number(formData.get("sale_price_usd")) : null,
       show_price: formData.get("show_price") === "true",
-      ...(!approvedUser && formData.has("imported_price_vnd") ? { imported_price_vnd: Number(formData.get("imported_price_vnd")) } : {}),
+      ...(cost?.ok ? { imported_price_vnd: cost.present ? cost.importedPriceVnd : null } : {}),
       vendor_id: formData.get("vendor_id") as string,
       is_featured: formData.get("is_featured") === "true",
       // Admin: respect the published toggle. Non-admin path is handled above and never reaches here.
@@ -225,6 +238,32 @@ export async function updateProduct(
 
   if (error) return { error: error.message };
   await finalizeUploads();
+
+  // Pricing version follows the saved price: reclassified only when the price
+  // or cost actually changed, so opening and saving a legacy product never
+  // relabels it. Cost columns are written only for a changed cost.
+  const priceChanged = Number(before?.price_display_usd ?? NaN) !== Number(newDisplayPrice ?? NaN) && !(before?.price_display_usd == null && newDisplayPrice == null);
+  if (cost?.ok || priceChanged) {
+    const costForVersion = cost ?? (before?.imported_currency
+      ? parseProductCostFields((k) => {
+          const map: Record<string, unknown> = {
+            imported_currency: before.imported_currency,
+            imported_amount: before.imported_amount,
+            exchange_rate_vnd_per_usd: before.exchange_rate_vnd_per_usd,
+            exchange_rate_cny_per_usd: before.exchange_rate_cny_per_usd,
+          };
+          return map[k] != null ? String(map[k]) : null;
+        }, pricingSettings.rates)
+      : ({ ok: true, present: false } as const));
+    const clearedCost = cost?.ok && !cost.present
+      ? { imported_amount: null, imported_currency: null, acquisition_cost_usd: null } as Record<string, null>
+      : {};
+    await saveProductPricingColumns(id, {
+      ...(cost?.ok && cost.present ? cost.columns : {}),
+      ...clearedCost,
+      ...pricingVersionFor(newDisplayPrice, costForVersion, pricingSettings.buffers),
+    } as Parameters<typeof saveProductPricingColumns>[1]);
+  }
 
   // Set published_at the first time a product is published (skip if already set)
   if (adminUser && formData.get("is_published") === "true") {

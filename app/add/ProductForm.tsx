@@ -22,6 +22,8 @@ import {
 } from "./ImageUploadUI";
 import type { Vendor, VendorPlatform } from "@/types/vendor";
 import type { ProductCategory, OptionStatus } from "@/types/product";
+import { ImportedCostPricing, appendCostFields, initialCostState, type CostFormState } from "@/app/components/pricing/ImportedCostPricing";
+import { convertImportedCost, DEFAULT_PRICING_SETTINGS, type PricingSettings } from "@/lib/pricing/engine";
 
 interface OptionRow {
   label: string;
@@ -54,6 +56,8 @@ interface Props {
    * submitting for approval implies, and doesn't navigate away.
    */
   onEmployeeSaveDraft?: (formData: FormData) => Promise<{ error: string } | void>;
+  /** Server pricing settings (rates + buffers) for Suggest Price — lib/pricing/settings.ts. */
+  pricingSettings?: PricingSettings;
   /**
    * Per-employee capability (employee_profiles.can_view_vendors), only
    * consulted in employee modes. When false (the default), vendor
@@ -354,7 +358,7 @@ function VendorSearch({ vendors: initialVendors, value, onChange }: { vendors: V
 
 const browserPreviews = { create: (b: Blob) => URL.createObjectURL(b), revoke: (u: string) => URL.revokeObjectURL(u) };
 
-export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmployeeSubmit, onEmployeeSaveDraft, canViewVendors = false }: Props) {
+export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmployeeSubmit, onEmployeeSaveDraft, canViewVendors = false, pricingSettings = DEFAULT_PRICING_SETTINGS }: Props) {
   const isApprovedUser = mode === "partner"; // preserves 100% of existing partner behavior/rendering
   const isEmployeeMode = mode === "employee-create" || mode === "employee-edit";
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -546,7 +550,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       parts.push(`Dimensions: ${sizeDetailed.map((v, i) => v ? `${labels[i]} ${v}mm` : "").filter(Boolean).join(", ")}`);
     }
     if (form.origin) parts.push(`Origin: ${form.origin}`);
-    if (form.imported_price_vnd) parts.push(`Imported price: ${form.imported_price_vnd} VND`);
+    if (cost.amount) parts.push(`Imported price: ${cost.amount} ${cost.currency}`);
     setSourceNotes(parts.join("\n"));
   };
 
@@ -613,8 +617,11 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
         blemishes: data.blemishes ?? f.blemishes,
         size: data.size != null ? String(data.size) : f.size,
         origin: data.origin ?? f.origin,
-        imported_price_vnd: (!isApprovedUser && data.imported_price_vnd != null) ? String(data.imported_price_vnd) : f.imported_price_vnd,
       }));
+      // The AI reads VND amounts ("5 triệu"), so it fills a VND cost.
+      if (!isApprovedUser && data.imported_price_vnd != null) {
+        setCost((c) => ({ ...c, currency: "VND", amount: String(data.imported_price_vnd) }));
+      }
       // Apply size_detailed if Claude returned width or thickness
       if (data.size != null || data.width != null || data.thickness != null) {
         setSizeDetailed((prev) => [
@@ -666,29 +673,12 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
   const [sizeDetailed, setSizeDetailed] = useState<string[]>(["", "", ""]);
   const [isOval, setIsOval] = useState(false);
   const [wristSize, setWristSize] = useState("");
-  const [priceHint, setPriceHint] = useState<string | null>(null);
+  // Imported cost + Suggest Price (admin) — lib/pricing/engine.ts.
+  const [cost, setCost] = useState<CostFormState>(() => initialCostState(pricingSettings));
   // Employee mode only — the single Cost of Goods field shown in place of the Pricing section.
   const [costCurrency, setCostCurrency] = useState<"VND" | "CNY">("VND");
   const [costAmount, setCostAmount] = useState("");
-  const computedImportedPriceVnd =
-    costAmount && Number.isFinite(parseFloat(costAmount))
-      ? Math.round(costCurrency === "CNY" ? parseFloat(costAmount) * 3950 * 1.1 : parseFloat(costAmount))
-      : null;
-
-  function suggestPrice() {
-    const vnd = parseFloat(form.imported_price_vnd);
-    if (!vnd || vnd <= 0) return;
-    const costUsd = vnd / 26000;
-    const multiplier = costUsd < 1000 ? 3.0 : costUsd < 3000 ? 2.7 : costUsd < 8000 ? 2.3 : 2.0;
-    const raw = costUsd * multiplier;
-    const suggested = raw < 2000
-      ? Math.round(raw / 50) * 50
-      : Math.round(raw / 100) * 100;
-    setForm(prev => ({ ...prev, price_display_usd: String(suggested) }));
-    setPriceHint(
-      `Suggested from ₫${Number(vnd).toLocaleString()} import cost → $${costUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} cost • ${multiplier}× tier. You can edit this price manually.`
-    );
-  }
+  const employeeConverted = costAmount ? convertImportedCost(costAmount.replace(/,/g, ""), costCurrency, pricingSettings.rates) : null;
 
   const blankRow = (): OptionRow => ({ label: "", size: "", price: "", salePrice: "", comboOf: [], status: "available", imageIndex: null });
 
@@ -752,7 +742,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
   const formSnapshot = {
     sku, form, selectedColors, selectedTiers, sizeDetailed, isOval, wristSize, vendorId, inventoryType,
     status, isFeatured, isPublished, isQuickShip, showPrice, isIsClearance, hasVariants, optionRows,
-    sourceNotes, costCurrency, costAmount,
+    sourceNotes, costCurrency, costAmount, cost,
   };
   type FormSnapshot = typeof formSnapshot;
   const formSnapshotJson = JSON.stringify(formSnapshot);
@@ -846,6 +836,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       if (f.sourceNotes !== undefined) setSourceNotes(f.sourceNotes);
       if (f.costCurrency) setCostCurrency(f.costCurrency);
       if (f.costAmount !== undefined) setCostAmount(f.costAmount);
+      if (f.cost) setCost(f.cost);
 
       const override = isLogoPlacement(meta.placementOverride) ? meta.placementOverride : null;
       setPlacementOverride(override);
@@ -1058,6 +1049,9 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
 
       const fd = new FormData();
       Object.entries(form).forEach(([k, v]) => fd.append(k, v));
+      // Cost goes in the structured fields; the server derives imported_price_vnd.
+      fd.delete("imported_price_vnd");
+      if (!isApprovedUser) appendCostFields(fd, cost);
       fd.append("vendor_id", vendorId);
       selectedColors.forEach((c) => fd.append("color", c));
       selectedTiers.forEach((t) => fd.append("tier", t));
@@ -1097,6 +1091,8 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
         setSelectedTiers([]);
         setForm({ name: "", category: "bracelet", origin: "Myanmar", size: "", description: "", blemishes: "", price_display_usd: "", sale_price_usd: "", imported_price_vnd: "" });
         setInventoryType("");
+        // Keep the currency and rates for the next addition; clear only the amount.
+        setCost((c) => ({ ...c, amount: "" }));
         setVendorId("");
         setSelectedColors([]);
         setPendingImages([]);
@@ -1697,8 +1693,8 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                   className={`${inputClass} pl-7`}
                 />
               </div>
-              {costCurrency === "CNY" && computedImportedPriceVnd != null && (
-                <p className="mt-1 text-xs text-gray-400">≈ ₫{computedImportedPriceVnd.toLocaleString()} imported price (¥1 = ₫3,950 × 1.1)</p>
+              {costCurrency === "CNY" && employeeConverted && (
+                <p className="mt-1 text-xs text-gray-400">≈ ₫{employeeConverted.equivalentVnd.toLocaleString()} equivalent (approximate; converted on save at the store&apos;s rates)</p>
               )}
             </div>
           </div>
@@ -1715,26 +1711,14 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                   <input
                     type="number" step="0.01" min="0"
                     value={form.price_display_usd}
-                    onChange={e => { set("price_display_usd")(e); setPriceHint(null); }}
+                    onChange={set("price_display_usd")}
                     placeholder="0.00"
                     className={`${inputClass} pl-7`}
                   />
                 </div>
-                {!isApprovedUser && (
-                  <button
-                    type="button"
-                    onClick={suggestPrice}
-                    className="shrink-0 px-3 py-2 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors whitespace-nowrap"
-                  >
-                    Suggest Price
-                  </button>
-                )}
+
               </div>
-              {priceHint ? (
-                <p className="mt-1 text-[11px] text-gray-400 dark:text-gray-500 leading-snug">{priceHint}</p>
-              ) : (
-                <p className="mt-1 text-[12px] sm:text-xs text-gray-400">Leave blank to show &quot;Contact for price&quot;</p>
-              )}
+              <p className="mt-1 text-[12px] sm:text-xs text-gray-400">Leave blank to show &quot;Contact for price&quot;</p>
             </div>
             {status === "on_sale" && (
               <div>
@@ -1747,14 +1731,17 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
               </div>
             )}
             {!isApprovedUser && (
-              <div>
-                <label className={labelClass}>Imported Price (VND) <span className="text-xs text-gray-400 font-normal">(optional)</span></label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-gray-400">₫</span>
-                  <input type="number" min="0" value={form.imported_price_vnd} onChange={set("imported_price_vnd")} placeholder="0" className={`${inputClass} pl-7`} />
-                </div>
-                <p className="mt-1 text-xs text-gray-400">Leave blank if cost is tracked via an inventory batch</p>
-              </div>
+              <ImportedCostPricing
+                settings={pricingSettings}
+                value={cost}
+                onChange={setCost}
+                displayPrice={form.price_display_usd}
+                onApplyPrice={(p) => setForm((f) => ({ ...f, price_display_usd: String(p) }))}
+                persistPreferences
+                inputClass={inputClass}
+                labelClass={labelClass}
+                notice={<p className="text-xs text-gray-400">Leave blank if cost is tracked via an inventory batch.</p>}
+              />
             )}
             {!isApprovedUser && (
               <div>

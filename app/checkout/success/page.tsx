@@ -5,6 +5,7 @@ import Image from "next/image";
 import { ClearCartOnSuccess } from "./ClearCartOnSuccess";
 import { TrackPurchaseOnSuccess } from "./TrackPurchaseOnSuccess";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { stripe } from "@/lib/stripe";
 
 export const metadata = {
   title: "Order Confirmed",
@@ -52,7 +53,18 @@ export default async function CheckoutSuccessPage({
     orderNumber = orderData?.order_number ?? null;
   }
 
-  const isAwaitingCapture = orderData?.capture_status === "authorized" || orderData?.capture_status === "authorization_pending";
+  // The customer can land here before the webhook has created the order. In
+  // that case ask Stripe directly: a manual-capture session is only an
+  // authorization, so never show "purchase confirmed" copy for it.
+  let sessionIsAuthorizationOnly = false;
+  if (session_id && !orderData && /^cs_[A-Za-z0-9_]+$/.test(session_id)) {
+    try {
+      const cs = await stripe.checkout.sessions.retrieve(session_id);
+      sessionIsAuthorizationOnly = cs.metadata?.capture_mode === "manual" && cs.payment_status !== "paid";
+    } catch { /* fall back to generic copy */ }
+  }
+
+  const isAwaitingCapture = sessionIsAuthorizationOnly || orderData?.capture_status === "authorized" || orderData?.capture_status === "authorization_pending";
   const isLivestreamOrder = orderData?.source === "livestream";
   // Ship Now: confirmed now, payment held for the 24-hour change-of-mind window.
   const isShipNowHold = isAwaitingCapture && !isLivestreamOrder && !!orderData &&
@@ -105,7 +117,7 @@ export default async function CheckoutSuccessPage({
           </div>
 
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-emerald-300 mb-4">
-            {isAwaitingCapture && !isShipNowHold ? "Order Received ✓" : "Purchase Confirmed ✓"}
+            {isAwaitingCapture ? "Order Received ✓" : "Purchase Confirmed ✓"}
           </p>
           <h1 className="text-4xl sm:text-5xl font-bold text-white leading-tight tracking-tight drop-shadow-lg max-w-2xl">
             {isAwaitingCapture && !isLivestreamOrder && !isShipNowHold
@@ -114,7 +126,9 @@ export default async function CheckoutSuccessPage({
           </h1>
           <p className="mt-5 text-base text-white/75 max-w-md leading-relaxed">
             {isAwaitingCapture && (isLivestreamOrder || isShipNowHold)
-              ? "Your payment has been authorized and your piece is reserved for you. We'll ship it out shortly — if you need to cancel, email contact@bingbingjade.com within 24 hours and we'll release the hold at no charge."
+              ? "Your payment has been authorized — you have not been charged yet. Your piece is reserved for you while we confirm your order, and the charge is finalized only once we do. If you need to cancel, email contact@bingbingjade.com within 24 hours and we'll release the hold at no charge."
+              : isAwaitingCapture && !orderData
+              ? "Your payment has been authorized — you have not been charged yet. Your order is awaiting our confirmation, and you'll receive a confirmation email shortly."
               : isAwaitingCapture
               ? "Your payment method has been authorized but not charged. We're confirming availability with our overseas sourcing partner and will only finalize payment once the piece is secured."
               : "Each piece is carefully prepared and verified before shipment. Our team will personally reach out within 24–48 hours to confirm your order details and arrange shipping."}

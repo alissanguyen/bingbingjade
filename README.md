@@ -143,7 +143,7 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - **Pure SVG bar chart** — no chart library dependencies; dual-series (emerald for revenue, rose for COGS) with year filter; overflow-scroll on mobile
   - **Annual summary table** — Total Collected / Item Revenue / COGS / Gross Profit / Margin % per year
   - **By payment source breakdown** — horizontal progress bars showing revenue split across Stripe, PayPal, Cash, Zelle, Wire, Manual
-  - **COGS tracking** — `imported_price_vnd` captured at webhook time (frozen to the price at time of sale), converted at a fixed 1 USD = 26,000 VND rate, stored as `cogs_cents` on the order; profit columns gracefully hidden for orders without COGS data (`hasCogs` flag)
+  - **COGS tracking** — snapshotted per order line at order creation (`order_items.unit_cost_cents` + `cost_basis`, summed into `orders.cogs_cents`) and never recomputed: products with a recorded `acquisition_cost_usd` use it; legacy products (VND cost, no recorded rate) use the pre-existing estimate `imported_price_vnd ÷ VND_PER_USD_RATE` (default 26,000) and are tagged `legacy_vnd_estimate`. Orders placed before migration 139 keep their stored `cogs_cents`. Profit columns gracefully hidden for orders without COGS data (`hasCogs` flag)
 - **Full detailed accounting** (`/full-detailed-accounting`) — expanded P&L dashboard built on a dedicated schema:
   - `order_payments` universal ledger anchors all payment methods (Stripe, PayPal, Zelle, bank, cash, other) to BBJ order codes
   - `product_costs` tracks per-product import cost; `order_fulfillment_costs` tracks per-order variable costs (shipping, packaging, label)
@@ -485,6 +485,24 @@ The admin still crops every photo by hand, but uploading no longer waits for the
   - Idempotent throughout: admin capture/release routes use an atomic conditional DB update plus a Stripe `idempotencyKey`; a `payment_intent.succeeded`/`payment_intent.canceled` webhook reconciliation path catches the rare case where the admin route's own write didn't land
 - **Shipping insurance acknowledgement** — customers must either opt in or explicitly acknowledge declining insurance before checkout submits; silently proceeding without a choice is blocked client-side with a scroll-to-and-highlight prompt; both states are persisted on the order (`shipping_insurance_accepted` / `shipping_insurance_declined_acknowledged`)
 - **Server-side sales tax (WA only)** — computed authoritatively server-side via `stripe.tax.calculations.create()` right before the Stripe session is built; the client-submitted tax figure (`/api/stripe/calculate-tax`, used only for the cart preview) is never trusted, same trust boundary as price/discount elsewhere in checkout. Stripe Tax resolves the correct combined state+local rate per exact address; the taxable base passed in includes merchandise **and** shipping **and** shipping insurance, since WA law treats delivery charges and seller-added fees as part of the taxable "selling price" (RCW 82.08.010 / WAC 458-20-110) — omitting either under-collects tax. Applied identically in the main checkout route and the private sourcing offer pay route. Non-fatal on failure: an address Stripe Tax can't resolve falls back to $0 tax rather than blocking checkout or guessing a rate.
+
+### Simplified Stripe-Hosted Checkout (feature-flagged)
+
+Behind `NEXT_PUBLIC_CHECKOUT_FLOW=hosted`; the legacy checkout stays the default and the rollback path.
+
+- **Cart page** (`app/checkout/HostedCheckoutClient.tsx`) shows only items, subtotal, a complimentary U.S. shipping and shipping-protection notice, a destination-country selector (plus a customs tax ID for the few countries that require one), a collapsed discount / referral / store-credit section, the Proceed button, a secure-checkout note and the Zelle/wire contact link. No transaction fee, insurance line or address form (an address is asked for only when store credit or a reservation deposit is applied, because those are payments and must not reduce the sales-tax base).
+- **Stripe Checkout** (`/api/stripe/hosted-checkout`) collects email, name, shipping/billing address and payment; offers card, Apple Pay / Google Pay (via card), Link and, for U.S. orders, Klarna / Afterpay / Affirm; computes destination tax with Stripe Tax; and **authorizes only** (`capture_method: manual`). Shipping is limited to the selected country, so an international buyer can never pick complimentary U.S. shipping. All amounts are computed on the server from the database.
+- **Piece holds** (`checkout_holds`, `claim_checkout_holds()`): claiming a cart is atomic. Two customers can't both authorize the same piece. A hold lasts the 31-minute session plus 5 minutes and is released when the session expires, is cancelled, or completes; a returning customer's previous session is expired.
+- **After authorization** the order is created exactly as before (pieces marked sold = held while awaiting approval). `lib/order-review.ts` then checks the blacklist (email, unit-aware address, phone, customer) and possible first-order discount reuse, storing `orders.review_flags`. The admin sees a red **Blacklisted customer detected** or amber **Potential first-order discount abuse** banner, and a list badge. Approval of a blacklisted customer needs explicit confirmation, and the capture route re-checks the blacklist on the server. Nothing is auto-declined and no discount is removed.
+- **Authorization lifecycle**: the real deadline comes from Stripe (`capture_before`) where available, otherwise an estimate labelled as such. An authorization that expires or is cancelled on Stripe sets `authorization_expired` / `authorization_canceled` and releases the piece, store credit, coupon redemption and pending referral exactly once (`lib/order-resources.ts`, guarded by `orders.resources_released_at`).
+- **Webhook**: signature verified whenever a signature is present (always in live), events logged in `stripe_webhook_events` so a fully processed event is never re-run, PaymentIntent status verified before an order is treated as paid.
+
+### Pricing Engine & Exchange Rates
+
+- One module, `lib/pricing/engine.ts` (exact BigInt arithmetic), used by the add/edit forms, the server actions, the employee portal and accounting defaults.
+- **Suggested price**: cost ÷ rate → × markup tier (unrounded USD cost; lower bound inclusive) → ÷ (1 − total buffer) → round **up** to the next price ending in 25 / 49 / 75 / 99. Tiers: <$1k 3.00, <$2k 2.70, <$3k 2.50, <$4k 2.30, <$5k 2.00, <$6k 1.90, <$8k 1.85, <$15k 1.70, <$20k 1.60, ≥$20k 1.50. Buffers (transaction 5%, insurance 3.5%, tax processing 0.5%) are editable under Inventory Investments → Defaults. They are estimates baked into new prices and are not recorded as expenses.
+- **Suggest only**: the add/edit forms show the suggestion with a breakdown. Only **Apply suggested price** copies it into the Display Price; nothing is auto-saved and sale prices are never touched. Existing prices never change automatically.
+- **Per product**: imported currency (VND/CNY), amount, both rates used, USD acquisition cost and `pricing_model_version` (`v2_2026_12` when the saved price equals the server's suggestion, else `manual`; legacy products keep NULL). The add form remembers the last currency (localStorage) and optionally the rates for the session; the edit form loads the product's own currency and rates and re-saves cost only when it is changed.
 
 ### Discount & Referral System
 
@@ -946,10 +964,16 @@ SUPABASE_SERVICE_ROLE_KEY=          # Server-only — never expose to client
 # Admin
 ADMIN_PASSWORD=                     # Protects /add, /edit, beta checkout, admin API routes
 
-# Fixed operational exchange rates for COGS accounting (server-only). Not
-# live/market rates on purpose — keeps the accounting dashboard deterministic.
-VND_PER_USD_RATE=26000              # Used to convert imported_price_vnd to USD cents at order time
-CNY_TO_VND_RATE=3950                # Used to convert Catalog Contributor CNY cost entries to VND
+# Exchange rates. The business rates (25,200 VND and 6.45 CNY per USD by
+# default) live in accounting_settings, edited under Inventory Investments →
+# Defaults, and are used by every pricing / cost conversion (lib/pricing/engine.ts).
+VND_PER_USD_RATE=26000              # LEGACY ONLY — COGS estimate for old products with no recorded rate. Do not change: it reproduces historical COGS
+# CNY_TO_VND_RATE                   # RETIRED — CNY now converts through USD (¥ ÷ CNY/USD × VND/USD); no separate CNY→VND rate
+
+# Checkout (see "Simplified Stripe-Hosted Checkout")
+NEXT_PUBLIC_CHECKOUT_FLOW=legacy    # "hosted" = new Stripe-hosted checkout; anything else = legacy custom checkout (rollback)
+STRIPE_AUTOMATIC_TAX=on             # "off" disables Stripe Tax on hosted sessions (emergency only)
+STRIPE_DISABLE_LINK=                # "1" removes Link from hosted sessions
 
 # Stripe — test mode
 STRIPE_SECRET_KEY=
@@ -1120,7 +1144,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 136 | Hybrid cost allocation: item reference price / preserved original / source / lock / placeholder columns, batch allocation status + missing-price strategy + input hash, `inventory_allocation_runs` history (RLS service-role only), transactional `apply_inventory_allocation()` function. Existing supplier batches with any assigned cost are backfilled as `provisional`. Additive only |
 | 137 | Coupon email lifecycle — `coupon_campaigns.last_email_sent_at` / `last_email_type` / `reminder_email_count` / `expiring_soon_email_count` / `email_send_lock_until`; `redeem_coupon_campaign()` enforces the redemption cap under a row lock. No existing expiration dates changed |
 | 138 | Background image uploads — `product_image_uploads` tracking table (session, revision, crop, logo placement, status, storage paths; RLS on, service role only) and `image_path_is_referenced()` used before any file delete. Additive only |
-
+| 139 | Checkout simplification & pricing engine: pricing buffers + 25,200 VND default on `accounting_settings` (only an untouched 25,000 default is updated); product cost/currency/rate/pricing-version columns; `order_items.unit_cost_cents`/`cost_basis`; order review flags, authorization deadline source, checkout flow, `resources_released_at`; `checkout_holds` + `claim_checkout_holds()`; `stripe_webhook_events`. Additive only, no backfill, rollback block included |
 ---
 
 ## Local Development

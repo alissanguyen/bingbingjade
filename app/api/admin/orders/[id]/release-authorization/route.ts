@@ -4,7 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { sendAuthorizationReleasedEmail, getOrderShippingAddress, isShipNowOrder } from "@/lib/orders";
-import { restoreStoreCredit } from "@/lib/store-credit";
+import { releaseOrderResources } from "@/lib/order-resources";
 
 // Statuses from which an authorization can still be released. 'authorized' is
 // the normal case; 'authorization_expired' means Stripe already auto-cancelled
@@ -137,32 +137,14 @@ export async function POST(
     .select("*")
     .single();
 
-  // Restore any store credit used — the authorization is being released, so
-  // nothing was ever actually charged for it.
-  if (order.store_credit_id && order.store_credit_used_cents > 0) {
-    await restoreStoreCredit({
-      storeCreditId: order.store_credit_id,
-      amountCents: order.store_credit_used_cents,
-      orderId: order.id,
-      reason: `Order ${order.order_number ?? order.id} authorization released — ${customerCancelled ? "customer cancelled" : "piece unavailable"}`,
-      createdBy: "admin",
-    });
-  }
-
-  // Restore linked products/options to available — the piece was never sold.
-  const { data: orderItems } = await supabaseAdmin
-    .from("order_items")
-    .select("product_id, product_option_id")
-    .eq("order_id", order.id);
-
-  const productIds = (orderItems ?? []).map((i) => i.product_id).filter((v): v is string => !!v);
-  const optionIds = (orderItems ?? []).map((i) => i.product_option_id).filter((v): v is string => !!v);
-  if (optionIds.length > 0) {
-    await supabaseAdmin.from("product_options").update({ status: "available" }).in("id", optionIds);
-  }
-  if (productIds.length > 0) {
-    await supabaseAdmin.from("products").update({ status: "available" }).in("id", productIds);
-  }
+  // Release everything the order was holding — piece(s), store credit,
+  // coupon/referral redemption — exactly once (shared with the Stripe
+  // expiry webhook, which may already have done it).
+  await releaseOrderResources(order.id, {
+    reason: `Order ${order.order_number ?? order.id} authorization released — ${customerCancelled ? "customer cancelled" : "piece unavailable"}`,
+    createdBy: "admin",
+    allowWithoutGuard: true,
+  });
 
   if (isLivestream) {
     const { data: lsItem } = await supabaseAdmin

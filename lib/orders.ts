@@ -12,6 +12,24 @@ import type Stripe from "stripe";
 import type { MetaItem } from "./stripe-metadata";
 import { commitDiscount, buildShippingFingerprint } from "./discount";
 import { getDepositPayments } from "./reservations";
+import { loadProductCostRows, snapshotLineCosts } from "./pricing/cost-snapshot";
+import { reviewNewOrder } from "./order-review";
+
+/**
+ * Columns added by migration_139. If an environment hasn't applied it yet, an
+ * insert that names them fails with "column does not exist" — retry once
+ * without them so order creation never depends on the migration timing.
+ */
+function isMissingColumnError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  return !!e && (e.code === "42703" || e.code === "PGRST204" || /column .* does not exist|could not find the .* column/i.test(e.message ?? ""));
+}
+
+function omitKeys<T extends Record<string, unknown>>(row: T, keys: readonly string[]): T {
+  const copy = { ...row };
+  for (const k of keys) delete copy[k];
+  return copy;
+}
 
 // ── Customer ──────────────────────────────────────────────────────────────────
 
@@ -512,7 +530,12 @@ export interface FinalizeProductOrderParams {
   metaItems: MetaItem[];
   productNameMap: Map<string, string>;
   optionLabelMap: Map<string, string | null>;
-  cogsCents: number;
+  /**
+   * @deprecated Ignored. COGS is snapshotted here, per line, from each
+   * product's saved acquisition cost (lib/pricing/cost-snapshot.ts) so the
+   * webhook and checkout can never compute it differently.
+   */
+  cogsCents?: number;
 
   // Pricing breakdown (already computed by the caller — Stripe line-item
   // parsing for the webhook path stays in the webhook; the checkout route
@@ -528,6 +551,10 @@ export interface FinalizeProductOrderParams {
   capturePaymentMethod: string | null;
   latestStripeStatus: string | null;
   authorizationExpiresAt: string | null;
+  /** 'stripe' when authorizationExpiresAt is Stripe's capture_before; 'estimated' when derived from the per-method window table. */
+  authorizationExpiresAtSource?: "stripe" | "estimated" | null;
+  /** Which checkout created the order ('hosted' = Stripe-hosted address/payment collection; 'legacy' = custom form). */
+  checkoutFlow?: string | null;
 
   // Sourcing credit (Option B financing) passthrough
   sourcingRequestId: string | null;
@@ -552,12 +579,25 @@ export async function finalizeProductOrder(
   const {
     stripeSessionId, stripePaymentIntentId, stripeCustomerId, amountTotalCents, currency, paymentIsPaid,
     customerEmail, resolvedCustomerName, customerPhone, resolvedAddr,
-    metaItems, productNameMap, optionLabelMap, cogsCents,
+    metaItems, productNameMap, optionLabelMap,
     feeBreakdown, discountMeta, shippingInsuranceAccepted, shippingInsuranceDeclinedAcknowledged,
     merchandiseSubtotalCents, isManualCapture, capturePaymentMethod, latestStripeStatus, authorizationExpiresAt,
     sourcingRequestId, sourcingCreditAppliedCents, storeCreditId, storeCreditUsedCents, storeCreditReservationRef,
     stripeAmountCents, reservationId, reservationDepositCreditCents,
+    authorizationExpiresAtSource, checkoutFlow,
   } = params;
+
+  // ── Acquisition cost snapshot (COGS), taken once at order creation ──────────
+  let lineCosts: { unitCostCents: number; basis: string }[] = metaItems.map(() => ({ unitCostCents: 0, basis: "none" }));
+  let cogsCents = 0;
+  try {
+    const costRows = await loadProductCostRows(supabaseAdmin as never, metaItems.map((i) => i.productId));
+    const snap = snapshotLineCosts(metaItems.map((i) => i.productId), costRows);
+    lineCosts = snap.lines;
+    cogsCents = snap.cogsCents;
+  } catch (err) {
+    console.error("[orders] Cost snapshot failed (non-fatal — order still created):", err);
+  }
   const isShipNow = isShipNowOrder(metaItems.map((i) => ({ inventory_type: i.fulfillmentType ?? null })));
 
   let customerId: string | null = null;
@@ -654,9 +694,7 @@ export async function finalizeProductOrder(
 
   const nowIso = new Date().toISOString();
 
-  const { data: order, error: orderErr } = await supabaseAdmin
-    .from("orders")
-    .insert({
+  const orderRow: Record<string, unknown> = {
       stripe_session_id: stripeSessionId,
       stripe_payment_intent_id: stripePaymentIntentId,
       stripe_customer_id: stripeCustomerId,
@@ -702,9 +740,19 @@ export async function finalizeProductOrder(
       stripe_amount_cents: stripeAmountCents,
       reservation_id: reservationId,
       reservation_deposit_credit_cents: reservationDepositCreditCents,
-    })
-    .select("id")
-    .single();
+      ...(isManualCapture && authorizationExpiresAtSource ? { authorization_expires_at_source: authorizationExpiresAtSource } : {}),
+      ...(checkoutFlow ? { checkout_flow: checkoutFlow } : {}),
+  };
+  const MIGRATION_139_ORDER_COLUMNS = ["authorization_expires_at_source", "checkout_flow"] as const;
+
+  let { data: order, error: orderErr } = await supabaseAdmin.from("orders").insert(orderRow).select("id").single();
+  if (orderErr && isMissingColumnError(orderErr)) {
+    ({ data: order, error: orderErr } = await supabaseAdmin
+      .from("orders")
+      .insert(omitKeys(orderRow, MIGRATION_139_ORDER_COLUMNS))
+      .select("id")
+      .single());
+  }
 
   if (orderErr || !order) {
     if ((orderErr as { code?: string })?.code === "23505") {
@@ -860,24 +908,30 @@ export async function finalizeProductOrder(
     }
   }
 
-  // ── Create order items ────────────────────────────────────────────────────────
-  await supabaseAdmin.from("order_items").insert(
-    metaItems.map((item) => {
-      const productName = productNameMap.get(item.productId) ?? item.productId;
-      const optionLabel = item.optionId ? (optionLabelMap.get(item.optionId) ?? null) : null;
-      return {
-        order_id: order.id,
-        product_id: item.productId,
-        product_option_id: item.optionId ?? null,
-        product_name: productName,
-        option_label: optionLabel,
-        price_usd: item.price,
-        quantity: 1,
-        line_total: item.price,
-        inventory_type: item.fulfillmentType ?? "sourced_for_you",
-      };
-    })
-  );
+  // ── Create order items (with the per-line acquisition cost snapshot) ────────
+  const itemRows = metaItems.map((item, idx) => {
+    const productName = productNameMap.get(item.productId) ?? item.productId;
+    const optionLabel = item.optionId ? (optionLabelMap.get(item.optionId) ?? null) : null;
+    return {
+      order_id: order.id,
+      product_id: item.productId,
+      product_option_id: item.optionId ?? null,
+      product_name: productName,
+      option_label: optionLabel,
+      price_usd: item.price,
+      quantity: 1,
+      line_total: item.price,
+      inventory_type: item.fulfillmentType ?? "sourced_for_you",
+      unit_cost_cents: lineCosts[idx]?.unitCostCents ?? 0,
+      cost_basis: lineCosts[idx]?.basis ?? "none",
+    } as Record<string, unknown>;
+  });
+  const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows);
+  if (itemsErr && isMissingColumnError(itemsErr)) {
+    await supabaseAdmin.from("order_items").insert(itemRows.map((r) => omitKeys(r, ["unit_cost_cents", "cost_basis"])));
+  } else if (itemsErr) {
+    console.error("[orders] order_items insert failed for order", order.id, itemsErr);
+  }
 
   // ── Create shipments grouped by inventory_type ────────────────────────────────
   if (!isManualCapture) {
@@ -894,6 +948,24 @@ export async function finalizeProductOrder(
     if (!redeemed) {
       console.error("[orders] Failed to redeem store-credit reservation for order", order.id, "ref:", storeCreditReservationRef);
     }
+  }
+
+  // ── Post-authorization review: blacklist + first-order discount abuse ────────
+  // Warnings for the admin approval screen only — never blocks, cancels or
+  // re-prices anything. Non-fatal: the order already exists.
+  try {
+    await reviewNewOrder({
+      orderId: order.id,
+      subject: {
+        email: customerEmail,
+        phone: customerPhone,
+        customerId,
+        address: resolvedAddr ? { line1: resolvedAddr.line1, line2: resolvedAddr.line2, city: resolvedAddr.city, state: resolvedAddr.state, postal: resolvedAddr.postal, country: resolvedAddr.country } : null,
+      },
+      discount: discountMeta ? { source: discountMeta.source, amountCents: discountMeta.amountCents, campaignId: discountMeta.campaignId ?? null } : null,
+    });
+  } catch (err) {
+    console.error("[orders] Order review failed (non-fatal):", err);
   }
 
   console.info(
@@ -1109,7 +1181,7 @@ export function buildOrderConfirmationHtml(params: OrderConfirmationEmailParams)
               Thank you for your purchase. <strong>Your piece is secured</strong> and your order is confirmed &mdash; our team will personally reach out within 24&ndash;48 hours to confirm your details and coordinate shipping.
             </p>
             <p style="margin:0 0 24px;font-size:14px;color:#374151;line-height:1.6;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px 16px;">
-              ${amountFormatted} has been authorized on your payment method and will be finalized after the 24-hour cancellation window. If you need to cancel or change your order, email <a href="mailto:contact@bingbingjade.com" style="color:#065f46;">contact@bingbingjade.com</a> within 24 hours and we will release the hold at no charge.
+              ${amountFormatted} has been authorized on your payment method — you have not been charged yet. We'll finalize the charge once we confirm your order, after the 24-hour cancellation window. If you need to cancel or change your order, email <a href="mailto:contact@bingbingjade.com" style="color:#065f46;">contact@bingbingjade.com</a> within 24 hours and we will release the hold at no charge.
             </p>` : `<p style="margin:0 0 24px;font-size:15px;color:#374151;line-height:1.6;">
               Thank you for your purchase. Your order has been confirmed and our team will personally reach out within 24&ndash;48 hours to confirm your details and coordinate shipping.
             </p>`}

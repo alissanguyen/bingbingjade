@@ -6,6 +6,7 @@ import { resolveImageUrls, resolveVideoUrls, isStoragePath } from "@/lib/storage
 import { EditForm } from "./EditForm";
 import { getSessionUser, isApproved } from "@/lib/approved-auth";
 import { generateSku } from "@/lib/slug";
+import { loadPricingSettings } from "@/lib/pricing/settings";
 import type { OptionStatus } from "@/types/product";
 
 interface InitialOptionRaw {
@@ -58,13 +59,23 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const initialOptions: InitialOption[] = optionsData;
 
   const approvedUser = isApproved(session);
+  const [pricingSettings, { count: salesCount }] = approvedUser
+    ? [undefined, { count: 0 }]
+    : await Promise.all([
+        loadPricingSettings(),
+        supabaseAdmin.from("order_items").select("id", { count: "exact", head: true }).eq("product_id", id),
+      ]);
 
   const productWithUrls = {
     ...product,
     images: resolvedImages,
     videos: resolvedVideos,
     // Strip cost/supplier fields from approved user sessions — never serialized to client props
-    ...(approvedUser ? { imported_price_vnd: 0, vendor_id: "" } : {}),
+    ...(approvedUser ? {
+      imported_price_vnd: 0, vendor_id: "",
+      imported_amount: null, imported_currency: null, exchange_rate_vnd_per_usd: null, exchange_rate_cny_per_usd: null,
+      acquisition_cost_usd: null, pricing_model_version: null, pricing_markup_multiplier: null, pricing_buffer_pct: null,
+    } : {}),
   };
 
   return (
@@ -80,6 +91,8 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
         mode={approvedUser ? "partner" : "admin"}
         hasPendingApproval={product.pending_approval ?? false}
         sku={product.sku ?? null}
+        pricingSettings={pricingSettings}
+        hasSales={(salesCount ?? 0) > 0 || product.status === "sold"}
       />
     </div>
   );

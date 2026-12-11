@@ -93,6 +93,21 @@ export async function GET(req: NextRequest) {
     for (const [id, rows] of groupClaimRefundsByOrder((claimRefunds ?? []) as RefundRow[])) claimRefundsByOrder.set(id, rows);
   }
 
+  // Review warnings (migration_139) — fetched separately so the list still
+  // loads in an environment where the migration isn't applied yet.
+  const reviewById = new Map<string, { review_severity: string | null; capture_status: string | null }>();
+  if (rawOrders.length > 0) {
+    const { data: reviewRows, error: reviewErr } = await supabaseAdmin
+      .from("orders")
+      .select("id, capture_status, review_severity:review_flags->>severity")
+      .in("id", rawOrders.map((o) => o.id));
+    if (!reviewErr) {
+      for (const r of (reviewRows ?? []) as unknown as { id: string; capture_status: string | null; review_severity: string | null }[]) {
+        reviewById.set(r.id, { review_severity: r.review_severity, capture_status: r.capture_status });
+      }
+    }
+  }
+
   const orders = rawOrders.map((o) => {
     const items = Array.isArray(o.order_items)
       ? o.order_items
@@ -108,6 +123,8 @@ export async function GET(req: NextRequest) {
       : null;
     return {
       ...o,
+      review_severity: reviewById.get(o.id)?.review_severity ?? null,
+      capture_status: reviewById.get(o.id)?.capture_status ?? null,
       item_count: items.length,
       item_subtotal,
       new_payment_cents,

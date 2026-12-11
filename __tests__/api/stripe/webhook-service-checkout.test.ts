@@ -34,6 +34,10 @@ vi.mock("@/lib/sourcing-classification", () => ({ CREDIT_VALIDITY_DAYS: 30 }));
 vi.mock("@/lib/sourcing-emails", () => ({ sendDepositConfirmationEmail: vi.fn() }));
 vi.mock("@/lib/shipping", () => ({ MANUAL_CAPTURE_WINDOW_DAYS: { card: 7 } }));
 vi.mock("@/lib/store-credit", () => ({ releaseStoreCreditReservation: vi.fn() }));
+// Event-log idempotency has its own tests (__tests__/lib/stripe-webhook-events.test.ts).
+vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
+vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: vi.fn() }));
+vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: vi.fn() }));
 
 const { POST } = await import("@/app/api/stripe/webhook/route");
 

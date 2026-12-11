@@ -17,6 +17,9 @@
 import { redirect, unstable_rethrow } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { loadPricingSettings } from "@/lib/pricing/settings";
+import { parseProductCostFields, type ProductCostColumns } from "@/lib/pricing/product-cost";
+import { saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
 import { getSessionUser, isCatalogContributor } from "@/lib/approved-auth";
 import { slugify, generatePublicId } from "@/lib/slug";
 import { logAudit } from "@/lib/audit";
@@ -121,25 +124,27 @@ function fieldsToRow(fields: EmployeeFields, canViewVendors: boolean) {
 
 type CostCurrency = "VND" | "CNY";
 
-// Yuan is never entered directly as an import price — it's converted to VND
-// so it lands in the same products.imported_price_vnd field admin-created
-// listings already use for COGS-at-sale accounting (see the webhook's
-// cogsCents calculation, which reads this column directly). CNY_TO_VND_RATE
-// is the VND-per-CNY rate (env-configurable, falls back to 3950); 1.1 is the
-// markup applied on top.
-const YUAN_TO_VND_RATE = Number(process.env.CNY_TO_VND_RATE) || 3950;
-const YUAN_MARKUP = 1.1;
-
-function extractContributorCost(
-  formData: FormData
-): { currency: CostCurrency; amount: number; importedPriceVnd: number } | null {
+/**
+ * Contributor-reported cost → products.imported_price_vnd (the column
+ * admin-created listings also use) plus the migration_139 cost columns.
+ * Converted with the shared pricing engine at the store's current rates
+ * (accounting_settings): a CNY amount becomes ¥ ÷ CNY-per-USD × VND-per-USD.
+ * There is no separate CNY→VND rate and no extra multiplier any more (the
+ * old ¥ × 3,950 × 1.1 conversion is retired).
+ */
+async function extractContributorCost(formData: FormData): Promise<
+  { currency: CostCurrency; amount: number; importedPriceVnd: number; columns: ProductCostColumns } | null
+> {
   const raw = formData.get("costAmount");
   if (raw === null || raw === "") return null;
-  const amount = Number(raw);
-  if (!Number.isFinite(amount) || amount < 0) return null;
   const currency: CostCurrency = formData.get("costCurrency") === "CNY" ? "CNY" : "VND";
-  const importedPriceVnd = Math.round(currency === "CNY" ? amount * YUAN_TO_VND_RATE * YUAN_MARKUP : amount);
-  return { currency, amount, importedPriceVnd };
+  const { rates } = await loadPricingSettings();
+  const parsed = parseProductCostFields(
+    (k) => (k === "imported_currency" ? currency : k === "imported_amount" ? String(raw) : null),
+    rates
+  );
+  if (!parsed.ok || !parsed.present) return null;
+  return { currency, amount: parsed.amount, importedPriceVnd: parsed.importedPriceVnd, columns: parsed.columns };
 }
 
 /**
@@ -152,9 +157,10 @@ function extractContributorCost(
  * numeric amount + currency, never trusted directly from the client.
  */
 async function applyContributorCost(productId: string, formData: FormData): Promise<void> {
-  const cost = extractContributorCost(formData);
+  const cost = await extractContributorCost(formData);
   if (!cost) return;
   await supabaseAdmin.from("products").update({ imported_price_vnd: cost.importedPriceVnd }).eq("id", productId);
+  await saveProductPricingColumns(productId, cost.columns);
   await supabaseAdmin.from("product_costs").upsert(
     {
       product_id: productId,
@@ -295,7 +301,7 @@ export async function submitEmployeeListing(formData: FormData): Promise<{ error
     }
     if (uploadSessionId) await finalizeSession(uploadSessionId, productId, fields.images);
 
-    const cost = extractContributorCost(formData);
+    const cost = await extractContributorCost(formData);
     await applyContributorCost(productId, formData);
 
     const snapshot = {

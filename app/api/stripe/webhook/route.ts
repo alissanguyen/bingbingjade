@@ -20,6 +20,10 @@ import { sendDepositConfirmationEmail } from "@/lib/sourcing-emails";
 import { MANUAL_CAPTURE_WINDOW_DAYS } from "@/lib/shipping";
 import { releaseStoreCreditReservation } from "@/lib/store-credit";
 import { handleServiceCheckoutCompleted } from "@/lib/service-requests";
+import { releaseHoldsForSession } from "@/lib/checkout/holds";
+import { releaseOrderResources } from "@/lib/order-resources";
+import { authorizationFacts } from "@/lib/stripe-authorization";
+import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-events";
 import type Stripe from "stripe";
 
 export const runtime = "nodejs";
@@ -48,9 +52,11 @@ export async function POST(req: NextRequest) {
 
   let event: Stripe.Event;
 
-  if (isLive) {
-    // Production: require valid Stripe signature
-    const sig = req.headers.get("stripe-signature");
+  const signature = req.headers.get("stripe-signature");
+  if (isLive || (signature && webhookSecret)) {
+    // Production always, and test mode whenever Stripe (or the Stripe CLI)
+    // signed the request: require a valid signature.
+    const sig = signature;
     if (!sig || !webhookSecret) {
       return NextResponse.json({ error: "Missing stripe-signature or webhook secret." }, { status: 400 });
     }
@@ -94,6 +100,25 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // ── Idempotent event processing ──────────────────────────────────────────────
+  // Every handler below is itself idempotent (conditional updates / unique
+  // keys); the event log additionally short-circuits a redelivery of an event
+  // that already finished, so side effects such as emails can't repeat.
+  const gate = await beginWebhookEvent(event);
+  if (gate === "already_processed") return NextResponse.json({ received: true, duplicate: true });
+
+  let response: NextResponse;
+  try {
+    response = await handleEvent(event);
+  } catch (err) {
+    await finishWebhookEvent(event.id, "failed", err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+  await finishWebhookEvent(event.id, response.status < 300 ? "processed" : "failed", response.status < 300 ? null : `HTTP ${response.status}`);
+  return response;
+}
+
+async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
   const supabase = supabaseAdmin;
 
   // ── charge.refunded — sync refunds issued directly in the Stripe dashboard ────
@@ -182,24 +207,63 @@ export async function POST(req: NextRequest) {
 
   // ── payment_intent.canceled — either an admin-triggered release (already
   // handled synchronously by /api/admin/orders/[id]/release-authorization) or
-  // a Stripe-side auto-expiry of an uncaptured manual-capture authorization.
+  // a Stripe-side cancellation of an uncaptured authorization (most often the
+  // authorization window expiring: cancellation_reason = "automatic").
   if (event.type === "payment_intent.canceled") {
     const pi = event.data.object as Stripe.PaymentIntent;
     const { data: existingOrder } = await supabase
       .from("orders")
-      .select("id, capture_status")
+      .select("id, order_number, capture_status")
       .eq("stripe_payment_intent_id", pi.id)
       .maybeSingle();
 
-    if (existingOrder && existingOrder.capture_status === "authorized") {
-      // Not already handled by the admin route — this is Stripe auto-expiring
-      // the hold. Flag it for admin attention; do NOT touch order_status or
-      // email the customer, since we don't know why it was cancelled.
+    if (existingOrder && (existingOrder.capture_status === "authorized" || existingOrder.capture_status === "authorization_pending")) {
+      // Not already handled by the admin route. The authorization is gone, so
+      // it can never be captured: flag it and release what the order held
+      // (piece, store credit, coupon/referral). The customer is not emailed
+      // automatically — the admin decides whether to reach out / re-request
+      // payment from the order page.
+      const expired = pi.cancellation_reason === "automatic" || pi.cancellation_reason === null;
+      const { data: flipped } = await supabase
+        .from("orders")
+        .update({
+          capture_status: expired ? "authorization_expired" : "authorization_canceled",
+          latest_stripe_status: pi.status,
+          order_status: "order_cancelled",
+          cancellation_reason: expired ? "authorization_expired" : "authorization_canceled_on_stripe",
+        })
+        .eq("id", existingOrder.id)
+        .in("capture_status", ["authorized", "authorization_pending"])
+        .select("id")
+        .maybeSingle();
+      if (flipped) {
+        await releaseOrderResources(existingOrder.id, {
+          reason: `Order ${existingOrder.order_number ?? existingOrder.id} authorization ${expired ? "expired" : "cancelled"} on Stripe`,
+          createdBy: "system",
+        });
+        console.info("[webhook] Authorization", expired ? "expired" : "cancelled", "for order", existingOrder.id, "— resources released");
+      }
+    }
+    return NextResponse.json({ received: true });
+  }
+
+  // ── payment_intent.amount_capturable_updated — an authorization that was
+  // still pending at checkout completion is now capturable.
+  if (event.type === "payment_intent.amount_capturable_updated") {
+    const pi = await stripe.paymentIntents.retrieve((event.data.object as Stripe.PaymentIntent).id, { expand: ["latest_charge"] });
+    if (pi.status === "requires_capture") {
+      const facts = authorizationFacts(pi);
       await supabase
         .from("orders")
-        .update({ capture_status: "authorization_expired", latest_stripe_status: pi.status })
-        .eq("id", existingOrder.id);
-      console.info("[webhook] Authorization expired for order", existingOrder.id);
+        .update({
+          capture_status: "authorized",
+          latest_stripe_status: pi.status,
+          authorized_amount: pi.amount_capturable,
+          authorization_expires_at: facts.expiresAt,
+          capture_payment_method: facts.paymentMethod,
+        })
+        .eq("stripe_payment_intent_id", pi.id)
+        .eq("capture_status", "authorization_pending");
     }
     return NextResponse.json({ received: true });
   }
@@ -316,6 +380,32 @@ export async function POST(req: NextRequest) {
       await releaseStoreCreditReservation(storeCreditRef);
     }
 
+    // Free the pieces held for this hosted checkout.
+    if (expired.metadata?.hold_ref) {
+      await releaseHoldsForSession(expired.id);
+    }
+
+    return NextResponse.json({ received: true });
+  }
+
+  // ── checkout.session.async_payment_failed — a delayed authorization failed ──
+  if (event.type === "checkout.session.async_payment_failed") {
+    const failed = event.data.object as Stripe.Checkout.Session;
+    const piId = typeof failed.payment_intent === "string" ? failed.payment_intent : failed.payment_intent?.id ?? null;
+    if (piId) {
+      const { data: o } = await supabase.from("orders").select("id, order_number").eq("stripe_payment_intent_id", piId).maybeSingle();
+      if (o) {
+        const { data: flipped } = await supabase
+          .from("orders")
+          .update({ capture_status: "payment_failed", order_status: "order_cancelled", cancellation_reason: "payment_failed" })
+          .eq("id", o.id)
+          .in("capture_status", ["authorized", "authorization_pending"])
+          .select("id")
+          .maybeSingle();
+        if (flipped) await releaseOrderResources(o.id, { reason: `Order ${o.order_number ?? o.id} payment failed`, createdBy: "system" });
+      }
+    }
+    if (failed.metadata?.hold_ref) await releaseHoldsForSession(failed.id);
     return NextResponse.json({ received: true });
   }
 
@@ -410,7 +500,7 @@ export async function POST(req: NextRequest) {
   const optionIds = metaItems.map((i) => i.optionId).filter(Boolean) as string[];
 
   const [productsResult, optionsResult] = await Promise.all([
-    supabase.from("products").select("id, name, imported_price_vnd").in("id", productIds),
+    supabase.from("products").select("id, name").in("id", productIds),
     optionIds.length > 0
       ? supabase.from("product_options").select("id, label").in("id", optionIds)
       : Promise.resolve({ data: [], error: null }),
@@ -423,16 +513,9 @@ export async function POST(req: NextRequest) {
     (optionsResult.data ?? []).map((o) => [o.id, o.label as string | null])
   );
 
-  // ── Compute COGS at time of sale (server-side only, never exposed to clients) ─
-  // Fixed exchange rate: 1 USD = VND_PER_USD_RATE VND (env-configurable, falls back to 26,000)
-  const VND_PER_USD = Number(process.env.VND_PER_USD_RATE) || 26000;
-  const productCostMap = new Map(
-    (productsResult.data ?? []).map((p) => [p.id, (p.imported_price_vnd as number) ?? 0])
-  );
-  const cogsCents = metaItems.reduce((sum, item) => {
-    const vnd = productCostMap.get(item.productId) ?? 0;
-    return sum + Math.round((vnd / VND_PER_USD) * 100);
-  }, 0);
+  // COGS is snapshotted per line inside finalizeProductOrder from each
+  // product's saved acquisition cost (lib/pricing/cost-snapshot.ts) — never
+  // recomputed here from today's exchange rate.
 
   // ── Customer & address ────────────────────────────────────────────────────────
   // Prefer the email we stored in metadata (normalized, from our cart UI),
@@ -474,6 +557,10 @@ export async function POST(req: NextRequest) {
     state: cleanText(stripeShipping.address.state),
     postal: cleanText(stripeShipping.address.postal_code),
     country: cleanText(stripeShipping.address.country),
+    // Hosted checkout: the customs tax ID was collected (and encrypted) on
+    // our cart page; the address itself came from Stripe.
+    taxIdCiphertext: cleanText(session.metadata?.ship_tax_id_enc),
+    taxIdLast4: cleanText(session.metadata?.ship_tax_id_last4),
   } : null);
 
   const resolvedCustomerName =
@@ -505,12 +592,19 @@ export async function POST(req: NextRequest) {
         insuranceCents += li.amount_total ?? 0;
       } else if (name.startsWith("Shipping") || name.startsWith("Priority Sourcing")) {
         shippingCents += li.amount_total ?? 0;
-      } else if (name === "Sales Tax" || name === "Tax") {
+      } else if (name.toLowerCase().includes("sales tax") || name === "Tax") {
+        // Includes "Washington State Sales Tax" — previously missed by an
+        // exact "Sales Tax" match (see lib/sales-report/stripe-parse.ts).
         // Custom tax line items (not Stripe Tax) — amount_total is what was charged
         taxLineCents += li.amount_total ?? 0;
       } else if (name.startsWith("Transaction Fee") || name.startsWith("Installment Fee")) {
         txFeeCents += li.amount_total ?? 0;
       }
+    }
+
+    // Hosted checkout: shipping is a Checkout shipping option, not a line item.
+    if (session.shipping_cost) {
+      shippingCents += session.shipping_cost.amount_subtotal ?? 0;
     }
 
     // Tax: prefer custom "Sales Tax" line item; fall back to Stripe Tax (total_details)
@@ -526,6 +620,13 @@ export async function POST(req: NextRequest) {
     }
     if (discountCents  > 0) fees.discount  = discountCents  / 100;
     if (finalTaxCents  > 0) fees.tax       = finalTaxCents  / 100;
+    if (session.shipping_cost?.shipping_rate) {
+      try {
+        const rateId = typeof session.shipping_cost.shipping_rate === "string" ? session.shipping_cost.shipping_rate : session.shipping_cost.shipping_rate.id;
+        const rate = await stripe.shippingRates.retrieve(rateId);
+        fees.shipping_method = rate.display_name ?? "Shipping";
+      } catch { /* display only */ }
+    }
     if (Object.keys(fees).length > 0) feeBreakdown = fees;
   } catch (err) {
     console.error("[webhook] Failed to fetch line items for fee breakdown (non-fatal):", err);
@@ -534,33 +635,48 @@ export async function POST(req: NextRequest) {
   const shippingInsuranceAccepted = session.metadata?.ins_accepted === "1";
   const shippingInsuranceDeclinedAcknowledged = session.metadata?.ins_declined_ack === "1";
 
-  // Sourced for You uses Stripe manual capture — the checkout route flags this
-  // via metadata.capture_mode. At this point (checkout.session.completed) the
-  // card has been authorized but NOT charged: session.payment_status is
-  // "unpaid" until an admin captures it, so this order must NOT be treated as
-  // paid/confirmed/fulfillment-started yet.
-  const isManualCapture = session.metadata?.capture_mode === "manual";
-
-  // Card, Klarna, Afterpay/Clearpay, and Affirm all support manual capture, but
-  // each has a different authorization window, and the session may have offered
-  // several BNPL methods at once (the customer picks one on Stripe's hosted
-  // page). Retrieve the confirmed PaymentIntent to see which one was actually
-  // used, so authorization_expires_at reflects the real window, not a guess.
+  // Every product checkout uses Stripe manual capture — the checkout routes
+  // flag this via metadata.capture_mode. At checkout.session.completed the
+  // payment is only AUTHORIZED: session.payment_status is "unpaid" until an
+  // admin captures it, so the order must NOT be treated as paid, fulfilled or
+  // revenue yet. The PaymentIntent's real status is checked here rather than
+  // trusting the session.
+  let isManualCapture = session.metadata?.capture_mode === "manual";
+  let paymentIsPaid = session.payment_status === "paid";
   let capturePaymentMethod: string | null = null;
   let latestStripeStatus: string | null = null;
+  let authorizationExpiresAt: string | null = null;
+  let authorizationExpiresAtSource: "stripe" | "estimated" | null = null;
+  let authorizationPending = false;
   if (isManualCapture && paymentIntentId) {
     try {
-      const pi = await stripe.paymentIntents.retrieve(paymentIntentId);
-      capturePaymentMethod = pi.payment_method_types?.[0] ?? null;
+      const pi = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
       latestStripeStatus = pi.status;
+      const facts = authorizationFacts(pi);
+      capturePaymentMethod = facts.paymentMethod;
+      authorizationExpiresAt = facts.expiresAt;
+      authorizationExpiresAtSource = facts.source;
+      if (pi.status === "succeeded") {
+        // Should never happen with manual capture — but if Stripe did capture,
+        // record the order as paid rather than pretending it's an authorization.
+        console.warn("[webhook] PaymentIntent already captured at checkout completion:", pi.id);
+        isManualCapture = false;
+        paymentIsPaid = true;
+      } else if (pi.status !== "requires_capture") {
+        authorizationPending = true; // e.g. processing — flipped by amount_capturable_updated
+      }
     } catch (err) {
       console.error("[webhook] Failed to retrieve PaymentIntent for manual-capture order (non-fatal):", err);
     }
   }
-  const captureWindowDays = capturePaymentMethod && capturePaymentMethod in MANUAL_CAPTURE_WINDOW_DAYS
-    ? MANUAL_CAPTURE_WINDOW_DAYS[capturePaymentMethod as keyof typeof MANUAL_CAPTURE_WINDOW_DAYS]
-    : 7; // fallback if the method is unrecognized — should not happen in practice
-  const authorizationExpiresAt = new Date(Date.now() + captureWindowDays * 24 * 60 * 60 * 1000).toISOString();
+  if (isManualCapture && !authorizationExpiresAt) {
+    // Fallback estimate when the PaymentIntent couldn't be read.
+    const days = capturePaymentMethod && capturePaymentMethod in MANUAL_CAPTURE_WINDOW_DAYS
+      ? MANUAL_CAPTURE_WINDOW_DAYS[capturePaymentMethod as keyof typeof MANUAL_CAPTURE_WINDOW_DAYS]
+      : 7;
+    authorizationExpiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    authorizationExpiresAtSource = "estimated";
+  }
 
   // ── Store credit metadata (new payment method — never mixed into discountMeta) ─
   const storeCreditId = session.metadata?.store_credit_id ?? null;
@@ -592,7 +708,7 @@ export async function POST(req: NextRequest) {
     stripeCustomerId,
     amountTotalCents,
     currency: session.currency ?? "usd",
-    paymentIsPaid: session.payment_status === "paid",
+    paymentIsPaid,
     customerEmail,
     resolvedCustomerName,
     customerPhone,
@@ -600,7 +716,6 @@ export async function POST(req: NextRequest) {
     metaItems,
     productNameMap,
     optionLabelMap,
-    cogsCents,
     feeBreakdown,
     discountMeta,
     shippingInsuranceAccepted,
@@ -610,6 +725,8 @@ export async function POST(req: NextRequest) {
     capturePaymentMethod,
     latestStripeStatus,
     authorizationExpiresAt,
+    authorizationExpiresAtSource,
+    checkoutFlow: session.metadata?.checkout_flow ?? "legacy",
     sourcingRequestId: session.metadata?.sourcing_request_id ?? null,
     sourcingCreditAppliedCents,
     storeCreditId,
@@ -623,10 +740,22 @@ export async function POST(req: NextRequest) {
     reservationDepositCreditCents,
   });
 
+  // The piece is now marked sold by the order (its reservation while the
+  // order awaits approval), so the short checkout hold can go.
+  if (session.metadata?.hold_ref) await releaseHoldsForSession(session.id);
+
   if (!result) {
     // Duplicate delivery of an already-processed event — finalizeProductOrder
     // already handled the idempotent markItemsAsSold no-op.
     return NextResponse.json({ received: true });
+  }
+
+  if (authorizationPending) {
+    await supabase
+      .from("orders")
+      .update({ capture_status: "authorization_pending" })
+      .eq("id", result.orderId)
+      .eq("capture_status", "authorized");
   }
 
   return NextResponse.json({ received: true });
