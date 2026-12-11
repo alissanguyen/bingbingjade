@@ -136,7 +136,9 @@ const MAX_RATE = 100_000_000;
 const MAX_AMOUNT = 1e15;
 
 function pow10(n: number): bigint {
-  return TEN ** BigInt(n);
+  // Not `TEN ** BigInt(n)`: the browser build lowers `**` to Math.pow, which
+  // throws on BigInt ("Cannot convert a BigInt value to a number").
+  return BigInt("1" + "0".repeat(n));
 }
 
 /**
