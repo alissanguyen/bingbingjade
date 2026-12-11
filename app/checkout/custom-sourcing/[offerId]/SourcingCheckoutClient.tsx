@@ -502,14 +502,6 @@ export function SourcingCheckoutClient({
                   </span>
                 </div>
 
-                {/* Note */}
-                <div className="text-[12px] sm:text-[16px] text-amber-600 dark:text-amber-500 space-y-1 leading-relaxed bg-amber-500/15 p-2 sm:p-4 rounded-lg">
-                  <p>
-                    <span className="text-orange-700 dark:text-orange-600 font-semibold italic">Prefer Zelle or Wire?</span>{" "}
-                    Transaction fee <span className="font-bold text-emerald-600">waived</span> — reach out before checking out.
-                  </p>
-                </div>
-
                 {/* Error */}
                 {error && (
                   <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-600 dark:text-red-400">
