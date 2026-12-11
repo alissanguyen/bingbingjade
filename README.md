@@ -152,7 +152,7 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - `accounting_settings` — single-row config for default supplies cost estimate method
   - **Canonical net-revenue calculation** (`lib/revenue.ts`) — every revenue surface (legacy dashboard, Full Detailed Accounting, Orders admin table, order detail page) derives "new revenue" from one shared function: external payments actually collected (ledger-sourced when rows exist) minus successful claim refunds, store credit never counted as revenue, cancelled orders always $0
   - **Store credit refund-adjustment tracking** — when a credit is issued in place of a cash refund against an already-paid order (damage, loss, return, cancellation, or a Claims resolution), redeeming it elsewhere would otherwise double-count that revenue; `accounting_summaries.store_credit_refund_adjustments` backs it out in the period the credit was issued, surfaced as its own stat card; issuing a refund-equivalent credit now requires linking the source order
-- **Sales & Tax Reports** (`/sales-tax-reports`) — transaction-level report with one row per financial event (sale, refund, store-credit refund, chargeback, dispute reversal), dated when the money moved (America/Los_Angeles). Stripe rows reconcile against Stripe balance transactions (actual fees, refunds and disputes) synced into migration 133's cache tables. Shows sales tax, shipping, customer transaction fee revenue and processing expense separately, with WA / state / country / jurisdiction breakdowns and data-completeness flags. CSV exports: itemized (Version 1: all transactions; Version 2: excluding Zelle), financial summary, tax breakdown, WA-only, refunds & chargebacks, and tax-treatment review. Design, audit findings and limitations: `docs/sales-tax-report.md`
+- **Sales & Tax Reports** (`/sales-tax-reports`) — transaction-level report with one row per financial event (sale, refund, store-credit refund, chargeback, dispute reversal), dated when the money moved (America/Los_Angeles). Stripe rows reconcile against Stripe balance transactions (actual fees, refunds and disputes) synced into migration 133's cache tables. Shows sales tax, shipping, customer transaction fee revenue and processing expense separately, with WA / state / country / jurisdiction breakdowns and data-completeness flags. Orders with no recorded Stripe payment ID are matched to their Stripe charge by exact amount + date (or a unique deposit + balance pair), so they are never counted twice; refunded orders where the shop kept part of the payment show as dated partial refunds. CSV exports: itemized (Version 1: all transactions; Version 2: excluding Zelle), financial summary, tax breakdown, WA-only, refunds & chargebacks, and tax-treatment review. Design, audit findings and limitations: `docs/sales-tax-report.md`
 - **Custom order entry** — admin can create manual orders (Cash/Zelle/PayPal/Stripe/Wire Transfer source); order numbers prefixed `BBJ-` with a minimum value enforced; customer and address records created or linked automatically
   - **Fulfillment selector** — admin picks Ship Now (4-step shipment timeline) or Sourced for You (7-step, including a "Packing" stage) per manual order instead of always defaulting to Sourced for You; both paths share the same event templates as the Stripe checkout flow (`lib/shipment-event-templates.ts`)
   - **Store credit on manual orders** — an existing store-credit code can be applied toward the total through the same reserve → redeem RPC flow Stripe checkout uses
@@ -456,10 +456,13 @@ Every uploaded product image goes through an automated server-side processing pi
 - **Idempotent webhook handler** — `orders.stripe_session_id` UNIQUE constraint; `23505` error code handled to prevent Stripe retry loops
 - **Automatic inventory update** — webhook marks purchased options sold, auto-marks parent product sold when all options are sold
 - **ISR cache invalidation** — webhook triggers `/api/revalidate` to clear Next.js cache for product pages immediately
-- **Manual capture (authorize-then-capture) for Sourced for You orders** — overseas one-of-a-kind pieces authorize the customer's payment method at checkout (`payment_intent_data.capture_method: "manual"`) but are not charged until an admin confirms the vendor can actually secure the piece:
-  - Admin sees a **Payment** card on the order detail page with a live-countdown capture deadline (color-coded Normal / Warning `<48h` / Urgent `<24h` / Expired) and two actions: **Confirm Available & Capture Payment** or **Piece Unavailable — Release Authorization** (cancels the hold, never a refund — nothing was charged)
+- **Manual capture (authorize-then-capture) for every product checkout** — the customer's payment method is authorized at checkout (`payment_intent_data.capture_method: "manual"`) and charged only when an admin captures it:
+  - **Sourced for You** — overseas one-of-a-kind pieces start as *Awaiting Vendor Confirmation*; admin actions: **Confirm Available & Capture Payment** (sends the order-confirmed email) or **Piece Unavailable — Release Authorization**
+  - **Ship Now** — the piece is in hand, so the order is *Order Confirmed* immediately and the customer gets the order-confirmed email worded as an authorization ("Your piece is secured", total authorized, 24-hour cancellation window). Admin actions: **Capture Payment (after 24h window)** — sends **no** email — or **Customer Cancelled — Release Authorization** (records `customer_cancelled`, puts the piece back on sale, sends an "Order cancelled — no charge" email). A mistaken order is cancelled by releasing the hold, so no Stripe fee is incurred. The checkout success page and order tracking page show a "Your piece is secured" hold notice
+  - Admin sees a **Payment** card on the order detail page with a live-countdown capture deadline (color-coded Normal / Warning `<48h` / Urgent `<24h` / Expired); releasing cancels the hold, never a refund — nothing was charged
+  - **Capture is always manual — no auto-capture.** The admin dashboard widget (*Authorized Payments to Capture or Release*) lists every held order with its type and stage (*Ready to capture* / *In 24h window · ready …* / *Awaiting vendor*) and deadline badge, and a **daily reminder email** (`/api/cron/authorization-reminders`, 8 AM Pacific) is sent to the shop when something needs action — Ship Now / livestream orders past the 24-hour window, Sourced for You orders awaiting the vendor, or any hold within 48 hours of expiring. Read-only: it never captures or releases. Shared logic in `lib/authorization-reminders.ts`
   - Card, Klarna, Afterpay/Clearpay, and Affirm are **all** manual-capture capable in this integration (verified end-to-end per method); each has its own real authorization window tracked on the order (card 7 days, Afterpay/Clearpay 13, Klarna 28, Affirm 30) — used for the admin deadline badge only, never to gate the actual capture/cancel decision, which always re-verifies the live Stripe PaymentIntent status first
-  - Ship Now and Sourced for You items can't be mixed in one checkout — `capture_method` is set once per PaymentIntent, so a cart can't auto-capture some items while holding others; blocked client- and server-side with a clear explanation
+  - Ship Now and Sourced for You items can't be mixed in one checkout — the two flows confirm, email and fulfil differently; blocked client- and server-side with a clear explanation
   - Fulfillment (shipment creation, inventory sold-marking follow-through, order-confirmation email) is deferred until capture; releasing an authorization restores the linked product to `available`
   - Idempotent throughout: admin capture/release routes use an atomic conditional DB update plus a Stripe `idempotencyKey`; a `payment_intent.succeeded`/`payment_intent.canceled` webhook reconciliation path catches the rare case where the admin route's own write didn't land
 - **Shipping insurance acknowledgement** — customers must either opt in or explicitly acknowledge declining insurance before checkout submits; silently proceeding without a choice is blocked client-side with a scroll-to-and-highlight prompt; both states are persisted on the order (`shipping_insurance_accepted` / `shipping_insurance_declined_acknowledged`)
@@ -503,7 +506,7 @@ A production-hardened discount engine with no stacking (exactly one discount sou
 - Customer field is a live search combobox (debounced, searches by name or email via `/api/admin/customers`)
 - Purpose: "Thank You Note" or "Retention Encourage" — each generates distinct email copy
 - Auto 3-month validity — `ends_at` is always set to 90 days from creation; no manual expiry input
-- Optional scheduled send — leave blank to send immediately, or pick a future datetime; a Vercel cron job picks up pending sends hourly
+- Optional scheduled send — leave blank to send immediately, or pick a future datetime; a Vercel cron job picks up pending sends daily (09:00 UTC)
 - **Automatic reminder emails** — sent at 30 days ("still waiting", green) and 60 days ("expires soon", amber warning) after the original send, only if the coupon hasn't been redeemed and is still valid; tracked via `reminder1_sent_at` / `reminder2_sent_at` columns
 
 **Giveaway coupons:** admin can issue never-expiring single-use coupons to anyone (including non-clients) from `/coupons-admin` → "Giveaway":
@@ -687,6 +690,8 @@ jade-shop/
 │   ├── discount.ts                     # Validation, commit, referral reward, code gen
 │   ├── discount-emails.ts              # Welcome, referral invite, referral reward emails
 │   ├── orders.ts                       # Confirmation, status, delivery date emails; helpers
+│   ├── authorization-reminders.ts      # Held-payment classification + daily admin reminder email
+│   ├── sales-report/                   # Sales & Tax report engine (see docs/sales-tax-report.md)
 │   ├── stripe-metadata.ts              # Compact encode/decode + discount metadata
 │   ├── customer-restrictions.ts        # Multi-signal restriction check + attempt logging
 │   ├── active-event-prices.ts          # Resolves live campaign event pricing per product
@@ -771,12 +776,18 @@ Customer fills email + optional discount code + optional store-credit code in ca
               → Send order confirmation email, or the "confirming availability"
                 email instead if manual capture
           → Trigger ISR revalidation
-  → (Sourced for You only) Admin later reviews the Payment card on the order:
+  → Admin later reviews the Payment card on the order (daily reminder email +
+    dashboard widget list what is ready / waiting / expiring):
+      Sourced for You:
       → Confirm Available & Capture Payment — captures the PaymentIntent, then
         runs the deferred shipment creation + confirmation email
       → Piece Unavailable — Release Authorization — cancels the PaymentIntent
         (never a refund), restores product to available, restores any store
         credit used, sends the "authorization released" email
+      Ship Now:
+      → Capture Payment (after 24h window) — captures + creates shipments, no email
+      → Customer Cancelled — Release Authorization — same release steps,
+        cancellation_reason customer_cancelled, "Order cancelled — no charge" email
   → checkout.session.expired (abandoned checkout) → releaseStoreCreditReservation()
     so the reserved balance doesn't stay locked with nothing to redeem it
 ```
@@ -937,7 +948,15 @@ INVENTORY_AI_MAX_OUTPUT_TOKENS=8000
 
 # ISR
 REVALIDATE_SECRET=                  # Shared secret for /api/revalidate
+
+# Vercel Cron — REQUIRED in production. Vercel sends it as "Authorization: Bearer <secret>"
+# on every scheduled call; each /api/cron/* route rejects calls without it (401).
+# Generate with: openssl rand -hex 32
+CRON_SECRET=
+ADMIN_REMINDER_EMAIL=               # Optional; daily authorized-payment reminder recipient (default contact@bingbingjade.com)
 ```
+
+**Scheduled jobs** (`vercel.json`, all daily, UTC): `auto-archive-products` 02:00, `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
 
 ---
 
@@ -1138,6 +1157,9 @@ High-value jade pieces attract buyers who expect a personal relationship before 
 
 **Why authorize-only (manual capture) for livestream checkouts?**
 Livestream purchases are impulse buys, and buyers are promised a 24-hour change of mind. If the card were charged immediately, every cancellation would be a refund — and Stripe does not return its processing fee on refunds, so each change of mind would cost the shop money. Authorizing instead holds the funds without charging; cancelling the PaymentIntent within the window costs nothing. Capture is deliberately manual (no cron) so the admin confirms no cancellation request arrived before money moves; the stored `authorization_expires_at` guards against the hold lapsing (~7 days).
+
+**Why authorize-only for Ship Now too — and why reminders instead of auto-capture?**
+Same reasoning as livestream: a customer who orders by mistake or changes their mind within 24 hours can be cancelled by releasing the hold, so the shop never pays a Stripe fee on a refund. Capture stays a deliberate admin action so a cancellation request can't be missed; to keep holds from lapsing (~7 days for cards), the dashboard widget and a daily reminder email list every order that is ready to capture or close to its deadline. The reminder only reads — it never moves money.
 
 **Why expire the Stripe session when an admin re-prices a livestream checkout?**
 A Stripe Checkout session freezes its line items at creation. If the buyer had already opened checkout at the old price, that session stays payable until it expires — editing the database price alone would let the buyer pay the stale amount. Expiring the session and nulling the stored URL forces the token page to create a new session from the current `checkout_price`, so the database and Stripe can never disagree about what the buyer owes.
