@@ -14,7 +14,7 @@ const sections = [
   {
     id: "certification",
     title: "Certification",
-    body: "Pieces can be certified by trusted independent gemological labs. GIA or NGTC certification is available on request for an added fee, and may be included with pieces over $5,000. Timing depends on the piece and the lab.",
+    body: "All pieces are certified by trusted independent gemological labs. GIA or NGTC certification is available on request for an added fee, and may be included with pieces over $5,000. Timing depends on the piece and the lab.",
   },
   {
     id: "natural-variation",
@@ -30,11 +30,6 @@ const sections = [
     id: "orders-shipping",
     title: "Order Types & Shipping",
     body: "“Ship Now” pieces are in our U.S. inventory and typically ship within 2–5 business days. “Sourced for You” pieces are special-order pieces from our sourcing network and arrive in about 2–4 weeks, allowing time for sourcing, review, and certification to ensure the highest level of quality control. Standard U.S. shipping is free. Priority Sourcing for Sourced for You items is $100 (plus $10 per additional item) and moves your order to the front of the queue. Delivery estimates may shift due to customs, carriers, holidays, weather, or supplier timelines.",
-  },
-  {
-    id: "shipping-insurance",
-    title: "Shipping Insurance & High-Value Orders",
-    body: "Shipping insurance is available for an added fee and must be requested before shipment. For high-value pieces, we strongly recommend insurance and signature confirmation. Without them, our options are limited if a package is lost, stolen, or damaged in transit. High-value orders may also require additional verification, wire transfer, or special handling.",
   },
   {
     id: "payment-tax",
