@@ -27,12 +27,21 @@ function num(v: unknown): number | null {
 export async function loadPricingSettings(): Promise<PricingSettings> {
   const full = await supabaseAdmin
     .from("accounting_settings")
-    .select("vnd_per_usd, cny_per_usd, pricing_transaction_buffer_pct, pricing_insurance_buffer_pct, pricing_tax_processing_buffer_pct")
+    .select("vnd_per_usd, cny_per_usd, pricing_transaction_buffer_pct, pricing_insurance_buffer_pct, pricing_tax_processing_buffer_pct, pricing_contingency_buffer_pct")
     .limit(1)
     .maybeSingle();
 
   let row = (full.data ?? {}) as Record<string, unknown>;
   if (full.error) {
+    // migration_140 not applied yet: the 3 migration_139 buffers still exist.
+    const v139 = await supabaseAdmin
+      .from("accounting_settings")
+      .select("vnd_per_usd, cny_per_usd, pricing_transaction_buffer_pct, pricing_insurance_buffer_pct, pricing_tax_processing_buffer_pct")
+      .limit(1)
+      .maybeSingle();
+    row = (v139.data ?? {}) as Record<string, unknown>;
+  }
+  if (full.error && !row.vnd_per_usd) {
     // migration_139 not applied yet — the rate columns (migration_134) still exist.
     const rates = await supabaseAdmin.from("accounting_settings").select("vnd_per_usd, cny_per_usd").limit(1).maybeSingle();
     row = (rates.data ?? {}) as Record<string, unknown>;
@@ -49,6 +58,7 @@ export async function loadPricingSettings(): Promise<PricingSettings> {
     transactionPct: num(row.pricing_transaction_buffer_pct) ?? DEFAULT_PRICING_BUFFERS.transactionPct,
     insurancePct: num(row.pricing_insurance_buffer_pct) ?? DEFAULT_PRICING_BUFFERS.insurancePct,
     taxProcessingPct: num(row.pricing_tax_processing_buffer_pct) ?? DEFAULT_PRICING_BUFFERS.taxProcessingPct,
+    contingencyPct: num(row.pricing_contingency_buffer_pct) ?? DEFAULT_PRICING_BUFFERS.contingencyPct,
   };
 
   return {

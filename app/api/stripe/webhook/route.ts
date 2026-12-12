@@ -25,6 +25,7 @@ import { releaseOrderResources } from "@/lib/order-resources";
 import { authorizationFacts } from "@/lib/stripe-authorization";
 import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-events";
 import type Stripe from "stripe";
+import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -907,8 +908,9 @@ async function handleLivestreamCheckout(
     return NextResponse.json({ error: "Failed to create order." }, { status: 500 });
   }
 
-  // Create order item
-  await supabase.from("order_items").insert({
+  // Create order item (with the pricing snapshot; a negotiated price below
+  // the listing is treated as a merchandise discount)
+  const livestreamLine = {
     order_id: order.id,
     product_id: item.product_id ?? null,
     product_name: item.title_snapshot,
@@ -916,7 +918,14 @@ async function handleLivestreamCheckout(
     quantity: 1,
     line_total: item.checkout_price ?? item.price,
     inventory_type: "available_now",
-  });
+  };
+  const [livestreamPricing] = await snapshotLinePricing(
+    supabase as never,
+    [{ productId: item.product_id ?? null, unitPriceCents: Math.round(Number(item.checkout_price ?? item.price) * 100) }],
+    0
+  );
+  const { error: lsItemErr } = await supabase.from("order_items").insert({ ...livestreamLine, ...(livestreamPricing ?? {}) });
+  if (lsItemErr) await supabase.from("order_items").insert(livestreamLine);
 
   // Record payment — manual-capture orders are recorded by the admin capture route
   if (!isManualCapture && paymentIntentId && session.amount_total) {

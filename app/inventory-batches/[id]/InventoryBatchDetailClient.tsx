@@ -775,7 +775,8 @@ export function InventoryBatchDetailClient({
             <RecoveryTimeline r={performance.inv.recovery} purchaseDate={batch.purchase_date} />
             <ListingKpis inv={performance.inv} />
             <KpiGrid cols={4}>
-              <Kpi label="Realized Merchandise" value={fmtCents(performance.inv.realizedMerchandiseCents)} sub="after discounts & refunds, ex. tax" />
+              <Kpi label="Realized Merchandise" value={fmtCents(performance.inv.realizedMerchandiseCents)} sub="actual · after discounts & refunds, ex. tax" />
+              <Kpi label="Adjusted Merchandise" value={fmtCents(performance.inv.adjustedMerchandiseCents)} sub={`excl. ${fmtCents(performance.inv.realizedBufferCents)} embedded buffer · ${fmtPct(performance.inv.adjustedInvestmentRecoveryPct, 0)} adjusted recovery`} title="Management metric, not accounting revenue or a financial return: actual merchandise revenue attributable to preserved base selling prices, ÷ batch investment for adjusted recovery. Works before item costs are allocated." />
               <Kpi label="Realized COGS" value={fmtCents(performance.inv.realizedCogsCents)} sub={performance.inv.cogsUnderstated ? "understated: allocate the batch cost to items" : "assigned cost of sold items"} tone={performance.inv.cogsUnderstated ? "warn" : null} />
               <Kpi label="Realized Gross Profit" value={fmtCents(performance.inv.realizedGrossProfitCents)} sub={`${fmtPct(performance.inv.realizedGrossMarginPct)} margin`} tone={performance.inv.realizedGrossProfitCents >= 0 ? "good" : "bad"} />
               <Kpi label="Realized Contribution" value={fmtCents(performance.inv.realizedContributionCents)} sub="net proceeds − COGS − item expenses" tone={performance.inv.realizedContributionCents >= 0 ? "good" : "bad"} />

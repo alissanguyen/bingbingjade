@@ -16,6 +16,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { logAudit } from "@/lib/audit";
 import { promoteProductDraftMedia } from "@/lib/storage";
+import { syncBaseAfterPriceChange } from "@/lib/pricing/base-price-sync";
 
 type ReviewBody = {
   decision?: "approve" | "approve_and_publish" | "request_adjustment" | "reject" | "duplicate";
@@ -78,7 +79,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ li
     if (body.salePriceUsd !== undefined) productUpdate.price_display_usd = body.salePriceUsd;
     if (body.onSalePriceUsd !== undefined) productUpdate.sale_price_usd = body.onSalePriceUsd;
     if (Object.keys(productUpdate).length > 0) {
+      const { data: before } = await supabaseAdmin.from("products").select("*").eq("id", listingId).maybeSingle();
       await supabaseAdmin.from("products").update(productUpdate).eq("id", listingId);
+      const num = (v: unknown) => (v == null || v === "" ? null : Number(v));
+      await syncBaseAfterPriceChange(listingId, before, {
+        price: "price_display_usd" in productUpdate ? num(productUpdate.price_display_usd) : num(before?.price_display_usd),
+        salePrice: "sale_price_usd" in productUpdate ? num(productUpdate.sale_price_usd) : num(before?.sale_price_usd),
+      });
     }
 
     if (

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { SalesTaxReportsClient } from "./SalesTaxReportsClient";
+import { BufferPerformanceCard } from "./BufferPerformanceCard";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,7 @@ export default async function SalesTaxReportsPage() {
     <>
       <AdminBarServer />
       <SalesTaxReportsClient />
+      <BufferPerformanceCard />
     </>
   );
 }

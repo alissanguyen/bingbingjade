@@ -137,3 +137,18 @@ export function pricingVersionFor(
     pricing_buffer_pct: formula ? suggestion!.totalBufferPct : null,
   };
 }
+
+/**
+ * The fresh server-side suggestion a saved price matches, if any — the
+ * formula base selling price behind it. Null for manual / unmatched prices.
+ */
+export function formulaMatchFor(
+  displayPrice: number | null,
+  cost: ParsedProductCost,
+  buffers: PricingBuffers
+): { baseSellingPrice: number; roundingAdjustment: number } | null {
+  if (displayPrice == null || !cost.ok || !cost.present) return null;
+  const r = suggestRetailPrice({ amount: cost.amount, currency: cost.currency, rates: cost.rates, buffers });
+  if (!r.ok || classifySavedPrice(displayPrice, r.suggestion) !== PRICING_MODEL_VERSION) return null;
+  return { baseSellingPrice: r.suggestion.baseSellingPrice, roundingAdjustment: r.suggestion.roundingAdjustment };
+}

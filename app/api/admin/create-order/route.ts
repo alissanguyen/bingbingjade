@@ -85,6 +85,7 @@ import type { StoreCreditRow } from "@/lib/store-credit";
 import { getSessionUser, isApproved, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
 import { encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
 import type { OrderStatus, OrderSource } from "@/types/orders";
+import { LINE_PRICING_COLUMNS, snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
 import type { FulfillmentType } from "@/lib/shipment-status";
 import { eventTemplateFor } from "@/lib/shipment-event-templates";
 
@@ -396,10 +397,17 @@ export async function POST(req: NextRequest) {
     if (paymentErr) console.error("[create-order] Failed to record order_payments (non-fatal):", paymentErr);
   }
 
-  // ── Insert order items ────────────────────────────────────────────────────
-  const itemRows = body.items.map((item) => {
+  // ── Insert order items (with the pricing snapshot) ────────────────────────
+  // fees.discount is a merchandise discount; store credit is a tender.
+  const linePricing = await snapshotLinePricing(
+    supabaseAdmin as never,
+    body.items.map((i) => ({ productId: i.productId ?? null, optionId: i.optionId ?? null, unitPriceCents: Math.round(i.price * 100), quantity: i.quantity ?? 1 })),
+    Math.round((body.fees?.discount ?? 0) * 100)
+  );
+  const itemRows = body.items.map((item, idx) => {
     const qty = item.quantity ?? 1;
     return {
+      ...(linePricing[idx] ?? {}),
       order_id: order.id,
       product_id: item.productId ?? null,
       product_option_id: item.optionId ?? null,
@@ -411,7 +419,13 @@ export async function POST(req: NextRequest) {
     };
   });
 
-  const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows);
+  let { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows);
+  if (itemsErr && /column|PGRST204|42703/i.test(`${itemsErr.code ?? ""} ${itemsErr.message ?? ""}`)) {
+    // migration_140 not applied yet — insert without the snapshot columns.
+    ({ error: itemsErr } = await supabaseAdmin.from("order_items").insert(
+      itemRows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !(LINE_PRICING_COLUMNS as readonly string[]).includes(k)))) as typeof itemRows
+    ));
+  }
   if (itemsErr) {
     console.error("[create-order] Order items insert failed:", itemsErr);
     // Order was created — log and continue (don't fail the whole request)

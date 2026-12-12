@@ -105,7 +105,9 @@ export async function loadInvestmentDataset(): Promise<InvestmentDataset> {
 
   const productIds = [...new Set(items.map((i) => i.product_id).filter((x): x is string => !!x))];
   const [products, orderItems, report] = await Promise.all([
-    chunkedIn<RawProduct>(productIds, (ids) => sb.from("products").select(PRODUCT_COLUMNS).in("id", ids) as never),
+    // Base selling prices (migration_140) weight proportional allocation; fall back without them.
+    chunkedIn<RawProduct>(productIds, (ids) => sb.from("products").select(`${PRODUCT_COLUMNS}, base_price_usd, sale_base_price_usd`).in("id", ids) as never)
+      .catch(() => chunkedIn<RawProduct>(productIds, (ids) => sb.from("products").select(PRODUCT_COLUMNS).in("id", ids) as never)),
     chunkedIn<{ order_id: string }>(productIds, (ids) => sb.from("order_items").select("order_id").in("product_id", ids) as never),
     productIds.length > 0 ? generateReport() : Promise.resolve(null),
   ]);
@@ -113,9 +115,14 @@ export async function loadInvestmentDataset(): Promise<InvestmentDataset> {
   // All lines of every order that contains an investment product — the
   // other lines are needed so multi-item orders split correctly.
   const orderIds = [...new Set(orderItems.map((o) => o.order_id))];
+  // Pricing snapshot columns (migration_140) give adjusted revenue; without
+  // them every line counts as base (adjusted = actual).
+  const LINE_COLUMNS = "order_id, product_id, line_total, price_usd, quantity";
   const allLines = await chunkedIn<AttributionOrderItem>(orderIds, (ids) =>
-    sb.from("order_items").select("order_id, product_id, line_total, price_usd, quantity").in("order_id", ids) as never
-  );
+    sb.from("order_items").select(`${LINE_COLUMNS}, pricing_retail_price_usd, pricing_base_price_usd, pricing_basis`).in("order_id", ids) as never
+  ).catch(() => chunkedIn<AttributionOrderItem>(orderIds, (ids) =>
+    sb.from("order_items").select(LINE_COLUMNS).in("order_id", ids) as never
+  ));
   const ordersWithInvestments = new Set(orderIds);
   const rows = (report?.rows ?? []).filter((r) => r.orderId && ordersWithInvestments.has(r.orderId));
   const attribution = attributeToProducts(rows, allLines, new Set(productIds));
@@ -175,7 +182,9 @@ async function attachAllocationInfo(batches: RawInvBatch[], items: RawInvItem[],
         method: (r as unknown as { allocation_method?: string }).allocation_method ?? "proportional",
         assignedCents: toCents(r.assigned_inventory_cost_usd) ?? 0, locked: !!x?.allocation_locked, sold: p?.status === "sold",
         manualReferenceCents: toCents(x?.allocation_reference_price_usd), originalReferenceCents: toCents(x?.original_reference_price_usd),
-        listPriceCents: toCents(p?.price_display_usd), plannedRetailCents: toCents(r.planned_retail_price_usd),
+        // Preserved base selling price, not the buffered retail price: the
+        // embedded buffer and rounding must not distort relative cost weights.
+        listPriceCents: toCents(p?.base_price_usd ?? p?.price_display_usd), plannedRetailCents: toCents(r.planned_retail_price_usd),
         currentPriceCents: null, sellingExpenseCents: toCents(r.item_expense_usd) ?? 0,
       };
     });

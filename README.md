@@ -500,7 +500,7 @@ Behind `NEXT_PUBLIC_CHECKOUT_FLOW=hosted`; the legacy checkout stays the default
 ### Pricing Engine & Exchange Rates
 
 - One module, `lib/pricing/engine.ts` (exact BigInt arithmetic), used by the add/edit forms, the server actions, the employee portal and accounting defaults.
-- **Suggested price**: cost ÷ rate → × markup tier (unrounded USD cost; lower bound inclusive) → ÷ (1 − total buffer) → round **up** to the next price ending in 25 / 49 / 75 / 99. Tiers: <$1k 3.00, <$2k 2.70, <$3k 2.50, <$4k 2.30, <$5k 2.00, <$6k 1.90, <$8k 1.85, <$15k 1.70, <$20k 1.60, ≥$20k 1.50. Buffers (transaction 5%, insurance 3.5%, tax processing 0.5%) are editable under Inventory Investments → Defaults. They are estimates baked into new prices and are not recorded as expenses.
+- **Suggested price**: cost ÷ rate → × markup tier (unrounded USD cost; lower bound inclusive) → ÷ (1 − total buffer) → round **up** to the next price ending in 25 / 49 / 75 / 99. Tiers: <$1k 3.00, <$2k 2.70, <$3k 2.50, <$4k 2.30, <$5k 2.00, <$6k 1.90, <$8k 1.85, <$15k 1.70, <$20k 1.60, ≥$20k 1.50. Buffers (transaction 5%, insurance 3.5%, tax-related processing 0.5%, contingency 1% = 10%) are editable under Inventory Investments → Defaults. They are estimates baked into new prices and are not recorded as expenses. Every saved price also stores its **base selling price** (the price before the buffer, regular and sale independently), and each order line snapshots retail and base so reports can show *adjusted merchandise revenue* (actual × base ÷ retail) next to actual revenue. Legacy prices are re-priced only through the reviewed one-time migration in `scripts/legacy-price-migration.ts`; see `docs/checkout-pricing-rollout.md` §6.
 - **Suggest only**: the add/edit forms show the suggestion with a breakdown. Only **Apply suggested price** copies it into the Display Price; nothing is auto-saved and sale prices are never touched. Existing prices never change automatically.
 - **Per product**: imported currency (VND/CNY), amount, both rates used, USD acquisition cost and `pricing_model_version` (`v2_2026_12` when the saved price equals the server's suggestion, else `manual`; legacy products keep NULL). The add form remembers the last currency (localStorage) and optionally the rates for the session; the edit form loads the product's own currency and rates and re-saves cost only when it is changed.
 
@@ -764,7 +764,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_138.sql
+│   └── migration_001.sql → migration_140.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -1145,6 +1145,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 137 | Coupon email lifecycle — `coupon_campaigns.last_email_sent_at` / `last_email_type` / `reminder_email_count` / `expiring_soon_email_count` / `email_send_lock_until`; `redeem_coupon_campaign()` enforces the redemption cap under a row lock. No existing expiration dates changed |
 | 138 | Background image uploads — `product_image_uploads` tracking table (session, revision, crop, logo placement, status, storage paths; RLS on, service role only) and `image_path_is_referenced()` used before any file delete. Additive only |
 | 139 | Checkout simplification & pricing engine: pricing buffers + 25,200 VND default on `accounting_settings` (only an untouched 25,000 default is updated); product cost/currency/rate/pricing-version columns; `order_items.unit_cost_cents`/`cost_basis`; order review flags, authorization deadline source, checkout flow, `resources_released_at`; `checkout_holds` + `claim_checkout_holds()`; `stripe_webhook_events`. Additive only, no backfill, rollback block included |
+| 140 | 10% pricing buffer & base selling prices: `accounting_settings.pricing_contingency_buffer_pct` (1%); product/option base price, source, buffer breakdown, rounding adjustment and migration markers; `order_items` pricing snapshot (retail, base, basis, discount, actual and adjusted merchandise); `product_price_migration_runs` / `_items` log; `legacy_price_migration_blocker()`, `apply_legacy_price_migration()`, `rollback_legacy_price_migration()` (service role only). Additive, changes no price |
 ---
 
 ## Local Development

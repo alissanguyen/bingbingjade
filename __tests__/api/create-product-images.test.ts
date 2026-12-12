@@ -45,7 +45,12 @@ vi.mock("@/lib/pricing/settings", async () => {
   const { DEFAULT_PRICING_SETTINGS } = await import("@/lib/pricing/engine");
   return { loadPricingSettings: async () => DEFAULT_PRICING_SETTINGS };
 });
-vi.mock("@/lib/pricing/product-cost-store", () => ({ saveProductPricingColumns: vi.fn() }));
+vi.mock("@/lib/pricing/product-cost-store", () => ({
+  saveProductPricingColumns: vi.fn(),
+  // Same insert the action used to make directly, through the fake table.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  insertOptionsWithBase: (rows: Record<string, unknown>[]) => (table("product_options" as keyof typeof db) as any).insert(rows).select("id"),
+}));
 vi.mock("@/lib/approved-auth", () => ({
   getSessionUser: async () => ({ type: "admin" }),
   isAdmin: (s: { type: string } | null) => s?.type === "admin",

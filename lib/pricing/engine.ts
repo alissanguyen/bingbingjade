@@ -3,9 +3,11 @@
  *   - default business exchange rates (VND/USD, CNY/USD)
  *   - imported-cost conversion (VND or CNY → USD, CNY → VND equivalent)
  *   - markup tier selection
- *   - internal pricing buffers (transaction, insurance, tax processing)
+ *   - internal pricing buffers (transaction, insurance, tax processing, contingency)
  *   - upward psychological retail rounding (…25 / …49 / …75 / …99)
  *   - the full Suggest Price calculation
+ *   - the one-time legacy migration price (base ÷ (1 − buffer), up to the next $5)
+ *   - the base selling price behind a saved retail price (preserved or derived)
  *
  * Pure and dependency-free (no I/O, no server-only imports) so the /add and
  * /edit previews run the exact same code as the server actions that save a
@@ -28,9 +30,34 @@
 
 // ── Versioning ──────────────────────────────────────────────────────────────
 
-/** Stored in products.pricing_model_version when a saved price came from this formula. */
-export const PRICING_MODEL_VERSION = "v2_2026_12";
-export type PricingModelVersion = typeof PRICING_MODEL_VERSION | "manual" | "legacy";
+/**
+ * Stored in products.pricing_model_version when a saved price came from the
+ * current formula (markup tiers + the 4-part buffer, 10% by default).
+ */
+export const PRICING_MODEL_VERSION = "v3_2026_12";
+/** The earlier formula (3-part 9% buffer). Recognized, never produced any more. */
+export const PRICING_MODEL_VERSION_V2 = "v2_2026_12";
+/**
+ * A legacy listing whose old Display Price was kept as its base selling price
+ * and re-priced once by the legacy price migration (÷ (1 − buffer), up to $5).
+ */
+export const LEGACY_MIGRATED_MODEL_VERSION = "legacy_buffered_v3";
+export type PricingModelVersion =
+  | typeof PRICING_MODEL_VERSION
+  | typeof PRICING_MODEL_VERSION_V2
+  | typeof LEGACY_MIGRATED_MODEL_VERSION
+  | "manual"
+  | "legacy";
+
+/**
+ * Where a saved base selling price came from:
+ *   legacy_preserved — the listing's pre-buffer Display Price, kept by the migration
+ *   formula          — acquisition cost × markup (Suggest Price was applied)
+ *   explicit         — typed by the admin
+ *   derived          — estimated as retail × (1 − buffer) for a manual price
+ */
+export type BasePriceSource = "legacy_preserved" | "formula" | "explicit" | "derived";
+export const BASE_PRICE_SOURCES: readonly BasePriceSource[] = ["legacy_preserved", "formula", "explicit", "derived"] as const;
 
 // ── Defaults ────────────────────────────────────────────────────────────────
 
@@ -61,7 +88,17 @@ export interface PricingBuffers {
   insurancePct: number;
   /** Extra processing cost of collecting sales tax (e.g. Stripe Tax), percent of retail. */
   taxProcessingPct: number;
+  /** General contingency, percent of retail. */
+  contingencyPct: number;
 }
+
+export const BUFFER_KEYS = ["transactionPct", "insurancePct", "taxProcessingPct", "contingencyPct"] as const;
+export const BUFFER_LABELS: Record<(typeof BUFFER_KEYS)[number], string> = {
+  transactionPct: "Transaction buffer",
+  insurancePct: "Insurance buffer",
+  taxProcessingPct: "Tax-related processing buffer",
+  contingencyPct: "Contingency buffer",
+};
 
 /**
  * Internal pricing assumptions — NOT customer-facing fees and NOT recorded
@@ -72,6 +109,7 @@ export const DEFAULT_PRICING_BUFFERS: Readonly<PricingBuffers> = Object.freeze({
   transactionPct: 5.0,
   insurancePct: 3.5,
   taxProcessingPct: 0.5,
+  contingencyPct: 1.0,
 });
 
 export interface PricingSettings {
@@ -230,29 +268,38 @@ export function validateImportedAmount(amount: unknown, currency: ImportedCurren
 /** Returns error messages (empty when the buffers are usable). */
 export function validateBuffers(b: PricingBuffers): string[] {
   const errors: string[] = [];
-  const entries: [string, number][] = [
-    ["Transaction buffer", b.transactionPct],
-    ["Insurance buffer", b.insurancePct],
-    ["Tax-processing buffer", b.taxProcessingPct],
-  ];
+  const entries: [string, number][] = BUFFER_KEYS.map((k) => [BUFFER_LABELS[k], b[k]]);
   for (const [label, v] of entries) {
     if (typeof v !== "number" || !Number.isFinite(v)) errors.push(`${label} must be a number.`);
     else if (v < 0) errors.push(`${label} cannot be negative.`);
     else if (v >= 100) errors.push(`${label} must be below 100%.`);
     else if (parseDecimal(v, PCT_SCALE) === null) errors.push(`${label} has too many decimal places.`);
   }
-  if (errors.length === 0 && totalBufferPct(b) >= 50) {
-    errors.push("Total pricing buffer must be below 50%.");
+  if (errors.length === 0 && totalBufferPct(b) >= 100) {
+    errors.push("Total pricing buffer must be below 100%.");
   }
   return errors;
 }
 
+/** Sum of the buffers in units of 10^-PCT_SCALE percent (exact). */
+function bufferUnits(b: PricingBuffers): bigint {
+  return BUFFER_KEYS.reduce((t, k) => t + (parseDecimal(b[k], PCT_SCALE) ?? ZERO), ZERO);
+}
+
 export function totalBufferPct(b: PricingBuffers): number {
-  const total =
-    (parseDecimal(b.transactionPct, PCT_SCALE) ?? ZERO) +
-    (parseDecimal(b.insurancePct, PCT_SCALE) ?? ZERO) +
-    (parseDecimal(b.taxProcessingPct, PCT_SCALE) ?? ZERO);
-  return Number(total) / Number(pow10(PCT_SCALE));
+  return Number(bufferUnits(b)) / Number(pow10(PCT_SCALE));
+}
+
+/** The share of retail kept as base proceeds, 1 − total%, as an exact fraction (null when ≥ 100%). */
+function keepFraction(b: PricingBuffers): Fraction | null {
+  const den = HUNDRED * pow10(PCT_SCALE);
+  const num = den - bufferUnits(b);
+  return num > ZERO ? { num, den } : null;
+}
+
+/** Plain copy of the buffers (what gets stored in products.pricing_buffer_breakdown). */
+export function bufferBreakdown(b: PricingBuffers): PricingBuffers {
+  return { transactionPct: b.transactionPct, insurancePct: b.insurancePct, taxProcessingPct: b.taxProcessingPct, contingencyPct: b.contingencyPct };
 }
 
 // ── Conversion ──────────────────────────────────────────────────────────────
@@ -378,10 +425,14 @@ export interface PriceSuggestion {
   costUsdCents: number;     // stored
   equivalentVnd: number;
   multiplier: number;
-  baseSellingPrice: number; // display (2 dp)
+  baseSellingPrice: number; // stored as products.base_price_usd (cents, half-up)
   buffers: PricingBuffers;
   totalBufferPct: number;
   unroundedRetailPrice: number; // display only (half-up to the cent); rounding uses full precision
+  /** suggestedPrice − exact unrounded retail, to the cent (≥ 0). */
+  roundingAdjustment: number;
+  /** suggestedPrice − baseSellingPrice: the buffer embedded in the price, rounding included. */
+  embeddedBuffer: number;
   suggestedPrice: number;   // whole dollars, final
   modelVersion: typeof PRICING_MODEL_VERSION;
 }
@@ -392,7 +443,7 @@ export type SuggestResult = { ok: true; suggestion: PriceSuggestion } | { ok: fa
  *   1. costUSD            = importedAmount / ratePerUsd(currency)
  *   2. multiplier         = getMarkupMultiplier(costUSD)          (unrounded cost)
  *   3. baseSellingPrice   = costUSD × multiplier
- *   4. unroundedRetail    = baseSellingPrice / (1 − totalBuffer)  (reverse calc, not ×1.09)
+ *   4. unroundedRetail    = baseSellingPrice / (1 − totalBuffer)  (reverse calc: ÷0.90, not ×1.10)
  *   5. suggestedPrice     = roundRetailPriceUp(unroundedRetail)   (once, full precision)
  */
 export function suggestRetailPrice(input: {
@@ -420,15 +471,9 @@ export function suggestRetailPrice(input: {
   const m = parseDecimal(tier.multiplier, 2)!; // e.g. 300
   const base: Fraction = { num: cost.num * m, den: cost.den * HUNDRED };
 
-  const pctScale = pow10(PCT_SCALE);
-  const bufferUnits =
-    parseDecimal(buffers.transactionPct, PCT_SCALE)! +
-    parseDecimal(buffers.insurancePct, PCT_SCALE)! +
-    parseDecimal(buffers.taxProcessingPct, PCT_SCALE)!;
-  // 1 − total% = (100·10^s − bufferUnits) / (100·10^s)
-  const keep = HUNDRED * pctScale - bufferUnits;
-  if (keep <= ZERO) return { ok: false, error: "Total pricing buffer must be below 100%." };
-  const unrounded: Fraction = { num: base.num * HUNDRED * pctScale, den: base.den * keep };
+  const keep = keepFraction(buffers);
+  if (!keep) return { ok: false, error: "Total pricing buffer must be below 100%." };
+  const unrounded: Fraction = { num: base.num * keep.den, den: base.den * keep.num };
 
   if (unrounded.num <= ZERO) return { ok: false, error: "Calculated price must be greater than zero." };
   const suggested = Number(roundRetailFraction(unrounded));
@@ -451,6 +496,8 @@ export function suggestRetailPrice(input: {
       buffers: { ...buffers },
       totalBufferPct: totalBufferPct(buffers),
       unroundedRetailPrice: Number(fracRoundCents(unrounded)) / 100,
+      roundingAdjustment: Number(fracRoundCents({ num: BigInt(suggested) * unrounded.den - unrounded.num, den: unrounded.den })) / 100,
+      embeddedBuffer: (suggested * 100 - Number(fracRoundCents(base))) / 100,
       suggestedPrice: suggested,
       modelVersion: PRICING_MODEL_VERSION,
     },
@@ -470,6 +517,74 @@ export function classifySavedPrice(
   if (displayPrice == null || !Number.isFinite(displayPrice)) return null;
   if (suggestion && Math.abs(displayPrice - suggestion.suggestedPrice) < 0.005) return PRICING_MODEL_VERSION;
   return "manual";
+}
+
+// ── Base selling price & legacy migration ──────────────────────────────────
+
+/** Prices are numeric(10,2); 4 dp tolerated on input. */
+const PRICE_SCALE = 4;
+
+function priceFraction(price: unknown): Fraction | null {
+  const p = parseDecimal(price, PRICE_SCALE);
+  if (p === null || p <= ZERO) return null;
+  return { num: p, den: pow10(PRICE_SCALE) };
+}
+
+/**
+ * Estimated base selling price behind a manually entered retail price:
+ * retail × (1 − totalBuffer), half-up to the cent. Callers mark it 'derived'.
+ * Null when the price or the buffers are unusable.
+ */
+export function deriveBasePrice(retailPrice: unknown, buffers: PricingBuffers = DEFAULT_PRICING_BUFFERS): number | null {
+  const r = priceFraction(retailPrice);
+  const keep = keepFraction(buffers);
+  if (!r || !keep || validateBuffers(buffers).length) return null;
+  return Number(fracRoundCents({ num: r.num * keep.num, den: r.den * keep.den })) / 100;
+}
+
+export interface LegacyMigrationPrice {
+  /** The preserved base selling price (= the original Display Price). */
+  basePrice: number;
+  /** base ÷ (1 − buffer), to the cent (display only). */
+  unroundedPrice: number;
+  /** Rounded UP to the next multiple of $5 (exact multiples stay). */
+  newPrice: number;
+  /** newPrice − exact unrounded price, to the cent. */
+  roundingAdjustment: number;
+  /** newPrice − basePrice. */
+  embeddedBuffer: number;
+}
+
+/**
+ * ONE-TIME legacy migration price: newPrice = ceil((base ÷ (1 − buffer)) / 5) × 5.
+ * Exact arithmetic, so $99 ÷ 0.90 = $110.00 stays $110 (never $115) and a
+ * price is never rounded down. Not the regular …25/49/75/99 rounding.
+ */
+export function legacyMigrationPrice(originalPrice: unknown, buffers: PricingBuffers = DEFAULT_PRICING_BUFFERS): LegacyMigrationPrice | null {
+  const base = priceFraction(originalPrice);
+  const keep = keepFraction(buffers);
+  if (!base || !keep || validateBuffers(buffers).length) return null;
+  const u: Fraction = { num: base.num * keep.den, den: base.den * keep.num };
+  const FIVE = BigInt(5);
+  const step = u.den * FIVE;
+  const fives = (u.num + step - ONE) / step; // ceil
+  const newPrice = Number(fives * FIVE);
+  const baseCents = Number(fracRoundCents(base));
+  return {
+    basePrice: baseCents / 100,
+    unroundedPrice: Number(fracRoundCents(u)) / 100,
+    newPrice,
+    roundingAdjustment: Number(fracRoundCents({ num: fives * FIVE * u.den - u.num, den: u.den })) / 100,
+    embeddedBuffer: (newPrice * 100 - baseCents) / 100,
+  };
+}
+
+/** Round a dollar amount UP to the next multiple of $5 (exact; for tests and previews). */
+export function roundUpToFive(price: unknown): number {
+  const f = priceFraction(price);
+  if (!f) throw new Error("Price must be a positive, finite number.");
+  const step = f.den * BigInt(5);
+  return Number(((f.num + step - ONE) / step) * BigInt(5));
 }
 
 // ── Formatting helpers (UI) ─────────────────────────────────────────────────

@@ -14,6 +14,7 @@ vi.mock("@/lib/supabase-admin", () => ({
 vi.mock("@/lib/audit", () => ({ logAudit: vi.fn() }));
 vi.mock("@/lib/storage", () => ({ promoteProductDraftMedia: vi.fn().mockResolvedValue({ failedImages: [], failedVideos: [] }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/pricing/base-price-sync", () => ({ syncBaseAfterPriceChange: vi.fn() }));
 
 let mockSession: unknown = null;
 vi.mock("@/lib/approved-auth", async (importOriginal) => {

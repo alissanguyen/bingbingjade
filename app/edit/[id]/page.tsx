@@ -75,6 +75,8 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
       imported_price_vnd: 0, vendor_id: "",
       imported_amount: null, imported_currency: null, exchange_rate_vnd_per_usd: null, exchange_rate_cny_per_usd: null,
       acquisition_cost_usd: null, pricing_model_version: null, pricing_markup_multiplier: null, pricing_buffer_pct: null,
+      base_price_usd: null, base_price_source: null, sale_base_price_usd: null, sale_base_price_source: null,
+      pricing_buffer_breakdown: null, pricing_rounding_adjustment_usd: null,
     } : {}),
   };
 

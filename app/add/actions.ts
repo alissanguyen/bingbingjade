@@ -12,8 +12,9 @@ import {
   verifySessionImages,
 } from "@/lib/product-images/server";
 import { loadPricingSettings } from "@/lib/pricing/settings";
-import { parseProductCostFields, pricingVersionFor } from "@/lib/pricing/product-cost";
-import { saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
+import { formulaMatchFor, parseProductCostFields, pricingVersionFor } from "@/lib/pricing/product-cost";
+import { insertOptionsWithBase, saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
+import { optionBaseColumns, parseExplicitBase, resolveBasePrices } from "@/lib/pricing/base-price";
 
 interface OptionInput {
   label: string;
@@ -59,10 +60,24 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
 
   // Imported cost — recomputed and validated here with the shared engine;
   // the browser's preview is never trusted. Partners never record cost.
-  const pricingSettings = approvedUser ? null : await loadPricingSettings();
+  // Buffers are needed for everyone (every product gets a base selling price).
+  const allSettings = await loadPricingSettings();
+  const pricingSettings = approvedUser ? null : allSettings;
   const cost = pricingSettings ? parseProductCostFields((k) => formData.get(k), pricingSettings.rates) : ({ ok: true, present: false } as const);
   if (!cost.ok) return { error: cost.error };
   const displayPrice = formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null;
+  const salePrice = formData.get("sale_price_usd") ? Number(formData.get("sale_price_usd")) : null;
+  // Base selling price behind the Display / Sale Price: formula when the price
+  // equals a fresh server suggestion, explicit when typed, otherwise derived.
+  const basePrices = resolveBasePrices({
+    price: displayPrice,
+    salePrice,
+    explicitBase: pricingSettings ? parseExplicitBase(formData.get("base_price_explicit")) : null,
+    explicitSaleBase: pricingSettings ? parseExplicitBase(formData.get("sale_base_price_explicit")) : null,
+    formula: formulaMatchFor(displayPrice, cost, allSettings.buffers),
+    buffers: allSettings.buffers,
+  });
+  if (basePrices.errors.length) return { error: basePrices.errors.join(" ") };
 
   const { data, error } = await supabaseAdmin
     .from("products")
@@ -136,10 +151,11 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
     }
   }
 
-  if (productId && !alreadyCreated && pricingSettings) {
+  if (productId && !alreadyCreated) {
     await saveProductPricingColumns(productId, {
-      ...(cost.present ? cost.columns : {}),
-      ...pricingVersionFor(displayPrice, cost, pricingSettings.buffers),
+      ...(pricingSettings && cost.present ? cost.columns : {}),
+      ...(pricingSettings ? pricingVersionFor(displayPrice, cost, pricingSettings.buffers) : {}),
+      ...basePrices.columns,
     });
   }
 
@@ -194,8 +210,8 @@ export async function createProduct(formData: FormData): Promise<{ error?: strin
           ? (productStatus === "sold" ? "sold" : "available")
           : (o.status || "available"),
         sort_order: i,
-      }));
-      const { data: inserted, error: insertError } = await supabaseAdmin.from("product_options").insert(optionsToInsert).select("id");
+      })).map((row) => ({ ...row, ...optionBaseColumns(row, [], allSettings.buffers) }));
+      const { data: inserted, error: insertError } = await insertOptionsWithBase(optionsToInsert);
       if (insertError) throw new Error(`Variants save failed: ${insertError.message}`);
       if (inserted) {
         for (let i = 0; i < parsedOptions.length; i++) {
