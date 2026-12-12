@@ -104,7 +104,11 @@ export type QueueOptions = {
   /** Save untouched originals for provenance (never for catalog contributors). */
   uploadOriginals?: boolean;
   concurrency?: { render?: number; upload?: number; raw?: number };
-  previews?: { create(blob: Blob): string; revoke(url: string): void };
+  /**
+   * Tile previews. `create` may be async (small thumbnails, see thumbs.ts):
+   * the tile shows its placeholder until it resolves.
+   */
+  previews?: { create(blob: Blob): string | null | Promise<string | null>; revoke(url: string): void };
   onChange?: () => void;
 };
 
@@ -150,6 +154,8 @@ export class ImageUploadQueue {
   private running = new Map<string, AbortController>();
   /** Last rendered source per item (key = crop) — avoids re-rendering for a placement change or retry. */
   private rendered = new Map<string, { key: string; blob: Blob }>();
+  /** Latest preview request per item, so a slow older thumbnail never replaces a newer one. */
+  private previewGen = new Map<string, number>();
   private renderSem: Semaphore;
   private uploadSem: Semaphore;
   /** Untouched originals (the "Pending Process" files), uploaded once each, low priority. */
@@ -204,6 +210,24 @@ export class ImageUploadQueue {
     }
   }
 
+  /** Point the item's tile at a preview of `blob` (now, or when the thumbnail is ready). */
+  private setPreview(id: string, blob: Blob) {
+    const p = this.opts.previews;
+    if (!p) return;
+    const gen = (this.previewGen.get(id) ?? 0) + 1;
+    this.previewGen.set(id, gen);
+    const apply = (url: string | null) => {
+      if (!url) return;
+      const it = this.items.get(id);
+      if (this.disposed || !it || this.previewGen.get(id) !== gen) { p.revoke(url); return; }
+      if (it.previewUrl && it.previewUrl !== url && it.file) p.revoke(it.previewUrl);
+      this.patch(id, { previewUrl: url });
+    };
+    const r = p.create(blob);
+    if (r && typeof r !== "string") void r.then(apply, () => {});
+    else apply(r);
+  }
+
   private patch(id: string, p: Partial<QueueItem>) {
     const cur = this.items.get(id);
     if (!cur) return;
@@ -221,7 +245,7 @@ export class ImageUploadQueue {
     const id = opts.id ?? newUuid();
     const item: QueueItem = {
       id, name, file,
-      previewUrl: this.opts.previews?.create(file) ?? null,
+      previewUrl: null, // set just below
       existingPath: null,
       crop: undefined,
       revision: 0,
@@ -233,6 +257,7 @@ export class ImageUploadQueue {
     this.items.set(id, item);
     if (opts.at !== undefined) this.order.splice(opts.at, 0, id);
     else this.order.push(id);
+    this.setPreview(id, file);
     this.emit();
     if (opts.crop !== undefined) this.setCrop(id, opts.crop);
     return id;
@@ -262,7 +287,7 @@ export class ImageUploadQueue {
     const uploaded = !!item.wmPath && item.crop !== undefined;
     this.items.set(item.id, {
       id: item.id, name: item.name, file: item.file,
-      previewUrl: item.file ? this.opts.previews?.create(item.file) ?? null : item.previewUrl ?? null,
+      previewUrl: item.file ? null : item.previewUrl ?? null, // local file: thumbnail set below
       existingPath: item.existingPath,
       crop: item.crop,
       revision: item.revision,
@@ -275,6 +300,7 @@ export class ImageUploadQueue {
       tracked: true,
     });
     this.order.push(item.id);
+    if (item.file) this.setPreview(item.id, item.file);
     if (!uploaded && item.crop !== undefined) {
       this.patch(item.id, { revision: item.revision + 1 });
       this.dirty.add(item.id);
@@ -363,6 +389,7 @@ export class ImageUploadQueue {
     this.running.delete(id);
     this.dirty.delete(id);
     this.rendered.delete(id);
+    this.previewGen.delete(id);
     this.items.delete(id);
     this.order = this.order.filter((x) => x !== id);
     if (it.previewUrl && it.file) this.opts.previews?.revoke(it.previewUrl);
@@ -480,12 +507,7 @@ export class ImageUploadQueue {
           release(); release = null;
           if (this.stale(id, revision, ctrl)) return;
           this.rendered.set(id, { key, blob });
-          const it = this.items.get(id)!;
-          const preview = this.opts.previews?.create(blob) ?? null;
-          if (preview) {
-            if (it.previewUrl && it.previewUrl !== preview) this.opts.previews?.revoke(it.previewUrl);
-            this.patch(id, { previewUrl: preview });
-          }
+          this.setPreview(id, blob);
         }
 
         release = await this.uploadSem.acquire();
@@ -508,6 +530,9 @@ export class ImageUploadQueue {
         // The source is valid for this crop even if a placement change arrives meanwhile.
         if (this.items.get(id) && cropKey(this.items.get(id)!.crop ?? null) === key) {
           this.patch(id, { sourcePath, sourceKey: key });
+          // Uploaded: later runs for this crop reuse sourcePath, so the
+          // rendered copy (several MB each) no longer needs to stay in memory.
+          if (this.rendered.get(id)?.key === key) this.rendered.delete(id);
         }
         if (this.stale(id, revision, ctrl)) return;
       } else {

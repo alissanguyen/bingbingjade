@@ -237,3 +237,66 @@ describe("ImageUploadQueue", () => {
     expect(queue.get("r3")!.status).toBe("awaiting_crop");
   });
 });
+
+describe("ImageUploadQueue tile previews (async thumbnails)", () => {
+  function withPreviews() {
+    const pending: { blob: Blob; resolve: (u: string | null) => void }[] = [];
+    const revoked: string[] = [];
+    let n = 0;
+    const api: QueueApi = {
+      slot: async (b) => ({ signedUrl: `put://${b.imageId}`, path: `originals/${b.imageId}-r${b.revision}` }),
+      put: async () => {},
+      process: async (b) => ({ wmPath: `wm/${b.imageId}-r${b.revision}.webp`, revision: b.revision }),
+      rawDone: async () => {}, remove: async () => {}, discard: async () => {},
+    };
+    const queue = new ImageUploadQueue({
+      sessionId: "s1", context: "add", category: "bracelet", placement: "bottom_left",
+      api, render: async () => new Blob(["cropped"], { type: "image/jpeg" }),
+      previews: {
+        create: (blob) => new Promise<string | null>((resolve) => pending.push({ blob, resolve })),
+        revoke: (u) => { revoked.push(u); },
+      },
+    });
+    const settle = (i: number) => pending[i].resolve(`thumb:${++n}`);
+    return { queue, pending, revoked, settle };
+  }
+
+  it("shows the thumbnail once it is ready, then the cropped one", async () => {
+    const { queue, pending, revoked, settle } = withPreviews();
+    const id = queue.addLocal(file(), "a.jpg");
+    expect(queue.get(id)?.previewUrl).toBeNull(); // placeholder until the thumbnail is made
+    settle(0);
+    await tick();
+    expect(queue.get(id)?.previewUrl).toBe("thumb:1");
+    queue.setCrop(id, crop());
+    await tick(5);
+    expect(pending).toHaveLength(2); // thumbnail of the cropped render
+    settle(1);
+    await tick();
+    expect(queue.get(id)?.previewUrl).toBe("thumb:2");
+    expect(revoked).toEqual(["thumb:1"]);
+    await queue.whenIdle();
+  });
+
+  it("a slow older thumbnail never replaces a newer one, and is released", async () => {
+    const { queue, revoked, settle } = withPreviews();
+    const id = queue.addLocal(file(), "a.jpg");
+    queue.setCrop(id, crop());
+    await queue.whenIdle();
+    settle(1); // cropped render's thumbnail first
+    await tick();
+    settle(0); // the original's, late
+    await tick();
+    expect(queue.get(id)?.previewUrl).toBe("thumb:1");
+    expect(revoked).toEqual(["thumb:2"]);
+  });
+
+  it("a thumbnail finishing after the photo was removed is released", async () => {
+    const { queue, revoked, settle } = withPreviews();
+    const id = queue.addLocal(file(), "a.jpg");
+    queue.remove(id);
+    settle(0);
+    await tick();
+    expect(revoked).toEqual(["thumb:1"]);
+  });
+});

@@ -12,6 +12,7 @@ import { renderCroppedSource } from "@/lib/product-images/crop-client";
 import type { CropSpec } from "@/lib/product-images/crop-render";
 import { effectiveLogoPlacement, isLogoPlacement, type LogoPlacement } from "@/lib/product-images/placement";
 import { productThumbUrl } from "@/lib/storage";
+import { makeThumbUrl } from "@/lib/product-images/thumbs";
 import { clearDraft, DRAFT_MAX_AGE_MS, loadDraft, saveDraftFile, saveDraftMeta, type DraftMeta } from "@/lib/product-images/draft-store";
 import { closeRemoteDraft, downloadSessionOriginals, fetchRemoteDrafts, pushRemoteDraft } from "@/lib/listing-drafts/client";
 import {
@@ -358,7 +359,9 @@ function VendorSearch({ vendors: initialVendors, value, onChange }: { vendors: V
   );
 }
 
-const browserPreviews = { create: (b: Blob) => URL.createObjectURL(b), revoke: (u: string) => URL.revokeObjectURL(u) };
+// Tiles show small thumbnails, never the full photo: 30 full-resolution
+// decodes crash mobile Safari (see lib/product-images/thumbs.ts).
+const browserPreviews = { create: (b: Blob) => makeThumbUrl(b), revoke: (u: string) => URL.revokeObjectURL(u) };
 
 export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmployeeSubmit, onEmployeeSaveDraft, canViewVendors = false, pricingSettings = DEFAULT_PRICING_SETTINGS }: Props) {
   const isApprovedUser = mode === "partner"; // preserves 100% of existing partner behavior/rendering
@@ -384,6 +387,17 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
     error?: string | null;
   };
   const [pendingImages, setPendingImages] = useState<PendingItem[]>([]);
+  /** Fill a pending tile's thumbnail once it is ready (dropped if the tile is gone by then). */
+  const thumbPending = useCallback((id: string, file: File) => {
+    if (file.name.toLowerCase().endsWith(".pdf")) return;
+    void makeThumbUrl(file).then((url) => {
+      if (!url) return;
+      setPendingImages((prev) => {
+        if (!prev.some((p) => p.id === id && !p.preview)) { URL.revokeObjectURL(url); return prev; }
+        return prev.map((p) => (p.id === id ? { ...p, preview: url } : p));
+      });
+    });
+  }, []);
   const draftKey = isEmployeeMode ? "employee-add" : "add";
   const makeQueue = useCallback((sessionId: string = newUuid(), placement: LogoPlacement = "bottom_left", category = "bracelet") =>
     new ImageUploadQueue({
@@ -426,9 +440,9 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
     if (!files) return;
     Array.from(files).forEach((file) => {
       const isPdf = file.name.toLowerCase().endsWith(".pdf");
-      const preview = isPdf ? null : URL.createObjectURL(file);
       const id = newUuid();
-      setPendingImages((prev) => [...prev, { id, file, preview, processing: null }]);
+      setPendingImages((prev) => [...prev, { id, file, preview: null, processing: null }]);
+      if (!isPdf) thumbPending(id, file);
       // Every original is kept (survives Skip/remove) — uploaded once in the
       // background and linked to the SKU when the listing is saved.
       queue.addOriginal(file, { id });
@@ -475,7 +489,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
     if (!item) return;
     const newItemId = queue.addLocal(item.file, item.file.name);
     void saveDraftFile(draftKey, newItemId, item.file, item.file.name);
-    if (item.preview) openCrop(newItemId);
+    if (!item.file.name.toLowerCase().endsWith(".pdf")) openCrop(newItemId);
   };
 
   // AI Navy/Beige background replacement — disabled for now (not in use, but
@@ -902,11 +916,12 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       const usable = (st?: string) => st !== "removed" && st !== "expired" && st !== "finalized";
       let skipped = 0;
 
-      setPendingImages(meta.pending.flatMap((p) => {
+      const restoredPending = meta.pending.flatMap((p) => {
         const file = files.get(p.id);
-        if (!file) return [];
-        return [{ id: p.id, file, preview: file.name.toLowerCase().endsWith(".pdf") ? null : URL.createObjectURL(file), processing: null }];
-      }));
+        return file ? [{ id: p.id, file, preview: null, processing: null }] : [];
+      });
+      setPendingImages(restoredPending);
+      for (const p of restoredPending) thumbPending(p.id, p.file);
       for (const o of meta.originals) {
         const file = files.get(o.id);
         if (!file) continue;
@@ -1424,7 +1439,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                   <div key={item.id} className="relative group rounded-xl border-2 border-dashed border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/10 overflow-hidden">
                     <div className="aspect-square">
                       {item.preview ? (
-                        <img src={item.preview} alt={item.file.name} className="w-full h-full object-cover" />
+                        <img src={item.preview} alt={item.file.name} decoding="async" className="w-full h-full object-cover" />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center text-2xl bg-gray-100 dark:bg-gray-800">
                           {item.file.name.toLowerCase().endsWith(".pdf") ? "📄" : "🪨"}
@@ -1536,6 +1551,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                         <img
                           src={item.previewUrl}
                           alt={item.name}
+                          decoding="async"
                           className="w-full h-full object-cover pointer-events-none"
                           onError={() => setBrokenPreviews((prev) => new Set(prev).add(item.id))}
                         />
@@ -1555,7 +1571,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                     </button>
                     {item.status === "awaiting_crop" ? (
                       <div className="absolute inset-x-1 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1">
-                        {item.previewUrl && !brokenPreviews.has(item.id) && (
+                        {item.file && !brokenPreviews.has(item.id) && (
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}
