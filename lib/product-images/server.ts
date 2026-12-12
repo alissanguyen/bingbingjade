@@ -379,6 +379,38 @@ export async function getRawDownloadUrls(
   return { ok: true, files };
 }
 
+/**
+ * The clean (un-watermarked) source behind each published wm/ path.
+ *
+ * Not derivable from the wm/ name: a logo-placement change re-watermarks
+ * from the same source under a new revision (wm/<id>-r2.webp is made from
+ * originals/<id>-r1), so the recorded source_path is the truth. Paths with no
+ * upload record (older listings) are simply left out; callers fall back to
+ * the long-standing wm/<stem> ↔ originals/<stem> pairing.
+ */
+export async function getCleanSources(
+  session: SessionUser,
+  wmPaths: unknown,
+): Promise<{ ok: true; sources: Record<string, string> } | Fail> {
+  if (!Array.isArray(wmPaths) || wmPaths.length > 200 || !wmPaths.every((p) => typeof p === "string" && p.startsWith("wm/"))) {
+    return { ok: false, status: 400, error: "Invalid paths." };
+  }
+  if (!wmPaths.length) return { ok: true, sources: {} };
+  const { createdBy } = uploaderIdentity(session);
+  const { data, error } = await supabaseAdmin
+    .from(UPLOADS_TABLE)
+    .select("wm_path, source_path, bucket, created_by, status")
+    .in("wm_path", wmPaths as string[]);
+  if (error) return { ok: false, status: 500, error: error.message };
+  const sources: Record<string, string> = {};
+  for (const r of (data ?? []) as Pick<UploadRow, "wm_path" | "source_path" | "bucket" | "created_by" | "status">[]) {
+    if (!r.wm_path || !r.source_path || r.bucket !== IMAGE_BUCKET || !canTouch(r, createdBy)) continue;
+    if (r.status === "removed" || r.status === "expired") continue;
+    sources[r.wm_path] = r.source_path;
+  }
+  return { ok: true, sources };
+}
+
 // ── 3. Finalize ───────────────────────────────────────────────────────────────
 
 /**

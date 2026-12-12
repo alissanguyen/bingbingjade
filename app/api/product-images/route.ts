@@ -8,6 +8,8 @@
  *   → { wmPath, revision }  watermarked with the existing sharp pipeline
  * POST { action: "remove", imageId }
  * POST { action: "discard", sessionId }   drop a whole unsaved session (incl. raw originals)
+ * POST { action: "clean-sources", wmPaths } → { sources: { [wmPath]: sourcePath } }
+ *   the clean original behind each published image (re-crop / re-apply logo on /edit)
  * GET  ?session=<id>  → { rows }  for draft recovery
  * GET  ?session=<id>&raw=1 → { files: [{ id, url }] }  signed downloads of the
  *      session's untouched originals (restoring a listing on another device)
@@ -19,6 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/approved-auth";
 import {
+  getCleanSources,
   getRawDownloadUrls,
   getSessionRows,
   markRawUploaded,
@@ -79,6 +82,8 @@ export async function POST(req: NextRequest) {
       return out(await removeImages(session, { imageId: String(body.imageId ?? "") }));
     case "discard":
       return out(await removeImages(session, { sessionId: String(body.sessionId ?? "") }, { includeRaw: true }));
+    case "clean-sources":
+      return out(await getCleanSources(session, body.wmPaths));
     default:
       return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   }
