@@ -9,6 +9,7 @@ import { updateProduct, deleteProduct } from "./actions";
 import { ImageCropModal, VideoTrimModal } from "@/app/add/MediaCroppers";
 import { ImageUploadQueue, newUuid } from "@/lib/product-images/queue";
 import { browserQueueApi } from "@/lib/product-images/api-client";
+import { makeThumbUrl } from "@/lib/product-images/thumbs";
 import { renderCroppedSource } from "@/lib/product-images/crop-client";
 import type { CropSpec } from "@/lib/product-images/crop-render";
 import { effectiveLogoPlacement, type LogoPlacement } from "@/lib/product-images/placement";
@@ -298,7 +299,8 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
       api: browserQueueApi,
       render: renderCroppedSource,
       uploadOriginals: !(mode === "employee-create" || mode === "employee-edit"),
-      previews: { create: (b) => URL.createObjectURL(b), revoke: (u) => URL.revokeObjectURL(u) },
+      // Small thumbnails, not full-resolution decodes (lib/product-images/thumbs.ts).
+      previews: { create: (b) => makeThumbUrl(b), revoke: (u) => URL.revokeObjectURL(u) },
     });
     // Existing product images start in Accepted
     for (const url of product.images ?? []) q.addExisting(url, url);
@@ -1390,7 +1392,7 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
                       </button>
                       {item.status === "awaiting_crop" ? (
                         <div className="absolute inset-x-1 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1">
-                          {preview && !broken && (
+                          {item.file && !broken && (
                             <button type="button" onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}
                               className="rounded-md bg-emerald-600 text-white text-[10px] font-semibold py-1 hover:bg-emerald-500">
                               Crop
