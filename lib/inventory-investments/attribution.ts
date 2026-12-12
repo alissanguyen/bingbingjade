@@ -30,13 +30,20 @@
  * largest-remainder split so the parts reconcile to the row exactly.
  * Lines that aren't inventory investments (e.g. an add-on string) keep
  * their share — nothing is counted toward every product in the order.
+ *
+ * Adjusted merchandise revenue (lib/pricing/line-revenue.ts): each line's
+ * share is also split into the part attributable to its preserved base
+ * selling price and the embedded pricing buffer, using the line's own
+ * snapshot. Lines without a snapshot (sold before embedded buffers) are
+ * all base. Neither number needs an allocated acquisition cost.
  */
 
 import type { ReportRow } from "@/lib/sales-report/types";
 import { allocateCents, toCents, type Cents } from "./money";
 import type { RecoveryEventKind } from "./recovery";
+import { splitMerchandise, type LinePricingSnapshot } from "@/lib/pricing/line-revenue";
 
-export interface AttributionOrderItem {
+export interface AttributionOrderItem extends LinePricingSnapshot {
   order_id: string;
   product_id: string | null;
   line_total: number | string | null;
@@ -51,6 +58,8 @@ export interface ProductMoneyEvent {
   orderId: string;
   orderNumber: string | null;
   merchandiseCents: Cents;
+  /** Share of merchandiseCents attributable to the preserved base selling price. */
+  adjustedMerchandiseCents?: Cents;
   feeAdjustmentCents: Cents;
   proceedsCents: Cents;
   /** Amount derived from a conservative fallback (refund split unknown, etc). */
@@ -64,6 +73,15 @@ export interface ProductAttribution {
   grossMerchandiseCents: Cents;
   /** Merchandise revenue after refunds / chargebacks. */
   realizedMerchandiseCents: Cents;
+  /**
+   * Realized merchandise attributable to preserved base selling prices
+   * (management metric). Absent = no embedded buffer (equals realized).
+   */
+  adjustedMerchandiseCents?: Cents;
+  /** realizedMerchandiseCents − adjustedMerchandiseCents. */
+  realizedBufferCents?: Cents;
+  /** Actual processing fees (net of reversals) on this product's share. */
+  processingFeeCents?: Cents;
   /** Customer-paid fees minus actual processing fees (negative = unrecovered cost). */
   feeAdjustmentCents: Cents;
   netProceedsCents: Cents;
@@ -156,6 +174,7 @@ export function attributeToProducts(
     if (!a) {
       a = {
         productId: pid, events: [], grossMerchandiseCents: 0, realizedMerchandiseCents: 0,
+        adjustedMerchandiseCents: 0, realizedBufferCents: 0, processingFeeCents: 0,
         feeAdjustmentCents: 0, netProceedsCents: 0, firstSaleDate: null, lastSaleDate: null,
         saleCount: 0, incomplete: false,
       };
@@ -174,6 +193,7 @@ export function attributeToProducts(
     const weights = lines.map(lineCents);
     const merchParts = allocateCents(p.merchandise, weights);
     const feeParts = allocateCents(p.feeAdj, weights);
+    const processingParts = allocateCents(r.netProcessingFee ?? 0, weights);
 
     lines.forEach((line, idx) => {
       if (!line.product_id || !productIds.has(line.product_id)) return;
@@ -181,6 +201,7 @@ export function attributeToProducts(
       const merchandiseCents = merchParts[idx];
       const feeAdjustmentCents = feeParts[idx];
       if (merchandiseCents === 0 && feeAdjustmentCents === 0) return;
+      const split = splitMerchandise(merchandiseCents, line);
       a.events.push({
         date: r.transactionDate,
         kind: p.kind,
@@ -188,6 +209,7 @@ export function attributeToProducts(
         orderId: r.orderId as string,
         orderNumber: r.orderNumber,
         merchandiseCents,
+        adjustedMerchandiseCents: split.adjustedCents,
         feeAdjustmentCents,
         proceedsCents: merchandiseCents + feeAdjustmentCents,
         estimated: p.estimated,
@@ -201,6 +223,9 @@ export function attributeToProducts(
         }
       }
       a.realizedMerchandiseCents += merchandiseCents;
+      a.adjustedMerchandiseCents = (a.adjustedMerchandiseCents ?? 0) + split.adjustedCents;
+      a.realizedBufferCents = (a.realizedBufferCents ?? 0) + split.bufferCents;
+      a.processingFeeCents = (a.processingFeeCents ?? 0) + processingParts[idx];
       a.feeAdjustmentCents += feeAdjustmentCents;
       a.netProceedsCents += merchandiseCents + feeAdjustmentCents;
       if (p.estimated || !r.transactionDate) a.incomplete = true;

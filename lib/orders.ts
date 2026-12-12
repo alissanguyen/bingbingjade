@@ -13,6 +13,8 @@ import type { MetaItem } from "./stripe-metadata";
 import { commitDiscount, buildShippingFingerprint } from "./discount";
 import { getDepositPayments } from "./reservations";
 import { loadProductCostRows, snapshotLineCosts } from "./pricing/cost-snapshot";
+import { LINE_PRICING_COLUMNS, snapshotLinePricing } from "./pricing/line-pricing-store";
+import { TENDER_DISCOUNT_SOURCES } from "./pricing/line-revenue";
 import { reviewNewOrder } from "./order-review";
 
 /**
@@ -908,6 +910,15 @@ export async function finalizeProductOrder(
     }
   }
 
+  // ── Pricing snapshot (retail / base / discount split), taken once here ──────
+  // Store credit is a tender, not a merchandise discount.
+  const merchandiseDiscountCents = discountMeta && !TENDER_DISCOUNT_SOURCES.has(discountMeta.source) ? discountMeta.amountCents : 0;
+  const linePricing = await snapshotLinePricing(
+    supabaseAdmin as never,
+    metaItems.map((i) => ({ productId: i.productId, optionId: i.optionId, unitPriceCents: Math.round(i.price * 100) })),
+    merchandiseDiscountCents
+  );
+
   // ── Create order items (with the per-line acquisition cost snapshot) ────────
   const itemRows = metaItems.map((item, idx) => {
     const productName = productNameMap.get(item.productId) ?? item.productId;
@@ -924,12 +935,17 @@ export async function finalizeProductOrder(
       inventory_type: item.fulfillmentType ?? "sourced_for_you",
       unit_cost_cents: lineCosts[idx]?.unitCostCents ?? 0,
       cost_basis: lineCosts[idx]?.basis ?? "none",
+      ...(linePricing[idx] ?? {}),
     } as Record<string, unknown>;
   });
-  const { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows);
+  let { error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows);
   if (itemsErr && isMissingColumnError(itemsErr)) {
-    await supabaseAdmin.from("order_items").insert(itemRows.map((r) => omitKeys(r, ["unit_cost_cents", "cost_basis"])));
-  } else if (itemsErr) {
+    ({ error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows.map((r) => omitKeys(r, LINE_PRICING_COLUMNS))));
+  }
+  if (itemsErr && isMissingColumnError(itemsErr)) {
+    ({ error: itemsErr } = await supabaseAdmin.from("order_items").insert(itemRows.map((r) => omitKeys(r, [...LINE_PRICING_COLUMNS, "unit_cost_cents", "cost_basis"]))));
+  }
+  if (itemsErr) {
     console.error("[orders] order_items insert failed for order", order.id, itemsErr);
   }
 

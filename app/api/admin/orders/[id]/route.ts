@@ -6,6 +6,7 @@ import { sendReferralInviteEmail, sendReferralRewardEmail } from "@/lib/discount
 import { getSessionUser, isAdmin, isApproved, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
 import type { OrderStatus } from "@/types/orders";
 import { computeOrderRevenue, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow } from "@/lib/revenue";
+import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
 
 const VALID_STATUSES: OrderStatus[] = [
   "order_created",
@@ -155,17 +156,23 @@ export async function PATCH(
 
   // Insert new items
   if (newItems && newItems.length > 0) {
-    await supabaseAdmin.from("order_items").insert(
-      newItems.filter((i) => i.product_name.trim()).map((i) => ({
-        order_id: id,
-        product_id: i.product_id ?? null,
-        product_name: i.product_name.trim(),
-        option_label: i.option_label?.trim() || null,
-        price_usd: i.price_usd,
-        quantity: i.quantity,
-        line_total: parseFloat((i.price_usd * i.quantity).toFixed(2)),
-      }))
+    const toInsert = newItems.filter((i) => i.product_name.trim()).map((i) => ({
+      order_id: id,
+      product_id: i.product_id ?? null,
+      product_name: i.product_name.trim(),
+      option_label: i.option_label?.trim() || null,
+      price_usd: i.price_usd,
+      quantity: i.quantity,
+      line_total: parseFloat((i.price_usd * i.quantity).toFixed(2)),
+    }));
+    // Pricing snapshot from the product's current prices (no order discount is re-split here).
+    const pricing = await snapshotLinePricing(
+      supabaseAdmin as never,
+      toInsert.map((i) => ({ productId: i.product_id, unitPriceCents: Math.round(i.price_usd * 100), quantity: i.quantity })),
+      0
     );
+    const { error: newItemsErr } = await supabaseAdmin.from("order_items").insert(toInsert.map((r, k) => ({ ...r, ...(pricing[k] ?? {}) })));
+    if (newItemsErr) await supabaseAdmin.from("order_items").insert(toInsert);
   }
 
   const updates: Record<string, unknown> = {};

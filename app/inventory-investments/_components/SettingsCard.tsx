@@ -16,8 +16,9 @@ export function SettingsCard({ initial, buffers }: { initial: InvestmentSettings
     pricing_transaction_buffer_pct: String(buffers.transactionPct),
     pricing_insurance_buffer_pct: String(buffers.insurancePct),
     pricing_tax_processing_buffer_pct: String(buffers.taxProcessingPct),
+    pricing_contingency_buffer_pct: String(buffers.contingencyPct),
   });
-  const bufferTotal = ["pricing_transaction_buffer_pct", "pricing_insurance_buffer_pct", "pricing_tax_processing_buffer_pct"]
+  const bufferTotal = ["pricing_transaction_buffer_pct", "pricing_insurance_buffer_pct", "pricing_tax_processing_buffer_pct", "pricing_contingency_buffer_pct"]
     .reduce((s, k) => s + (Number(form[k as keyof typeof form]) || 0), 0);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -64,7 +65,7 @@ export function SettingsCard({ initial, buffers }: { initial: InvestmentSettings
       </div>
       <div className="mt-5 border-t border-gray-100 dark:border-gray-800 pt-4">
         <p className="text-xs font-semibold text-gray-600 dark:text-gray-300 mb-2">Suggested-price buffers (built into new prices, not charged separately)</p>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
           <div>
             <label className={labelCls}>Transaction buffer %</label>
             <input type="number" min="0" max="49" step="0.01" value={form.pricing_transaction_buffer_pct} onChange={set("pricing_transaction_buffer_pct")} className={inputCls} />
@@ -74,18 +75,22 @@ export function SettingsCard({ initial, buffers }: { initial: InvestmentSettings
             <input type="number" min="0" max="49" step="0.01" value={form.pricing_insurance_buffer_pct} onChange={set("pricing_insurance_buffer_pct")} className={inputCls} />
           </div>
           <div>
-            <label className={labelCls}>Tax-processing buffer %</label>
+            <label className={labelCls}>Tax-related processing %</label>
             <input type="number" min="0" max="49" step="0.01" value={form.pricing_tax_processing_buffer_pct} onChange={set("pricing_tax_processing_buffer_pct")} className={inputCls} />
           </div>
           <div>
+            <label className={labelCls}>Contingency buffer %</label>
+            <input type="number" min="0" max="49" step="0.01" value={form.pricing_contingency_buffer_pct} onChange={set("pricing_contingency_buffer_pct")} className={inputCls} />
+          </div>
+          <div>
             <label className={labelCls}>Total buffer</label>
-            <p className={`py-2 text-sm font-medium ${bufferTotal >= 50 ? "text-red-500" : "text-gray-800 dark:text-gray-200"}`}>{Number(bufferTotal.toFixed(4))}%</p>
+            <p className={`py-2 text-sm font-medium ${bufferTotal >= 100 ? "text-red-500" : bufferTotal >= 25 ? "text-amber-600" : "text-gray-800 dark:text-gray-200"}`}>{Number(bufferTotal.toFixed(4))}%</p>
           </div>
         </div>
       </div>
       <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
         These are internal business rates, not live market rates. Each purchase stores the rate it was recorded with, so changing a default never rewrites historical costs.
-        The pricing buffers only affect Suggest Price for new or re-priced products; existing prices never change automatically. They are estimates. Actual Stripe fees and insurance expenses are still recorded separately in accounting.
+        The pricing buffers only affect Suggest Price for new or re-priced products; existing prices never change automatically (a catalog re-price needs a separate, explicit migration). They are estimates. Actual Stripe fees and insurance expenses are still recorded separately in accounting.
         Set the unrecovered selling cost % to the share of the sale price you actually absorb, if any. The default item selling expense is only pre-filled on new items. Existing items keep their own values.
       </p>
       <div className="flex items-center gap-3 mt-3">

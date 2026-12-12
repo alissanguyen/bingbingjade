@@ -19,6 +19,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { resolveBasePrices, type SavedBasePrices } from "@/lib/pricing/base-price";
 import {
   convertImportedCost,
   formatUsd,
@@ -53,6 +54,24 @@ export function initialCostState(settings: PricingSettings, saved?: {
   };
 }
 
+export interface ExplicitBaseState {
+  regular: string;
+  sale: string;
+}
+
+/** Optional explicit base selling prices — sent only when the admin typed one. */
+export function appendExplicitBaseFields(fd: FormData, base: ExplicitBaseState) {
+  if (base.regular.trim()) fd.set("base_price_explicit", base.regular.replace(/,/g, "").trim());
+  if (base.sale.trim()) fd.set("sale_base_price_explicit", base.sale.replace(/,/g, "").trim());
+}
+
+const SOURCE_LABEL: Record<string, string> = {
+  legacy_preserved: "original price, preserved",
+  formula: "cost × markup",
+  explicit: "entered by you",
+  derived: "estimated: price × (1 − buffer)",
+};
+
 /** Form fields the server action reads (lib/pricing/product-cost.ts). */
 export function appendCostFields(fd: FormData, cost: CostFormState) {
   fd.set("imported_currency", cost.currency);
@@ -73,11 +92,21 @@ export function ImportedCostPricing({
   inputClass,
   labelClass,
   notice,
+  salePrice,
+  savedBase,
+  explicitBase,
+  onExplicitBaseChange,
 }: {
   settings: PricingSettings;
   value: CostFormState;
   onChange: (next: CostFormState) => void;
   displayPrice: string;
+  /** Current Sale Price field. */
+  salePrice?: string;
+  /** Edit form: the product's saved prices and base selling prices. */
+  savedBase?: SavedBasePrices | null;
+  explicitBase?: ExplicitBaseState;
+  onExplicitBaseChange?: (next: ExplicitBaseState) => void;
   onApplyPrice: (price: number) => void;
   /** Add form: remember currency (localStorage) and allow session-remembered rates. */
   persistPreferences: boolean;
@@ -142,6 +171,19 @@ export function ImportedCostPricing({
   const currentPrice = displayPrice.trim() ? Number(displayPrice) : null;
   const priceMatches = s && currentPrice != null && Math.abs(currentPrice - s.suggestedPrice) < 0.005;
   const symbol = value.currency === "VND" ? "₫" : "¥";
+  const [showBase, setShowBase] = useState(false);
+  const saleNum = salePrice?.trim() ? Number(salePrice) : null;
+  const baseNum = (v: string | undefined) => (v && v.trim() ? Number(v.replace(/,/g, "")) : null);
+  // Same rules the server applies on save (lib/pricing/base-price.ts).
+  const basePreview = resolveBasePrices({
+    price: currentPrice,
+    salePrice: saleNum,
+    previous: savedBase ?? null,
+    explicitBase: baseNum(explicitBase?.regular),
+    explicitSaleBase: baseNum(explicitBase?.sale),
+    formula: priceMatches && s ? { baseSellingPrice: s.baseSellingPrice, roundingAdjustment: s.roundingAdjustment } : null,
+    buffers: settings.buffers,
+  });
   const implied = impliedVndPerCny(rates);
 
   return (
@@ -260,11 +302,53 @@ export function ImportedCostPricing({
               <dt>Base selling price</dt><dd className="text-right">{formatUsd(s.baseSellingPrice)}</dd>
               <dt>Transaction buffer</dt><dd className="text-right">{s.buffers.transactionPct}%</dd>
               <dt>Insurance buffer</dt><dd className="text-right">{s.buffers.insurancePct}%</dd>
-              <dt>Tax-processing buffer</dt><dd className="text-right">{s.buffers.taxProcessingPct}%</dd>
+              <dt>Tax-related processing buffer</dt><dd className="text-right">{s.buffers.taxProcessingPct}%</dd>
+              <dt>Contingency buffer</dt><dd className="text-right">{s.buffers.contingencyPct}%</dd>
               <dt>Total buffer</dt><dd className="text-right">{s.totalBufferPct}%</dd>
-              <dt>Before rounding</dt><dd className="text-right">{formatUsd(s.unroundedRetailPrice)}</dd>
-              <dt className="font-semibold">Suggested (rounded up)</dt><dd className="text-right font-semibold">{formatUsd(s.suggestedPrice)}</dd>
+              <dt>Retail price before rounding</dt><dd className="text-right">{formatUsd(s.unroundedRetailPrice)}</dd>
+              <dt>Rounding adjustment</dt><dd className="text-right">{formatUsd(s.roundingAdjustment)}</dd>
+              <dt className="font-semibold">Suggested Display Price</dt><dd className="text-right font-semibold">{formatUsd(s.suggestedPrice)}</dd>
+              <dt>Embedded pricing buffer (incl. rounding)</dt><dd className="text-right">{formatUsd(s.embeddedBuffer)}</dd>
+              <dd className="col-span-2 text-[11px] text-gray-400 dark:text-gray-500">Internal pricing assumptions only — not charged to the customer as separate fees.</dd>
             </dl>
+          )}
+        </div>
+      )}
+
+      {onExplicitBaseChange && explicitBase && (currentPrice != null || saleNum != null) && (
+        <div className="rounded-lg border border-gray-200 dark:border-gray-800 p-3 text-xs text-gray-600 dark:text-gray-300">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p>
+              Base selling price:{" "}
+              {basePreview.regular.base != null
+                ? <span className="font-medium text-gray-900 dark:text-gray-100">{formatUsd(basePreview.regular.base)}</span>
+                : <span className="text-gray-400">none (legacy price, no buffer built in)</span>}
+              {basePreview.regular.source && <span className="text-gray-400"> · {SOURCE_LABEL[basePreview.regular.source]}</span>}
+              {saleNum != null && (
+                <>
+                  {" "}· Sale base:{" "}
+                  {basePreview.sale.base != null
+                    ? <span className="font-medium text-gray-900 dark:text-gray-100">{formatUsd(basePreview.sale.base)}</span>
+                    : <span className="text-gray-400">none</span>}
+                  {basePreview.sale.source && <span className="text-gray-400"> · {SOURCE_LABEL[basePreview.sale.source]}</span>}
+                </>
+              )}
+            </p>
+            <button type="button" onClick={() => setShowBase((v) => !v)} className="underline underline-offset-2">{showBase ? "Hide" : "Set base price"}</button>
+          </div>
+          {showBase && (
+            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className={labelClass}>Regular base selling price ($)</label>
+                <input type="text" inputMode="decimal" value={explicitBase.regular} onChange={(e) => onExplicitBaseChange({ ...explicitBase, regular: e.target.value })} placeholder="leave blank to keep / estimate" className={inputClass} />
+              </div>
+              <div>
+                <label className={labelClass}>Sale base selling price ($)</label>
+                <input type="text" inputMode="decimal" value={explicitBase.sale} onChange={(e) => onExplicitBaseChange({ ...explicitBase, sale: e.target.value })} placeholder="leave blank to keep / estimate" className={inputClass} disabled={saleNum == null} />
+              </div>
+              {basePreview.errors.length > 0 && <p className="col-span-full text-red-500">{basePreview.errors.join(" ")}</p>}
+              <p className="col-span-full text-[11px] text-gray-400">The intended merchandise proceeds before internal buffers. Used for inventory performance only; the customer always pays the Display / Sale Price.</p>
+            </div>
           )}
         </div>
       )}

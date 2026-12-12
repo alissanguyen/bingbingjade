@@ -22,7 +22,7 @@ import {
 } from "./ImageUploadUI";
 import type { Vendor, VendorPlatform } from "@/types/vendor";
 import type { ProductCategory, OptionStatus } from "@/types/product";
-import { ImportedCostPricing, appendCostFields, initialCostState, type CostFormState } from "@/app/components/pricing/ImportedCostPricing";
+import { ImportedCostPricing, appendCostFields, appendExplicitBaseFields, initialCostState, type CostFormState, type ExplicitBaseState } from "@/app/components/pricing/ImportedCostPricing";
 import { convertImportedCost, DEFAULT_PRICING_SETTINGS, type PricingSettings } from "@/lib/pricing/engine";
 
 interface OptionRow {
@@ -675,6 +675,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
   const [wristSize, setWristSize] = useState("");
   // Imported cost + Suggest Price (admin) — lib/pricing/engine.ts.
   const [cost, setCost] = useState<CostFormState>(() => initialCostState(pricingSettings));
+  const [explicitBase, setExplicitBase] = useState<ExplicitBaseState>({ regular: "", sale: "" });
   // Employee mode only — the single Cost of Goods field shown in place of the Pricing section.
   const [costCurrency, setCostCurrency] = useState<"VND" | "CNY">("VND");
   const [costAmount, setCostAmount] = useState("");
@@ -1051,7 +1052,10 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       Object.entries(form).forEach(([k, v]) => fd.append(k, v));
       // Cost goes in the structured fields; the server derives imported_price_vnd.
       fd.delete("imported_price_vnd");
-      if (!isApprovedUser) appendCostFields(fd, cost);
+      if (!isApprovedUser) {
+        appendCostFields(fd, cost);
+        appendExplicitBaseFields(fd, explicitBase);
+      }
       fd.append("vendor_id", vendorId);
       selectedColors.forEach((c) => fd.append("color", c));
       selectedTiers.forEach((t) => fd.append("tier", t));
@@ -1093,6 +1097,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
         setInventoryType("");
         // Keep the currency and rates for the next addition; clear only the amount.
         setCost((c) => ({ ...c, amount: "" }));
+        setExplicitBase({ regular: "", sale: "" });
         setVendorId("");
         setSelectedColors([]);
         setPendingImages([]);
@@ -1740,6 +1745,9 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                 persistPreferences
                 inputClass={inputClass}
                 labelClass={labelClass}
+                salePrice={form.sale_price_usd}
+                explicitBase={explicitBase}
+                onExplicitBaseChange={setExplicitBase}
                 notice={<p className="text-xs text-gray-400">Leave blank if cost is tracked via an inventory batch.</p>}
               />
             )}

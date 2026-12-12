@@ -1,6 +1,7 @@
 "use client";
 
-import { ImportedCostPricing, appendCostFields, initialCostState, type CostFormState } from "@/app/components/pricing/ImportedCostPricing";
+import { ImportedCostPricing, appendCostFields, appendExplicitBaseFields, initialCostState, type CostFormState, type ExplicitBaseState } from "@/app/components/pricing/ImportedCostPricing";
+import { savedBasePricesFrom } from "@/lib/pricing/base-price";
 import { convertImportedCost, DEFAULT_PRICING_SETTINGS, type PricingSettings } from "@/lib/pricing/engine";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -199,6 +200,11 @@ interface ProductData {
   exchange_rate_vnd_per_usd?: number | null;
   exchange_rate_cny_per_usd?: number | null;
   pricing_model_version?: string | null;
+  // migration_140 — base selling prices behind the regular / sale price
+  base_price_usd?: number | null;
+  base_price_source?: string | null;
+  sale_base_price_usd?: number | null;
+  sale_base_price_source?: string | null;
   show_price: boolean;
   vendor_id: string;
   is_featured: boolean;
@@ -564,6 +570,7 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
     ? { currency: product.imported_currency, amount: product.imported_amount ?? null, vndPerUsd: product.exchange_rate_vnd_per_usd ?? null, cnyPerUsd: product.exchange_rate_cny_per_usd ?? null }
     : { currency: "VND", amount: product.imported_price_vnd || null }));
   const [cost, setCost] = useState<CostFormState>(initialCost);
+  const [explicitBase, setExplicitBase] = useState<ExplicitBaseState>({ regular: "", sale: "" });
   const costDirty = JSON.stringify(cost) !== JSON.stringify(initialCost);
 
   const blankRow = (): OptionRow => ({
@@ -976,6 +983,7 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
         appendCostFields(fd, cost);
         fd.set("cost_dirty", "true");
       }
+      if (!isApprovedUser) appendExplicitBaseFields(fd, explicitBase);
       fd.append("vendor_id", vendorId);
       fd.append("is_featured", String(isFeatured));
       fd.append("is_published", String(isPublished));
@@ -1604,6 +1612,10 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
                 persistPreferences={false}
                 inputClass={inputClass}
                 labelClass={labelClass}
+                salePrice={form.sale_price_usd}
+                savedBase={savedBasePricesFrom(product as unknown as Record<string, unknown>)}
+                explicitBase={explicitBase}
+                onExplicitBaseChange={setExplicitBase}
                 notice={
                   <>
                     {isLegacyCost && !costDirty && (

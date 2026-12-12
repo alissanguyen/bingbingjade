@@ -137,6 +137,9 @@ export interface RawProduct {
   category: string | null;
   price_display_usd: number | string | null;
   sale_price_usd: number | string | null;
+  /** migration_140 — preserved base selling prices (absent before it). */
+  base_price_usd?: number | string | null;
+  sale_base_price_usd?: number | string | null;
   created_at: string | null;
   published_at: string | null;
   is_published: boolean | null;
@@ -254,6 +257,12 @@ export interface ComputedItem {
   projectedPriceCents: Cents | null;
   grossMerchandiseCents: Cents;
   realizedMerchandiseCents: Cents;
+  /** Realized merchandise attributable to the preserved base selling price (management metric, not accounting revenue). */
+  adjustedMerchandiseCents: Cents;
+  /** realized − adjusted: pricing buffer embedded in what was actually collected. */
+  realizedBufferCents: Cents;
+  /** Actual processing fees on this unit's share of its orders. */
+  processingFeeCents: Cents;
   feeAdjustmentCents: Cents;
   dispositionRecoveryCents: Cents;
   netProceedsCents: Cents;
@@ -347,6 +356,12 @@ export interface InvestmentSummary {
   allocationMethod: SharedAllocationMethod | null;
   grossMerchandiseCents: Cents;
   realizedMerchandiseCents: Cents;
+  /** Management metric: realized merchandise attributable to preserved base prices. */
+  adjustedMerchandiseCents: Cents;
+  realizedBufferCents: Cents;
+  processingFeeCents: Cents;
+  /** adjusted realized merchandise ÷ total investment, percent — NOT a financial return. */
+  adjustedInvestmentRecoveryPct: number | null;
   netProceedsCents: Cents;
   realizedCogsCents: Cents;
   realizedGrossProfitCents: Cents;
@@ -610,6 +625,9 @@ export function computeItems(input: EngineInput): ComputedItem[] {
       projectedPriceCents: currentPrice ?? planned,
       grossMerchandiseCents: attr?.grossMerchandiseCents ?? 0,
       realizedMerchandiseCents: realizedMerch,
+      adjustedMerchandiseCents: attr?.adjustedMerchandiseCents ?? realizedMerch,
+      realizedBufferCents: attr?.realizedBufferCents ?? 0,
+      processingFeeCents: attr?.processingFeeCents ?? 0,
       feeAdjustmentCents: feeAdj,
       dispositionRecoveryCents: dispositionRecovery,
       netProceedsCents: netProceeds,
@@ -770,6 +788,10 @@ function summarizeInvestment(
     allocationMethod: extra.allocationMethod,
     grossMerchandiseCents: sum(items, (i) => i.grossMerchandiseCents),
     realizedMerchandiseCents: realizedMerch,
+    adjustedMerchandiseCents: sum(items, (i) => i.adjustedMerchandiseCents),
+    realizedBufferCents: sum(items, (i) => i.realizedBufferCents),
+    processingFeeCents: sum(items, (i) => i.processingFeeCents),
+    adjustedInvestmentRecoveryPct: pctOf(sum(items, (i) => i.adjustedMerchandiseCents), extra.investmentCents),
     netProceedsCents: netProceeds,
     realizedCogsCents: cogs,
     realizedGrossProfitCents: grossProfit,
@@ -885,6 +907,11 @@ export interface AggregateMetrics {
   sellThroughPct: number | null;
   grossMerchandiseCents: Cents;
   realizedMerchandiseCents: Cents;
+  /** Management metric (not accounting revenue): realized merchandise attributable to preserved base prices. */
+  adjustedMerchandiseCents: Cents;
+  realizedBufferCents: Cents;
+  /** adjusted realized merchandise ÷ capital invested, percent. */
+  adjustedInvestmentRecoveryPct: number | null;
   netProceedsCents: Cents;
   realizedCogsCents: Cents;
   realizedGrossProfitCents: Cents;
@@ -970,6 +997,9 @@ export function aggregate(list: InvestmentSummary[]): AggregateMetrics {
     sellThroughPct: purchased > 0 ? (sold / purchased) * 100 : null,
     grossMerchandiseCents: sum((i) => i.grossMerchandiseCents),
     realizedMerchandiseCents: realizedMerch,
+    adjustedMerchandiseCents: sum((i) => i.adjustedMerchandiseCents),
+    realizedBufferCents: sum((i) => i.realizedBufferCents),
+    adjustedInvestmentRecoveryPct: invested > 0 ? (sum((i) => i.adjustedMerchandiseCents) / invested) * 100 : null,
     netProceedsCents: proceeds,
     realizedCogsCents: cogs,
     realizedGrossProfitCents: grossProfit,

@@ -44,9 +44,14 @@ export async function loadAllocationInputs(batchId: string): Promise<{ meta: Bat
     .order("created_at");
   if (e2) throw new Error(e2.message);
   const pids = (rows ?? []).map((r) => r.product_id).filter((p): p is string => !!p);
-  const { data: prods } = pids.length
-    ? await supabaseAdmin.from("products").select("id, name, status, price_display_usd, sale_price_usd").in("id", pids)
-    : { data: [] as { id: string; name: string; status: string; price_display_usd: number | null; sale_price_usd: number | null }[] };
+  type ProdRow = { id: string; name: string; status: string; price_display_usd: number | null; sale_price_usd: number | null; base_price_usd?: number | null; sale_base_price_usd?: number | null };
+  let prods: ProdRow[] = [];
+  if (pids.length) {
+    const withBase = await supabaseAdmin.from("products").select("id, name, status, price_display_usd, sale_price_usd, base_price_usd, sale_base_price_usd").in("id", pids);
+    prods = (withBase.error
+      ? (await supabaseAdmin.from("products").select("id, name, status, price_display_usd, sale_price_usd").in("id", pids)).data
+      : withBase.data) as ProdRow[] ?? [];
+  }
   const byId = new Map((prods ?? []).map((p) => [p.id, p]));
   const units: AllocationUnit[] = (rows ?? []).map((r, i) => {
     const p = r.product_id ? byId.get(r.product_id) : undefined;
@@ -61,7 +66,9 @@ export async function loadAllocationInputs(batchId: string): Promise<{ meta: Bat
       sold: p?.status === "sold",
       manualReferenceCents: toCents(r.allocation_reference_price_usd),
       originalReferenceCents: toCents(r.original_reference_price_usd),
-      listPriceCents: toCents(p?.price_display_usd),
+      // Allocation weight: preserved base selling price (excludes the embedded
+      // pricing buffer and rounding); legacy listings have no base → retail.
+      listPriceCents: toCents(p?.base_price_usd ?? p?.price_display_usd),
       plannedRetailCents: toCents(r.planned_retail_price_usd),
       currentPriceCents: p ? toCents(p.status === "on_sale" && p.sale_price_usd ? p.sale_price_usd : p.price_display_usd) : null,
       sellingExpenseCents: toCents(r.item_expense_usd) ?? 0,

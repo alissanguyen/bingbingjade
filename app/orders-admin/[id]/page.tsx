@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { resolveFirstImageUrl } from "@/lib/storage";
 import { computeOrderRevenue, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow } from "@/lib/revenue";
 import { OrderDetailClient } from "./OrderDetailClient";
+import { PricingBreakdownCard, type PricingBreakdown } from "./PricingBreakdownCard";
 
 export const dynamic = "force-dynamic";
 
@@ -100,10 +101,35 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     );
   }
 
+  // Internal pricing breakdown (lib/pricing/line-revenue.ts snapshot columns).
+  const lines = order.order_items as Record<string, unknown>[];
+  const [{ data: feeRows }, { data: ins }] = await Promise.all([
+    supabaseAdmin.from("order_payments").select("payment_fee_usd, payment_status").eq("order_id", id),
+    supabaseAdmin.from("order_fulfillment_costs").select("business_shipping_insurance_cost_usd").eq("order_id", id).maybeSingle(),
+  ]);
+  const cents = (v: unknown) => (v == null || v === "" ? null : Math.round(Number(v) * 100));
+  const paidRows = (feeRows ?? []).filter((r) => r.payment_status !== "failed");
+  const fb = (order.fee_breakdown ?? {}) as Record<string, unknown>;
+  const lineActual = (l: Record<string, unknown>) => (l.merchandise_net_cents != null ? Number(l.merchandise_net_cents) : cents(l.line_total) ?? 0);
+  const pricingBreakdown: PricingBreakdown = {
+    recognized: order.capture_status ? order.capture_status === "captured" || order.capture_status === "partially_refunded" : order.status === "paid",
+    hasSnapshot: lines.some((l) => l.pricing_basis === "embedded_buffer"),
+    actualCents: lines.reduce((s, l) => s + lineActual(l), 0),
+    adjustedCents: lines.reduce((s, l) => s + (l.adjusted_merchandise_cents != null ? Number(l.adjusted_merchandise_cents) : lineActual(l)), 0),
+    bufferCents: lines.reduce((s, l) => s + lineActual(l) - (l.adjusted_merchandise_cents != null ? Number(l.adjusted_merchandise_cents) : lineActual(l)), 0),
+    processingFeeCents: paidRows.length && paidRows.every((r) => r.payment_fee_usd != null) ? paidRows.reduce((s, r) => s + (cents(r.payment_fee_usd) ?? 0), 0) : null,
+    customerFeeCents: (cents(fb.paypal) ?? 0) + (cents(fb.bnpl) ?? 0), // same keys the sales report reads
+    insuranceExpenseCents: ins ? cents(ins.business_shipping_insurance_cost_usd) : null,
+    customerInsuranceCents: cents(fb.insurance) ?? 0,
+    cogsCents: (order as { cogs_cents?: number | null }).cogs_cents ?? null,
+    cogsComplete: lines.every((l) => l.cost_basis == null || l.cost_basis !== "none"),
+  };
+
   return (
     <>
       <AdminBarServer />
       <OrderDetailClient order={{ ...orderForClient, shipments }} productImages={productImages} productCogs={productCogs} productLinks={productLinks} revenue={revenue} />
+      <PricingBreakdownCard b={pricingBreakdown} />
     </>
   );
 }

@@ -133,6 +133,9 @@ function metricsBlock(agg: ReturnType<typeof aggregate>, dq: DataQualityReport):
   return Object.fromEntries([
     m("capital_invested", usd(agg.capitalInvestedCents), "usd"),
     m("merchandise_revenue", usd(agg.realizedMerchandiseCents), "usd"),
+    m("adjusted_merchandise_revenue", usd(agg.adjustedMerchandiseCents), "usd"),
+    m("realized_pricing_buffer", usd(agg.realizedBufferCents), "usd"),
+    m("adjusted_investment_recovery", r1(agg.adjustedInvestmentRecoveryPct), "pct"),
     m("net_proceeds", usd(agg.netProceedsCents), "usd"),
     m("realized_cogs", usd(agg.realizedCogsCents), "usd"),
     m("realized_gross_profit", usd(agg.realizedGrossProfitCents), "usd"),

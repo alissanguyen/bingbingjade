@@ -11,13 +11,17 @@ import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { validateExchangeRate } from "@/lib/inventory-investments/money";
 import { auditInventory } from "@/lib/inventory-investments/service";
-import { validateBuffers } from "@/lib/pricing/engine";
+import { validateBuffers, type PricingBuffers } from "@/lib/pricing/engine";
 
-/** Pricing buffers (migration_139) — used only by the Suggest Price engine for new prices. */
+/**
+ * Pricing buffers (migration_139; contingency from migration_140) — used only
+ * by Suggest Price for new prices. Changing them never re-prices the catalog.
+ */
 const BUFFER_FIELDS = {
   pricing_transaction_buffer_pct: "transactionPct",
   pricing_insurance_buffer_pct: "insurancePct",
   pricing_tax_processing_buffer_pct: "taxProcessingPct",
+  pricing_contingency_buffer_pct: "contingencyPct",
 } as const;
 
 export const dynamic = "force-dynamic";
@@ -61,10 +65,13 @@ export async function PATCH(req: NextRequest) {
     if (!("pricing_transaction_buffer_pct" in existing)) {
       return NextResponse.json({ error: "Pricing buffers need migration_139 — run it first." }, { status: 400 });
     }
-    // Validate the combined result (each 0–100, total under 50%).
+    if ("pricing_contingency_buffer_pct" in update && !("pricing_contingency_buffer_pct" in existing)) {
+      return NextResponse.json({ error: "The contingency buffer needs migration_140 — run it first." }, { status: 400 });
+    }
+    // Validate the combined result (each ≥ 0, total under 100%).
     const merged = Object.fromEntries(
-      (Object.entries(BUFFER_FIELDS) as [keyof typeof BUFFER_FIELDS, string][]).map(([col, key]) => [key, update[col] ?? Number((existing as Record<string, unknown>)[col])])
-    ) as { transactionPct: number; insurancePct: number; taxProcessingPct: number };
+      (Object.entries(BUFFER_FIELDS) as [keyof typeof BUFFER_FIELDS, string][]).map(([col, key]) => [key, update[col] ?? Number((existing as Record<string, unknown>)[col] ?? 0)])
+    ) as unknown as PricingBuffers;
     const bufErrors = validateBuffers(merged);
     if (bufErrors.length) return NextResponse.json({ error: bufErrors.join(" ") }, { status: 400 });
   }

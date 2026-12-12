@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { loadPricingSettings } from "@/lib/pricing/settings";
+import { optionBaseColumns, resolveBasePrices, savedBasePricesFrom } from "@/lib/pricing/base-price";
+import { insertOptionsWithBase, loadSavedOptionBases, saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
 
 export async function PATCH(
   req: NextRequest,
@@ -40,11 +43,26 @@ export async function PATCH(
       // Apply proposed changes to live columns; exclude is_published so the
       // product's current published state is preserved (live products stay live)
       const { options_json, is_published: _ip, ...fields } = product.pending_data as Record<string, unknown>;
+      const [{ data: before }, { buffers }, previousOptionBases] = await Promise.all([
+        supabaseAdmin.from("products").select("*").eq("id", id).maybeSingle(),
+        loadPricingSettings(),
+        loadSavedOptionBases(id),
+      ]);
       const { error } = await supabaseAdmin
         .from("products")
         .update({ ...fields, pending_approval: false, pending_data: null })
         .eq("id", id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      // Base selling price follows the approved price (unchanged price → unchanged base).
+      const num = (v: unknown) => (v == null || v === "" ? null : Number(v));
+      const base = resolveBasePrices({
+        price: "price_display_usd" in fields ? num(fields.price_display_usd) : num(before?.price_display_usd),
+        salePrice: "sale_price_usd" in fields ? num(fields.sale_price_usd) : num(before?.sale_price_usd),
+        previous: savedBasePricesFrom(before),
+        buffers,
+      });
+      await saveProductPricingColumns(id, base.columns);
 
       // Bust the product detail page so approved changes appear immediately
       if (product.slug) revalidatePath(`/products/${product.slug}`);
@@ -57,7 +75,7 @@ export async function PATCH(
           }>;
           await supabaseAdmin.from("product_options").delete().eq("product_id", id);
           if (opts.length > 0) {
-            await supabaseAdmin.from("product_options").insert(
+            await insertOptionsWithBase(
               opts.map((o, i) => ({
                 product_id: id,
                 label: o.label || null,
@@ -66,7 +84,7 @@ export async function PATCH(
                 image_index: o.image_index ?? null,
                 status: o.status || "available",
                 sort_order: i,
-              }))
+              })).map((row) => ({ ...row, ...optionBaseColumns(row, previousOptionBases, buffers) }))
             );
           }
         } catch { /* non-fatal — options stay as-is */ }

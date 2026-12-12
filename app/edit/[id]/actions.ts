@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadPricingSettings } from "@/lib/pricing/settings";
-import { parseProductCostFields, pricingVersionFor } from "@/lib/pricing/product-cost";
-import { saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
+import { formulaMatchFor, parseProductCostFields, pricingVersionFor, type ParsedProductCost } from "@/lib/pricing/product-cost";
+import { insertOptionsWithBase, loadSavedOptionBases, saveProductPricingColumns } from "@/lib/pricing/product-cost-store";
+import { optionBaseColumns, parseExplicitBase, resolveBasePrices, savedBasePricesFrom } from "@/lib/pricing/base-price";
+import type { PricingBuffers } from "@/lib/pricing/engine";
 import { toStoragePath } from "@/lib/storage";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
@@ -34,6 +36,9 @@ export async function deleteProduct(id: string): Promise<{ error?: string; succe
 async function applyOptions(productId: string, optionsJson: string, productStatus: string) {
   const parsedOptions = JSON.parse(optionsJson) as OptionInput[];
   const isSingleNoLabel = parsedOptions.length === 1 && !parsedOptions[0].label;
+  // Options are replaced wholesale; read their base selling prices first so an
+  // unchanged option keeps its (possibly migrated) base metadata.
+  const [previousBases, { buffers }] = await Promise.all([loadSavedOptionBases(productId), loadPricingSettings()]);
   await supabaseAdmin.from("product_options").delete().eq("product_id", productId);
   const optionsToInsert = parsedOptions.map((o, i) => ({
     product_id: productId,
@@ -46,18 +51,43 @@ async function applyOptions(productId: string, optionsJson: string, productStatu
       ? (productStatus === "sold" ? "sold" : "available")
       : (o.status || "available"),
     sort_order: i,
-  }));
+  })).map((row) => ({ ...row, ...optionBaseColumns(row, previousBases, buffers) }));
 
-  const { data: inserted, error: insertError } = await supabaseAdmin
-    .from("product_options")
-    .insert(optionsToInsert)
-    .select("id");
+  const { data: inserted, error: insertError } = await insertOptionsWithBase(optionsToInsert);
   if (insertError) throw new Error(insertError.message);
 
   const allSold = optionsToInsert.length > 0 && optionsToInsert.every((o) => o.status === "sold");
   if (allSold && productStatus !== "sold") {
     await supabaseAdmin.from("products").update({ status: "sold" }).eq("id", productId);
   }
+}
+
+/**
+ * Keep the product's base selling prices in step with a saved regular / sale
+ * price. Unchanged prices keep their stored base (legacy, migrated or
+ * formula); changed ones get a formula, explicit or derived base.
+ */
+async function syncBasePrices(
+  id: string,
+  before: Record<string, unknown> | null,
+  formData: FormData,
+  buffers: PricingBuffers,
+  cost: ParsedProductCost | null,
+  allowExplicit: boolean
+): Promise<{ error?: string; columns: Record<string, unknown> }> {
+  const price = formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null;
+  const salePrice = formData.get("sale_price_usd") ? Number(formData.get("sale_price_usd")) : null;
+  const r = resolveBasePrices({
+    price,
+    salePrice,
+    previous: savedBasePricesFrom(before),
+    explicitBase: allowExplicit ? parseExplicitBase(formData.get("base_price_explicit")) : null,
+    explicitSaleBase: allowExplicit ? parseExplicitBase(formData.get("sale_base_price_explicit")) : null,
+    formula: cost ? formulaMatchFor(price, cost, buffers) : null,
+    buffers,
+  });
+  if (r.errors.length) return { error: r.errors.join(" "), columns: {} };
+  return { columns: r.columns as Record<string, unknown> };
 }
 
 export async function updateProduct(
@@ -104,6 +134,9 @@ export async function updateProduct(
 
     if (isNewPending) {
       // Their own new listing still pending — update live columns directly, keep flag set
+      const { data: beforePending } = await supabaseAdmin.from("products").select("*").eq("id", id).maybeSingle();
+      const { buffers: partnerBuffers } = await loadPricingSettings();
+      const partnerBase = await syncBasePrices(id, beforePending, formData, partnerBuffers, null, false);
       const { error } = await supabaseAdmin
         .from("products")
         .update({
@@ -139,6 +172,7 @@ export async function updateProduct(
         })
         .eq("id", id);
       if (error) return { error: error.message };
+      await saveProductPricingColumns(id, partnerBase.columns);
       const optionsJson = formData.get("options_json") as string | null;
       if (optionsJson) {
         try { await applyOptions(id, optionsJson, productStatus); } catch (err) {
@@ -198,6 +232,19 @@ export async function updateProduct(
   if (cost && !cost.ok) return { error: cost.error };
   const newDisplayPrice = formData.get("price_display_usd") ? Number(formData.get("price_display_usd")) : null;
   const { data: before } = await supabaseAdmin.from("products").select("*").eq("id", id).maybeSingle();
+  const savedCost: ParsedProductCost | null = cost ?? (before?.imported_currency
+    ? parseProductCostFields((k) => {
+        const map: Record<string, unknown> = {
+          imported_currency: before.imported_currency,
+          imported_amount: before.imported_amount,
+          exchange_rate_vnd_per_usd: before.exchange_rate_vnd_per_usd,
+          exchange_rate_cny_per_usd: before.exchange_rate_cny_per_usd,
+        };
+        return map[k] != null ? String(map[k]) : null;
+      }, pricingSettings.rates)
+    : null);
+  const baseSync = await syncBasePrices(id, before, formData, pricingSettings.buffers, savedCost, true);
+  if (baseSync.error) return { error: baseSync.error };
 
   const { error } = await supabaseAdmin
     .from("products")
@@ -243,25 +290,16 @@ export async function updateProduct(
   // or cost actually changed, so opening and saving a legacy product never
   // relabels it. Cost columns are written only for a changed cost.
   const priceChanged = Number(before?.price_display_usd ?? NaN) !== Number(newDisplayPrice ?? NaN) && !(before?.price_display_usd == null && newDisplayPrice == null);
-  if (cost?.ok || priceChanged) {
-    const costForVersion = cost ?? (before?.imported_currency
-      ? parseProductCostFields((k) => {
-          const map: Record<string, unknown> = {
-            imported_currency: before.imported_currency,
-            imported_amount: before.imported_amount,
-            exchange_rate_vnd_per_usd: before.exchange_rate_vnd_per_usd,
-            exchange_rate_cny_per_usd: before.exchange_rate_cny_per_usd,
-          };
-          return map[k] != null ? String(map[k]) : null;
-        }, pricingSettings.rates)
-      : ({ ok: true, present: false } as const));
+  if (cost?.ok || priceChanged || Object.keys(baseSync.columns).length > 0) {
+    const costForVersion = savedCost ?? ({ ok: true, present: false } as const);
     const clearedCost = cost?.ok && !cost.present
       ? { imported_amount: null, imported_currency: null, acquisition_cost_usd: null } as Record<string, null>
       : {};
     await saveProductPricingColumns(id, {
       ...(cost?.ok && cost.present ? cost.columns : {}),
       ...clearedCost,
-      ...pricingVersionFor(newDisplayPrice, costForVersion, pricingSettings.buffers),
+      ...(cost?.ok || priceChanged ? pricingVersionFor(newDisplayPrice, costForVersion, pricingSettings.buffers) : {}),
+      ...baseSync.columns,
     } as Parameters<typeof saveProductPricingColumns>[1]);
   }
 
