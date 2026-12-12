@@ -70,6 +70,37 @@ function cleanSourceUrl(publishedUrl: string): string | null {
   return m ? `${m[1]}originals/${m[2]}` : null;
 }
 
+const PUBLISHED_WM_RE = /^(.*\/storage\/v1\/object\/public\/jade-images\/)(wm\/[^?#]+)/i;
+
+/**
+ * Clean-source URLs for published images, recorded source first.
+ *
+ * Photos listed through background uploads can't be paired by name: after a
+ * logo-placement change, wm/<id>-r2.webp is watermarked from
+ * originals/<id>-r1. The upload record knows the real source; older images
+ * without one keep the name pairing (cleanSourceUrl).
+ */
+async function resolveCleanSources(publishedUrls: string[]): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>(publishedUrls.map((u) => [u, cleanSourceUrl(u)]));
+  const parsed = publishedUrls.flatMap((u) => {
+    const m = PUBLISHED_WM_RE.exec(u);
+    return m ? [{ url: u, base: m[1], wm: m[2] }] : [];
+  });
+  if (!parsed.length) return out;
+  try {
+    const res = await fetch("/api/product-images", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "clean-sources", wmPaths: parsed.map((p) => p.wm) }),
+    });
+    if (res.ok) {
+      const { sources = {} } = (await res.json()) as { sources?: Record<string, string> };
+      for (const p of parsed) if (sources[p.wm]) out.set(p.url, `${p.base}${sources[p.wm]}`);
+    }
+  } catch { /* fall back to name pairing */ }
+  return out;
+}
+
 function XIcon() {
   return (
     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -386,7 +417,7 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
   const openCropExisting = async (id: string) => {
     const item = queue.get(id);
     if (!item?.existingPath) return;
-    const src = cleanSourceUrl(item.existingPath);
+    const src = (await resolveCleanSources([item.existingPath])).get(item.existingPath) ?? null;
     if (!src) {
       setResult({ error: "This photo's original isn't available, so it can't be re-cropped without doubling the logo. Upload the photo again instead." });
       return;
@@ -682,9 +713,10 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
     setReapplying(true);
     let missing = 0;
     try {
-      for (const it of queue.getSnapshot().items) {
-        if (!it.existingPath || it.file) continue;
-        const src = cleanSourceUrl(it.existingPath);
+      const published = queue.getSnapshot().items.filter((it) => it.existingPath && !it.file);
+      const cleanSources = await resolveCleanSources(published.map((it) => it.existingPath!));
+      for (const it of published) {
+        const src = cleanSources.get(it.existingPath!) ?? null;
         const res = src ? await fetch(src).catch(() => null) : null;
         if (!res?.ok) { missing++; continue; }
         queue.setCrop(it.id, null, { file: await res.blob() });

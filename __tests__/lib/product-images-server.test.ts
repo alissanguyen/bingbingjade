@@ -28,6 +28,7 @@ import {
   recordSessionOriginals,
   cleanupAbandonedUploads,
   markRawUploaded,
+  getCleanSources,
 } from "@/lib/product-images/server";
 import type { SessionUser } from "@/lib/approved-auth";
 
@@ -239,5 +240,32 @@ describe("cleanup of abandoned sessions", () => {
     expect(fake.current.storage.has(`jade-images/${p.wmPath}`)).toBe(true);
     expect(fake.current.storage.has(`jade-images/${src}`)).toBe(true);
     expect(fake.current.storage.has(`jade-images/${slot.path}`)).toBe(true);
+  });
+});
+
+describe("clean sources for /edit", () => {
+  it("finds the real source after a logo-placement change (wm r2 made from originals r1)", async () => {
+    const src = await upload(IMG, 1);
+    const r1 = await processImage(admin, { imageId: IMG, revision: 1, sourcePath: src, logoPlacement: "bottom_left" });
+    if (!r1.ok) throw new Error(r1.error);
+    // placement changed: same clean source, new revision
+    const r2 = await processImage(admin, { imageId: IMG, revision: 2, sourcePath: src, logoPlacement: "center" });
+    if (!r2.ok) throw new Error(r2.error);
+    expect(r2.wmPath).toBe(`wm/${IMG}-r2.webp`);
+    await finalizeSession(SESSION, PRODUCT, [r2.wmPath]);
+
+    const res = await getCleanSources(admin, [r2.wmPath, "wm/legacy-photo.webp"]);
+    expect(res).toEqual({ ok: true, sources: { [r2.wmPath]: `originals/${IMG}-r1` } });
+    // the source the published photo came from is still in Storage
+    expect(fake.current.storage.has(`jade-images/originals/${IMG}-r1`)).toBe(true);
+  });
+
+  it("only answers for the caller's own uploads and rejects bad input", async () => {
+    const src = await upload(IMG, 1);
+    const r = await processImage(admin, { imageId: IMG, revision: 1, sourcePath: src, logoPlacement: "bottom_left" });
+    if (!r.ok) throw new Error(r.error);
+    expect(await getCleanSources(employee, [r.wmPath])).toEqual({ ok: true, sources: {} });
+    expect(await getCleanSources(admin, ["originals/x"])).toMatchObject({ ok: false, status: 400 });
+    expect(await getCleanSources(admin, "wm/x")).toMatchObject({ ok: false, status: 400 });
   });
 });
