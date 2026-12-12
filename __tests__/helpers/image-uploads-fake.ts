@@ -21,7 +21,7 @@ export function createImageUploadsFake() {
   function from(table: string) {
     tables[table] ??= [];
     const filters: Filter[] = [];
-    let op: "select" | "insert" | "update" = "select";
+    let op: "select" | "insert" | "update" | "delete" = "select";
     let values: Row | Row[] = {};
     let returning = false;
     let limit = Infinity;
@@ -44,6 +44,10 @@ export function createImageUploadsFake() {
         return { data: null, error: null };
       }
       const matched = rows.filter((r) => filters.every((f) => f(r))).slice(0, limit);
+      if (op === "delete") {
+        tables[table] = rows.filter((r) => !matched.includes(r));
+        return { data: null, error: null };
+      }
       if (op === "update") {
         const t = now();
         for (const r of matched) Object.assign(r, values, { updated_at: t });
@@ -56,11 +60,14 @@ export function createImageUploadsFake() {
       select: () => { if (op !== "select") returning = true; return q; },
       insert: (v: Row | Row[]) => { op = "insert"; values = v; return q; },
       update: (v: Row) => { op = "update"; values = v; return q; },
+      delete: () => { op = "delete"; return q; },
+      order: () => q,
       eq: (c: string, v: unknown) => { filters.push((r) => r[c] === v); return q; },
       neq: (c: string, v: unknown) => {
         filters.push((r) => (v === "{}" && Array.isArray(r[c]) ? (r[c] as unknown[]).length > 0 : r[c] !== v));
         return q;
       },
+      gte: (c: string, v: unknown) => { filters.push((r) => (r[c] as never) >= (v as never)); return q; },
       lt: (c: string, v: unknown) => { filters.push((r) => (r[c] as never) < (v as never)); return q; },
       in: (c: string, vs: unknown[]) => { filters.push((r) => vs.includes(r[c])); return q; },
       not: (c: string, operator: string, v: string) => {
@@ -85,6 +92,10 @@ export function createImageUploadsFake() {
     },
     storage: {
       from: (bucket: string) => ({
+        createSignedUrl: async (path: string) =>
+          storage.has(`${bucket}/${path}`)
+            ? { data: { signedUrl: `https://fake/download/${bucket}/${path}` }, error: null }
+            : { data: null, error: { message: "not found" } },
         createSignedUploadUrl: async (path: string) => ({ data: { signedUrl: `https://fake/${bucket}/${path}?token=t`, token: "t", path }, error: null }),
         upload: async (path: string, body: Buffer) => { storage.set(`${bucket}/${path}`, Buffer.from(body)); return { data: { path }, error: null }; },
         download: async (path: string) => {

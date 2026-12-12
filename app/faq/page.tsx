@@ -36,9 +36,8 @@ const faqs = [
     question: "Does my piece come with certification?",
     answer: (
       <>
-        Pieces can be certified by trusted independent labs. <span className = {fontClass}>GIA</span> or{" "}
-        <span className = {fontClass}>NGTC</span> certificates are available on request for an extra fee.
-        Timing varies by item and lab.
+        All of our pieces come with certification by trusted independent labs. <span className = {fontClass}>GIA</span> or{" "}
+        <span className = {fontClass}>NGTC</span> certificates are available on request for an extra fee. Pieces above $5,000 comes with complimentary GIA/NGTC certificate.
       </>
     ),
   },
@@ -83,9 +82,9 @@ const faqs = [
   },
   {
     id: "high-value-orders",
-    question: "Do high-value orders have special requirements?",
+    question: "Do high-value orders (> $15,000) have special requirements?",
     answer:
-      "They may need identity verification, wire transfer, insured shipping, or signature confirmation. We may decline a transaction when needed to protect both you and us.",
+      "High value orders (> $15,000) may require wire transfer as a payment method. We may decline a transaction when needed to protect both you and us.",
   },
 
   // ── Shipping ───────────────────────────────────────────────────
@@ -93,25 +92,7 @@ const faqs = [
     id: "inventory-types",
     question: `What's the difference between "Ship Now" and "Sourced for You"?`,
     answer:
-      "“Ship Now” pieces are in our U.S. inventory and ship in 2–5 business days. “Sourced for You” pieces are special-order pieces from our sourcing network, offering a wider selection, and arrive in about 2–4 weeks.",
-  },
-  {
-    id: "standard-shipping",
-    question: "How does shipping work?",
-    answer:
-      "U.S. shipping is free on all orders. Delivery time depends on the order type (see above) and can shift due to sourcing, certification, customs, or carrier delays.",
-  },
-  {
-    id: "expedited-sourcing",
-    question: "Can I get a Sourced for You piece faster?",
-    answer:
-      "Yes. Priority Sourcing is $100 (+$10 per additional item) and moves your order to the front of the line. Great for gifts and deadlines.",
-  },
-  {
-    id: "shipping-insurance",
-    question: "Do you offer shipping insurance?",
-    answer:
-      "Yes, for an added fee, requested before shipment. We strongly recommend it, with signature confirmation, for high-value pieces. Without insurance, our options are limited if a package is lost, stolen, or damaged in transit.",
+      "“Ship Now” pieces are in our U.S. inventory and ship in 2–5 business days. “Sourced for You” pieces are special-order pieces from our sourcing network, offering a wider selection, and arrive in about 2–4 weeks. “Sourced for You” piece can be expedited for $100 (+$10 per additional item), which moves your order to the front of the line. Great for gifts and deadlines.",
   },
 
   // ── Returns & claims ───────────────────────────────────────────
@@ -147,13 +128,13 @@ const faqs = [
     id: "refund-timeline",
     question: "How do refunds work?",
     answer:
-      "Refunds are issued once the returned item is received, inspected, and approved. Some may need re-certification to confirm it's the same piece in the same condition. Shipping, return shipping, insurance, payment processing, certification, and expedited or priority fees are generally non-refundable unless part of an approved claim or required by law.",
+      "Refunds are issued once the returned item is received, inspected, and approved. After an extended period of time, some may need re-certification to confirm it's the same piece in the same condition. Shipping, return shipping, insurance, payment processing, certification, and expedited or priority fees are generally non-refundable unless part of an approved claim or required by law.",
   },
   {
     id: "jewelry-care-services",
     question: "Do you offer restringing, polishing, or repair?",
     answer:
-      "Yes. Restringing is free (no labor charge) for eligible BingBing Jade bead bracelets; return shipping may apply. Polishing, resizing, and repair are available for a fee, depending on the piece and damage. Send us photos for an evaluation before shipping anything.",
+      "Yes. Restringing is free (no labor charge) for eligible BingBing Jade bead bracelets/necklaces; return shipping may apply. Polishing, resizing, and repair are available for a fee, depending on the piece and damage. Send us photos for an evaluation before shipping anything.",
   },
 ];;
 

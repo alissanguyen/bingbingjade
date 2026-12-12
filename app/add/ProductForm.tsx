@@ -11,7 +11,9 @@ import { browserQueueApi, fetchSessionRows } from "@/lib/product-images/api-clie
 import { renderCroppedSource } from "@/lib/product-images/crop-client";
 import type { CropSpec } from "@/lib/product-images/crop-render";
 import { effectiveLogoPlacement, isLogoPlacement, type LogoPlacement } from "@/lib/product-images/placement";
-import { clearDraft, DRAFT_MAX_AGE_MS, loadDraft, saveDraftFile, saveDraftMeta } from "@/lib/product-images/draft-store";
+import { productThumbUrl } from "@/lib/storage";
+import { clearDraft, DRAFT_MAX_AGE_MS, loadDraft, saveDraftFile, saveDraftMeta, type DraftMeta } from "@/lib/product-images/draft-store";
+import { closeRemoteDraft, downloadSessionOriginals, fetchRemoteDrafts, pushRemoteDraft } from "@/lib/listing-drafts/client";
 import {
   LogoPlacementSelector,
   TileStatus,
@@ -737,9 +739,13 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
 
   useUnloadGuard(!snap.counts.total ? false : (snap.counts.queued + snap.counts.processing + snap.counts.uploading) > 0);
 
-  // ── Local draft: survive a refresh / crash ─────────────────────────────────
+  // ── Draft: survive a refresh / crash, and continue on another device ───────
   // Originals + crop settings + form fields live in IndexedDB on this device;
   // finished uploads are recovered from the server and never re-uploaded.
+  // The same snapshot (no image bytes) is mirrored to the server
+  // (/api/listing-drafts) so another device of this login can pick it up:
+  // there, finished photos come back as uploaded and the untouched originals
+  // are downloaded again for cropping.
   const formSnapshot = {
     sku, form, selectedColors, selectedTiers, sizeDetailed, isOval, wristSize, vendorId, inventoryType,
     status, isFeatured, isPublished, isQuickShip, showPrice, isIsClearance, hasVariants, optionRows,
@@ -747,27 +753,46 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
   };
   type FormSnapshot = typeof formSnapshot;
   const formSnapshotJson = JSON.stringify(formSnapshot);
-  type LoadedDraft = NonNullable<Awaited<ReturnType<typeof loadDraft>>>;
-  const [draftOffer, setDraftOffer] = useState<LoadedDraft | null>(null);
+  /** `from`: null = saved on this device, otherwise the other device's label. */
+  type DraftOffer = { meta: DraftMeta; files: Map<string, File>; from: string | null };
+  const [draftOffers, setDraftOffers] = useState<DraftOffer[]>([]);
   const [restoringDraft, setRestoringDraft] = useState(false);
+  const [draftNote, setDraftNote] = useState<string | null>(null);
   // Don't overwrite a stored draft until the admin has decided what to do with it.
   const draftReady = useRef(false);
+  // Last snapshot sent to the server, and whether this session has one there.
+  const lastPushed = useRef<string | null>(null);
+  const pushedSession = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const d = await loadDraft(draftKey);
+      const [local, remote] = await Promise.all([loadDraft(draftKey), fetchRemoteDrafts(draftKey)]);
       if (cancelled) return;
-      if (!d || Date.now() - d.meta.savedAt > DRAFT_MAX_AGE_MS || (!d.meta.images.length && !d.meta.pending.length)) {
-        if (d) {
-          void clearDraft(draftKey);
-          // Server-side files of an expired draft (finalized ones are never touched).
-          browserQueueApi.discard(d.meta.sessionId).catch(() => {});
+      const hasContent = (m: DraftMeta) => m.images.length > 0 || m.pending.length > 0;
+      const offers: DraftOffer[] = [];
+      if (local && Date.now() - local.meta.savedAt <= DRAFT_MAX_AGE_MS && hasContent(local.meta)) {
+        // The same listing continued on another device since: take its newer
+        // form/images, keep this device's files.
+        const newer = remote.find((r) => r.sessionId === local.meta.sessionId && r.savedAt > local.meta.savedAt);
+        offers.push({ meta: newer ? newer.meta : local.meta, files: local.files, from: null });
+      } else if (local) {
+        void clearDraft(draftKey);
+        // Server-side files of an expired draft (finalized ones are never touched).
+        if (!remote.some((r) => r.sessionId === local.meta.sessionId)) {
+          browserQueueApi.discard(local.meta.sessionId).catch(() => {});
         }
+      }
+      for (const r of remote) {
+        if (r.sessionId === local?.meta.sessionId && offers.length) continue;
+        if (!hasContent(r.meta)) continue;
+        offers.push({ meta: { ...r.meta, savedAt: r.savedAt }, files: new Map(), from: r.device ?? "another device" });
+      }
+      if (!offers.length) {
         draftReady.current = true;
         return;
       }
-      setDraftOffer(d);
+      setDraftOffers(offers);
     })();
     return () => { cancelled = true; };
   }, [draftKey]);
@@ -778,9 +803,14 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       const images = queue.serialize();
       if (!images.length && !pendingImages.length) {
         void clearDraft(draftKey);
+        if (pushedSession.current === queue.sessionId) {
+          void closeRemoteDraft(queue.sessionId, "empty");
+          pushedSession.current = null;
+          lastPushed.current = null;
+        }
         return;
       }
-      void saveDraftMeta({
+      const meta: DraftMeta = {
         key: draftKey,
         sessionId: queue.sessionId,
         savedAt: Date.now(),
@@ -789,26 +819,51 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
         pending: pendingImages.map((p) => ({ id: p.id, name: p.file.name, originalId: p.id })),
         originals: queue.originalIds(),
         placementOverride,
-      });
-    }, 500);
+      };
+      void saveDraftMeta(meta);
+      // Mirror to the server only when something other than the timestamp changed.
+      const fingerprint = JSON.stringify({ ...meta, savedAt: 0 });
+      if (fingerprint !== lastPushed.current) {
+        lastPushed.current = fingerprint;
+        pushedSession.current = queue.sessionId;
+        void pushRemoteDraft(draftKey, meta);
+      }
+    }, 800);
     return () => clearTimeout(t);
   }, [queue, snap, pendingImages, formSnapshotJson, placementOverride, draftKey]);
 
-  const discardDraft = async () => {
-    const d = draftOffer;
-    setDraftOffer(null);
-    draftReady.current = true;
-    if (!d) return;
-    await clearDraft(draftKey);
+  const dropOffer = (d: DraftOffer) => {
+    setDraftOffers((list) => {
+      const rest = list.filter((o) => o !== d);
+      if (!rest.length) draftReady.current = true;
+      return rest;
+    });
+  };
+
+  const discardDraft = async (d: DraftOffer) => {
+    dropOffer(d);
+    if (d.from === null) await clearDraft(draftKey);
+    void closeRemoteDraft(d.meta.sessionId, "discarded");
     browserQueueApi.discard(d.meta.sessionId).catch(() => {});
   };
 
-  const restoreDraft = async () => {
-    const d = draftOffer;
-    if (!d) return;
+  const restoreDraft = async (d: DraftOffer) => {
     setRestoringDraft(true);
+    setDraftNote(null);
     try {
-      const { meta, files } = d;
+      const { meta } = d;
+      let files = d.files;
+      if (d.from !== null) {
+        // Started on another device: its photos aren't here. Download the
+        // untouched originals and keep them on this device from now on.
+        const names = new Map(meta.pending.map((p) => [p.id, p.name]));
+        files = await downloadSessionOriginals(meta.sessionId, names);
+        // This device keeps one local draft: hand any other listing saved here
+        // to the server first so it is still offered next time, then take over.
+        for (const o of draftOffers) if (o.from === null) await pushRemoteDraft(draftKey, o.meta);
+        await clearDraft(draftKey);
+        for (const [id, f] of files) void saveDraftFile(draftKey, id, f, f.name);
+      }
       const rows = await fetchSessionRows(meta.sessionId);
       if (rows?.some((r) => r.status === "finalized")) {
         // That listing was actually saved — nothing to restore.
@@ -845,6 +900,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       const q = makeQueue(meta.sessionId, effectiveLogoPlacement(category, override), category);
       const byId = new Map((rows ?? []).map((r) => [r.id, r]));
       const usable = (st?: string) => st !== "removed" && st !== "expired" && st !== "finalized";
+      let skipped = 0;
 
       setPendingImages(meta.pending.flatMap((p) => {
         const file = files.get(p.id);
@@ -867,10 +923,12 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
           q.addRecovered({
             id: it.id, name: it.name, file, crop, revision: Math.max(it.revision, row!.revision),
             wmPath: it.wmPath, wmPlacement: it.wmPlacement, sourcePath: it.sourcePath, existingPath: null,
+            // No local copy (restored on another device): show the uploaded image.
+            previewUrl: file ? null : productThumbUrl(it.wmPath!),
           });
           continue;
         }
-        if (!file) continue; // nothing on this device to redo it from
+        if (!file) { skipped++; continue; } // nothing on this device to redo it from
         const reuse = !row || usable(row.status);
         const id = reuse ? it.id : newUuid();
         if (!reuse) void saveDraftFile(draftKey, id, file, it.name);
@@ -881,9 +939,15 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
       }
       queue.dispose();
       setQueue(q);
+      if (skipped) {
+        setDraftNote(
+          `${skipped} photo${skipped === 1 ? " wasn't" : "s weren't"} finished uploading on ${d.from ?? "the other device"}, so ${skipped === 1 ? "it" : "they"} couldn't be restored here. ` +
+          `Add ${skipped === 1 ? "it" : "them"} again from the originals below (or finish on that device).`,
+        );
+      }
     } finally {
       draftReady.current = true;
-      setDraftOffer(null);
+      setDraftOffers([]);
       setRestoringDraft(false);
     }
   };
@@ -1129,20 +1193,28 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
 
-      {draftOffer && (
-        <div className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center gap-3">
-          <p className="flex-1 min-w-[12rem] text-sm text-amber-900 dark:text-amber-200">
-            You have an unsaved listing from {new Date(draftOffer.meta.savedAt).toLocaleString()} with{" "}
-            {draftOffer.meta.images.length} photo{draftOffer.meta.images.length === 1 ? "" : "s"}. Restore it?
-            <span className="block text-[11px] text-amber-700 dark:text-amber-400">Changes here aren&apos;t saved as a draft until you choose.</span>
-          </p>
-          <button type="button" onClick={restoreDraft} disabled={restoringDraft} className="rounded-full bg-emerald-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50">
-            {restoringDraft ? "Restoring…" : "Restore"}
-          </button>
-          <button type="button" onClick={discardDraft} disabled={restoringDraft} className="rounded-full border border-amber-400 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30">
-            Discard
-          </button>
-        </div>
+      {draftOffers.map((d) => {
+        const photos = d.meta.images.length || d.meta.pending.length;
+        const name = (d.meta.form as { form?: { name?: string } } | null)?.form?.name?.trim();
+        return (
+          <div key={d.meta.sessionId} className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center gap-3">
+            <p className="flex-1 min-w-[12rem] text-sm text-amber-900 dark:text-amber-200">
+              You have an unsaved listing{name ? <> &ldquo;{name}&rdquo;</> : null}
+              {d.from ? <> started on your <span className="font-medium">{d.from}</span></> : null} from{" "}
+              {new Date(d.meta.savedAt).toLocaleString()} with {photos} photo{photos === 1 ? "" : "s"}. Restore it?
+              <span className="block text-[11px] text-amber-700 dark:text-amber-400">Changes here aren&apos;t saved as a draft until you choose.</span>
+            </p>
+            <button type="button" onClick={() => restoreDraft(d)} disabled={restoringDraft} className="rounded-full bg-emerald-700 px-4 py-1.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-50">
+              {restoringDraft ? "Restoring…" : "Restore"}
+            </button>
+            <button type="button" onClick={() => discardDraft(d)} disabled={restoringDraft} className="rounded-full border border-amber-400 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/30">
+              Discard
+            </button>
+          </div>
+        );
+      })}
+      {draftNote && (
+        <p className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/20 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">{draftNote}</p>
       )}
 
       {/* Basic Info */}
@@ -1470,7 +1542,8 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                       ) : (
                         <div className="w-full h-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-lg">🪨</div>
                       )}
-                      {item.crop !== undefined && <WatermarkPreview placement={logoPlacement} />}
+                      {/* No local file = the uploaded image, already watermarked. */}
+                      {item.crop !== undefined && item.file && <WatermarkPreview placement={logoPlacement} />}
                       <TileStatus item={item} onRetry={() => queue.retry(item.id)} />
                     </div>
                     <button
@@ -1500,7 +1573,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                           Use as-is
                         </button>
                       </div>
-                    ) : item.previewUrl && !brokenPreviews.has(item.id) && (
+                    ) : item.previewUrl && item.file && !brokenPreviews.has(item.id) && (
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}

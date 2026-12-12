@@ -9,6 +9,8 @@
  * POST { action: "remove", imageId }
  * POST { action: "discard", sessionId }   drop a whole unsaved session (incl. raw originals)
  * GET  ?session=<id>  → { rows }  for draft recovery
+ * GET  ?session=<id>&raw=1 → { files: [{ id, url }] }  signed downloads of the
+ *      session's untouched originals (restoring a listing on another device)
  *
  * Auth: any logged-in admin / partner / catalog contributor, same as
  * /api/upload-image. Service-role access stays on the server; the browser
@@ -17,6 +19,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/approved-auth";
 import {
+  getRawDownloadUrls,
   getSessionRows,
   markRawUploaded,
   processImage,
@@ -38,6 +41,7 @@ export async function GET(req: NextRequest) {
   const session = await getSessionUser();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const sessionId = req.nextUrl.searchParams.get("session") ?? "";
+  if (req.nextUrl.searchParams.get("raw") === "1") return out(await getRawDownloadUrls(session, sessionId));
   return out(await getSessionRows(session, sessionId));
 }
 
