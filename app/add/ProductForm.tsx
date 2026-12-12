@@ -11,6 +11,7 @@ import { browserQueueApi, fetchSessionRows } from "@/lib/product-images/api-clie
 import { renderCroppedSource } from "@/lib/product-images/crop-client";
 import type { CropSpec } from "@/lib/product-images/crop-render";
 import { effectiveLogoPlacement, isLogoPlacement, type LogoPlacement } from "@/lib/product-images/placement";
+import { productThumbUrl } from "@/lib/storage";
 import { clearDraft, DRAFT_MAX_AGE_MS, loadDraft, saveDraftFile, saveDraftMeta, type DraftMeta } from "@/lib/product-images/draft-store";
 import { closeRemoteDraft, downloadSessionOriginals, fetchRemoteDrafts, pushRemoteDraft } from "@/lib/listing-drafts/client";
 import {
@@ -922,6 +923,8 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
           q.addRecovered({
             id: it.id, name: it.name, file, crop, revision: Math.max(it.revision, row!.revision),
             wmPath: it.wmPath, wmPlacement: it.wmPlacement, sourcePath: it.sourcePath, existingPath: null,
+            // No local copy (restored on another device): show the uploaded image.
+            previewUrl: file ? null : productThumbUrl(it.wmPath!),
           });
           continue;
         }
@@ -1539,7 +1542,8 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                       ) : (
                         <div className="w-full h-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-lg">🪨</div>
                       )}
-                      {item.crop !== undefined && <WatermarkPreview placement={logoPlacement} />}
+                      {/* No local file = the uploaded image, already watermarked. */}
+                      {item.crop !== undefined && item.file && <WatermarkPreview placement={logoPlacement} />}
                       <TileStatus item={item} onRetry={() => queue.retry(item.id)} />
                     </div>
                     <button
@@ -1569,7 +1573,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
                           Use as-is
                         </button>
                       </div>
-                    ) : item.previewUrl && !brokenPreviews.has(item.id) && (
+                    ) : item.previewUrl && item.file && !brokenPreviews.has(item.id) && (
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); openCrop(item.id); }}

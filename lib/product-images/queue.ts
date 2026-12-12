@@ -255,11 +255,14 @@ export class ImageUploadQueue {
    * Draft recovery: an image whose upload already finished in an earlier
    * page load. Kept as-is (no re-upload) — the server row was checked by the caller.
    */
-  addRecovered(item: Pick<QueueItem, "id" | "name" | "file" | "crop" | "revision" | "wmPath" | "wmPlacement" | "sourcePath" | "existingPath">) {
+  addRecovered(item: Pick<QueueItem, "id" | "name" | "file" | "crop" | "revision" | "wmPath" | "wmPlacement" | "sourcePath" | "existingPath"> & {
+    /** Shown when there is no local file (restored on another device): the uploaded image. */
+    previewUrl?: string | null;
+  }) {
     const uploaded = !!item.wmPath && item.crop !== undefined;
     this.items.set(item.id, {
       id: item.id, name: item.name, file: item.file,
-      previewUrl: item.file ? this.opts.previews?.create(item.file) ?? null : null,
+      previewUrl: item.file ? this.opts.previews?.create(item.file) ?? null : item.previewUrl ?? null,
       existingPath: item.existingPath,
       crop: item.crop,
       revision: item.revision,
