@@ -359,6 +359,26 @@ export async function getSessionRows(session: SessionUser, sessionId: string): P
   return { ok: true, rows: ((data ?? []) as UploadRow[]).filter((r) => canTouch(r, createdBy)) };
 }
 
+/**
+ * Short-lived download links for a session's untouched originals, so a
+ * listing started on another device can be restored with its photos
+ * (re-cropping needs the full image, which only exists as the raw upload).
+ */
+export async function getRawDownloadUrls(
+  session: SessionUser,
+  sessionId: string,
+): Promise<{ ok: true; files: { id: string; url: string }[] } | Fail> {
+  const res = await getSessionRows(session, sessionId);
+  if (!res.ok) return res;
+  const files: { id: string; url: string }[] = [];
+  for (const r of res.rows) {
+    if (!r.raw_path || r.status === "removed" || r.status === "expired") continue;
+    const { data } = await supabaseAdmin.storage.from(r.bucket).createSignedUrl(r.raw_path, 600);
+    if (data?.signedUrl) files.push({ id: r.id, url: data.signedUrl });
+  }
+  return { ok: true, files };
+}
+
 // ── 3. Finalize ───────────────────────────────────────────────────────────────
 
 /**
@@ -431,6 +451,13 @@ export async function finalizeSession(sessionId: string, productId: string, kept
       }
     }
   }
+  // Close the cross-device draft (migration_141) so no device offers it again.
+  // Best effort: the table may not exist yet, and this must never fail a save.
+  try {
+    const { error } = await supabaseAdmin.from("listing_drafts").update({ status: "finalized" })
+      .eq("session_id", sessionId).eq("status", "open");
+    if (error) console.warn("[product-images] closing listing draft failed:", error.message);
+  } catch { /* ignore */ }
   return rows;
 }
 
@@ -459,6 +486,24 @@ export async function recordSessionOriginals(rows: UploadRow[], sku: string | nu
 
 // ── Cleanup (cron) ────────────────────────────────────────────────────────────
 
+/** An unsaved listing (migration_141) still within its 7-day restore window keeps its photos. */
+async function hasOpenListingDraft(sessionId: string, now: Date): Promise<boolean> {
+  try {
+    const since = new Date(now.getTime() - 7 * 24 * 3600 * 1000).toISOString();
+    const { data, error } = await supabaseAdmin
+      .from("listing_drafts")
+      .select("session_id")
+      .eq("session_id", sessionId)
+      .eq("status", "open")
+      .gte("saved_at", since)
+      .limit(1);
+    if (error) return false; // table not there yet: behave as before
+    return (data ?? []).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Expire sessions untouched for `ttlHours` and delete their files — but only
  * files no product references. Finalized rows are never touched except for
@@ -481,6 +526,7 @@ export async function cleanupAbandonedUploads(ttlHours: number, now: Date = new 
     const { data } = await supabaseAdmin.from(UPLOADS_TABLE).select("*").eq("session_id", sessionId);
     const rows = (data ?? []) as UploadRow[];
     if (rows.some((r) => r.updated_at >= cutoff)) continue; // still active
+    if (await hasOpenListingDraft(sessionId, now)) continue; // unsaved listing still offered on other devices
     if (rows.some((r) => r.status === "finalized")) {
       // Saved listing: only unsaved leftovers go; provenance originals stay.
       for (const r of rows.filter((x) => x.status !== "finalized" && x.status !== "expired")) {
