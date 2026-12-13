@@ -462,7 +462,8 @@ The admin still crops every photo by hand, but uploading no longer waits for the
 - **Fast, safe finalize** — Add Product / Save verifies every path is the latest finished upload of the caller's session (`verifySessionImages`), blocks on anything uncropped or failed, then writes the product row and links the session (`finalizeSession`). A duplicate submit of the same listing (same SKU + same image paths) completes idempotently instead of creating a second product; the SKU is regenerated after each successful add
 - **Draft recovery (`/add`)** — originals, crop settings and form fields are kept in IndexedDB; after a refresh a banner offers *Restore* (finished uploads are recovered from the server, not re-sent) or *Discard* (deletes the session's files). The tab warns before closing while uploads are running
 - **Unsaved listings on every device (`/add`, migration_141)** — the same snapshot (no image bytes) is mirrored to `listing_drafts`, so a listing started on a phone is offered on the laptop too ("started on your iPhone"). Restoring there brings back finished photos as uploaded and re-downloads the untouched originals for cropping; photos still mid-upload on the other device can't come along and are reported. Discarding or saving closes it everywhere. Open drafts keep their uploads past the cleanup TTL for 7 days. Without the migration, drafts stay on the device as before
-- **`/edit`** — published photos stay as they are until Save and are never re-watermarked; *Re-apply logo placement to published photos* re-processes them from their clean originals when available. Leaving without saving discards the session's uploads
+- **Works on phones with 30+ photos** — tiles show small thumbnails (≤ 480px, made one at a time, `lib/product-images/thumbs.ts`) instead of decoding every full-resolution photo, which used to run iPhone Safari out of memory while cropping or scrolling. Finished crops are released from memory once their source is uploaded. Uploaded quality is unaffected
+- **`/edit`** — published photos stay as they are until Save and are never re-watermarked; *Re-apply logo placement to published photos* re-processes them from their clean originals when available, using the source path recorded for each upload (file names only pair up as a fallback for older photos). Leaving without saving discards the session's uploads
 - **Catalog contributors** — same flow, writing only to the private `jade-employee-drafts` bucket with no separate originals copy (unchanged rules)
 - **Cleanup** — `/api/cron/cleanup-image-uploads` (daily) expires sessions untouched for `IMAGE_UPLOAD_SESSION_TTL_HOURS` (default 72) and deletes their files. Nothing is ever deleted while a product, product option, pending partner edit or employee submission references it (`image_path_is_referenced()`), and finalized images are never touched
 - **Security** — tracking table `product_image_uploads` (migration 138) has RLS on with no policies (service role only); the browser only ever receives single-use signed upload URLs, and each session is bound to the account that created it
@@ -743,7 +744,8 @@ jade-shop/
 │   ├── collection-email.ts             # Collection drop email HTML rendering
 │   ├── claude.ts
 │   ├── watermark.ts                    # Sharp pipeline; listing-level logo placement
-│   ├── product-images/                 # Background uploads: queue, crop worker, IndexedDB drafts, server lib
+│   ├── product-images/                 # Background uploads: queue, crop worker, thumbnails, IndexedDB drafts, server lib
+│   ├── listing-drafts/                 # Unsaved /add listings shared across devices: client + server
 │   ├── coupon-status.ts                # Effective coupon status, expiry math, email eligibility (pure)
 │   ├── coupon-lifecycle.ts             # Coupon email send/track, audited expiration changes
 │   ├── storage.ts
@@ -765,7 +767,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_140.sql
+│   └── migration_001.sql → migration_141.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -906,8 +908,9 @@ Page renders (RSC) → resolveImageUrl("wm/abc123.jpg")
 | `/api/validate-discount` | POST | — | Preview discount (read-only); returns amount + message |
 | `/api/unsubscribe` | GET | — | Soft-delete subscriber by token (`?token=<uuid>`) |
 | `/api/upload-image` | POST | `admin_session` cookie | Legacy single-request watermark + upload (kept for older open tabs; the product forms now use `/api/product-images`) |
-| `/api/product-images` | POST | admin / partner / contributor session | Background uploads: `slot` (signed upload URL), `raw-done`, `process` (watermark a session source with a logo placement), `remove`, `discard` (whole session) |
-| `/api/product-images?session=<id>` | GET | admin / partner / contributor session | The caller's upload rows for a session (draft recovery) |
+| `/api/product-images` | POST | admin / partner / contributor session | Background uploads: `slot` (signed upload URL), `raw-done`, `process` (watermark a session source with a logo placement), `remove`, `discard` (whole session), `clean-sources` (look up the clean original behind published photos) |
+| `/api/product-images?session=<id>` | GET | admin / partner / contributor session | The caller's upload rows for a session (draft recovery); `&raw=1` returns short-lived signed URLs for the untouched originals |
+| `/api/listing-drafts` | GET / PUT / DELETE | admin / partner / contributor session | List (`?key=add` or `employee-add`), save, or close unsaved listings; each login only sees its own |
 | `/api/cron/cleanup-image-uploads` | GET | `CRON_SECRET` bearer | Expire abandoned upload sessions and delete their unreferenced files |
 | `/api/create-upload-url` | POST | `admin_session` cookie | Signed URL for direct video upload |
 | `/api/generate-product-copy` | POST | session cookie | Claude vision → title, description, blemishes, facts; token-gated for partners |
@@ -1147,6 +1150,7 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 138 | Background image uploads — `product_image_uploads` tracking table (session, revision, crop, logo placement, status, storage paths; RLS on, service role only) and `image_path_is_referenced()` used before any file delete. Additive only |
 | 139 | Checkout simplification & pricing engine: pricing buffers + 25,200 VND default on `accounting_settings` (only an untouched 25,000 default is updated); product cost/currency/rate/pricing-version columns; `order_items.unit_cost_cents`/`cost_basis`; order review flags, authorization deadline source, checkout flow, `resources_released_at`; `checkout_holds` + `claim_checkout_holds()`; `stripe_webhook_events`. Additive only, no backfill, rollback block included |
 | 140 | 10% pricing buffer & base selling prices: `accounting_settings.pricing_contingency_buffer_pct` (1%); product/option base price, source, buffer breakdown, rounding adjustment and migration markers; `order_items` pricing snapshot (retail, base, basis, discount, actual and adjusted merchandise); `product_price_migration_runs` / `_items` log; `legacy_price_migration_blocker()`, `apply_legacy_price_migration()`, `rollback_legacy_price_migration()` (service role only). Additive, changes no price |
+| 141 | Cross-device listing drafts — `listing_drafts` (one row per unsaved listing session: owner, device label, form snapshot, status open / discarded / finalized; RLS on, service role only). Additive only |
 ---
 
 ## Local Development
