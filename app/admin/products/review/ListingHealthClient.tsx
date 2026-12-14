@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { btnPrimary, btnSecondary, fmtDate, inputCls, Pill } from "@/app/inventory-investments/_components/ui";
 import { PRODUCTCARD_CATEGORIES, getCategoryLabel } from "@/app/products/categories";
+import { bulkUpdateQuickShip } from "@/app/edit/bulk-actions";
 import { productMicroUrl } from "@/lib/storage";
 import { productSlug } from "@/lib/slug";
 import {
@@ -91,6 +92,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
   const [allMatching, setAllMatching] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [history, setHistory] = useState<{ id: string; name: string } | null>(null);
+  const [fixing, setFixing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
 
@@ -161,6 +163,19 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
     setAllMatching(false);
     setSelected((s) => { const n = new Set(s); rows.forEach((r) => (pageSelected ? n.delete(r.id) : n.add(r.id))); return n; });
   }
+  /** Settle a Ship Now / sourced mismatch. Sets both fields; price, dates and orders stay as they are. */
+  async function setFulfillment(ids: string[], shipNow: boolean) {
+    const n = `${ids.length} ${ids.length === 1 ? "piece" : "pieces"}`;
+    if (!window.confirm(shipNow
+      ? `Set ${n} to Ship Now? Customers will see fast shipping. Only do this for pieces you have in hand.`
+      : `Set ${n} to Sourced? The Ship Now label comes off the store, and availability reviews start.`)) return;
+    setFixing(true);
+    setError(null);
+    const r = await bulkUpdateQuickShip(ids, shipNow).catch(() => ({ error: "Couldn't update the fulfillment type." }));
+    setFixing(false);
+    if (r.error) setError(r.error);
+    else finished({ done: ids.length, alreadyDone: 0, skipped: [], failed: [] });
+  }
   function bulk(action: LifecycleAction) {
     setPending({
       action,
@@ -202,7 +217,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
       {metrics.fulfillment_conflict > 0 && (
         <p className="mb-6 text-sm text-amber-700 dark:text-amber-400">
           {metrics.fulfillment_conflict} {metrics.fulfillment_conflict === 1 ? "piece is" : "pieces are"} marked Ship Now in one place and sourced in another. They&apos;re treated as Ship Now, so they skip review.{" "}
-          <button type="button" className="underline" onClick={() => open("conflict")}>Check them</button>
+          <button type="button" className="underline" onClick={() => open("conflict")}>Fix them</button>
         </p>
       )}
 
@@ -252,11 +267,14 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
         ) : (
           <>
             <span className="font-medium text-gray-900 dark:text-gray-100">{count.toLocaleString()} selected</span>
-            {!allMatching && pageSelected && total > rows.length && (
+            {!allMatching && pageSelected && total > rows.length && filter.view !== "conflict" && (
               <button type="button" className="text-emerald-600 dark:text-emerald-400 hover:underline" onClick={() => setAllMatching(true)}>Select all {total.toLocaleString()} matching</button>
             )}
             <button type="button" className="mr-2 text-gray-500 hover:underline" onClick={clearSelection}>Clear</button>
-            {(filter.view === "exempt" ? (["confirm", "unexempt", "mark_sold", "delist"] as LifecycleAction[]) : filter.view === "ship_now" ? (["refresh", "delist"] as LifecycleAction[]) : BULK[tab]).map((a, i) => (
+            {filter.view === "conflict" && ([true, false] as const).map((shipNow) => (
+              <button key={String(shipNow)} type="button" disabled={fixing} className={shipNow ? btnPrimary.replace("py-2", "py-1.5") : btnSecondary} onClick={() => setFulfillment([...selected], shipNow)}>{shipNow ? "Set to Ship Now" : "Set to Sourced"}</button>
+            ))}
+            {(filter.view === "conflict" ? [] : filter.view === "exempt" ? (["confirm", "unexempt", "mark_sold", "delist"] as LifecycleAction[]) : filter.view === "ship_now" ? (["refresh", "delist"] as LifecycleAction[]) : BULK[tab]).map((a, i) => (
               <button key={a} type="button" className={i === 0 ? btnPrimary.replace("py-2", "py-1.5") : btnSecondary} onClick={() => bulk(a)}>{ACTION_LABEL[a]}</button>
             ))}
           </>
@@ -292,7 +310,13 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
                       <div className="min-w-0 max-w-72">
                         <Link href={`/products/${productSlug(r)}`} target="_blank" prefetch={false} className="line-clamp-2 font-medium text-gray-900 dark:text-gray-100 hover:text-emerald-700 dark:hover:text-emerald-400">{r.name}</Link>
                         <p className="text-xs text-gray-400">{getCategoryLabel(r.category)} · {r.sku ?? r.public_id} · {r.fulfillment === "ship_now" ? "Ship Now" : "Sourced"}</p>
-                        {r.fulfillment_conflict && <p className="text-xs text-amber-600 dark:text-amber-400">Fulfillment type doesn&apos;t match</p>}
+                        {r.fulfillment_conflict && (
+                          <p className="text-xs text-amber-600 dark:text-amber-400">
+                            The store shows {r.quick_ship ? "Ship Now" : "standard shipping"}, but it was added as {r.quick_ship ? "sourced" : "in stock"}.{" "}
+                            <button type="button" disabled={fixing} className="underline" onClick={() => setFulfillment([r.id], true)}>Set to Ship Now</button>{" · "}
+                            <button type="button" disabled={fixing} className="underline" onClick={() => setFulfillment([r.id], false)}>Set to Sourced</button>
+                          </p>
+                        )}
                       </div>
                     </div>
                   </td>

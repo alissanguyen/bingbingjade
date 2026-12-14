@@ -1843,7 +1843,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
             {!isApprovedUser && (
               <div>
                 <label className={labelClass}>Inventory Type</label>
-                <select value={inventoryType} onChange={(e) => setInventoryType(e.target.value as typeof inventoryType)} className={inputClass}>
+                <select value={inventoryType} onChange={(e) => { const v = e.target.value as typeof inventoryType; setInventoryType(v); if (v) setIsQuickShip(v === "available_now"); }} className={inputClass}>
                   <option value="">— Not specified —</option>
                   <option value="available_now">Available Now</option>
                   <option value="sourced_for_you">Sourced for You</option>
@@ -2195,7 +2195,7 @@ export function ProductForm({ vendors, mode = "admin", sku: initialSku, onEmploy
           {/* Quick Ship */}
           <button
             type="button"
-            onClick={() => setIsQuickShip((v) => !v)}
+            onClick={() => { const next = !isQuickShip; setIsQuickShip(next); setInventoryType(next ? "available_now" : "sourced_for_you"); }}
             className="flex items-center gap-3 group"
           >
             <div className={`relative w-10 h-6 rounded-full transition-colors ${isQuickShip ? "bg-sky-500" : "bg-gray-200 dark:bg-gray-700"}`}>

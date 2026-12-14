@@ -1,3 +1,4 @@
+import { fulfillmentColumns } from "@/lib/listings/types";
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -50,7 +51,7 @@ export async function PATCH(
       ]);
       const { error } = await supabaseAdmin
         .from("products")
-        .update({ ...fields, pending_approval: false, pending_data: null })
+        .update({ ...fields, ...(typeof fields.quick_ship === "boolean" ? fulfillmentColumns(fields.quick_ship) : {}), pending_approval: false, pending_data: null })
         .eq("id", id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 

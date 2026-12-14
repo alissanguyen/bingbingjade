@@ -364,6 +364,7 @@ Keeps the catalog honest. Sourced For You pieces belong to suppliers and can sel
 - **Protection** — reserved, deposit held, claimed in a livestream, in checkout, payment authorized or on an active order: can't be delisted or marked sold. Checked in the database under a row lock
 - **Delisted ≠ sold ≠ archived** — delisting clears `is_published` and records why in `product_listing_state`. The URL stays and says the piece is unavailable (noindex, no price or cart). Both checkouts refuse it, including stale carts. No revenue, cost or order is touched. A sale through the shop is still recorded as an order
 - **Inventory refresh tab** — Ship Now pieces that haven't been moved up in 90 days. Refreshing sets `renewed_at` (catalog order) and changes no original date
+- **Fulfillment mismatch** — `quick_ship` decides what customers see; `inventory_type` is an older copy. The "Check fulfillment type" view sets both at once, and the add form, edit form and bulk Ship Now toggle keep them in step
 - **Settings** — review interval, refresh interval, premium threshold, and optional intervals by regular price (off by default)
 - **AI summary** — optional and on demand; explains counts computed by the database, and sentences with any other number are dropped. It can't take actions
 - **History** — every action in `product_lifecycle_events` (append-only)
