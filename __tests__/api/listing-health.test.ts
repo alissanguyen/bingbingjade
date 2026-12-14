@@ -16,7 +16,7 @@ import { GET as getSettings, PUT as putSettings } from "@/app/api/admin/listing-
 import { GET as history } from "@/app/api/admin/listing-health/history/route";
 import { GET as aiGet, POST as aiPost } from "@/app/api/admin/listing-health/ai/route";
 import { GET as archiveCron } from "@/app/api/cron/auto-archive-products/route";
-import { bulkDelete, bulkUpdatePublished } from "@/app/edit/bulk-actions";
+import { bulkDelete, bulkUpdatePublished, bulkUpdateQuickShip } from "@/app/edit/bulk-actions";
 import { deleteProduct } from "@/app/edit/[id]/actions";
 import { claimCheckoutHolds } from "@/lib/checkout/holds";
 
@@ -31,6 +31,7 @@ describe("authorization", () => {
     for (const r of await Promise.all([list(req()), action(req({})), getSettings(), putSettings(put), history(req()), aiGet(), aiPost(req({}))])) expect(r.status).toBe(401);
     expect(await bulkDelete(["a"])).toHaveProperty("error");
     expect(await bulkUpdatePublished(["a"], true)).toHaveProperty("error");
+    expect(await bulkUpdateQuickShip(["a"], true)).toHaveProperty("error");
     expect(await deleteProduct("a")).toEqual({ error: "Unauthorized" });
     expect(rpc).not.toHaveBeenCalled();
     expect(from).not.toHaveBeenCalled();
@@ -44,6 +45,15 @@ it("turns a failed database call into a plain message without internals", async 
   const r = await list(req());
   expect(r.status).toBe(500);
   expect(JSON.stringify(await r.json())).not.toContain("secret_table");
+});
+
+it("keeps Ship Now and inventory type in step", async () => {
+  session.mockResolvedValue({ type: "admin" });
+  const update = vi.fn(() => ({ in: () => Promise.resolve({ error: null, count: 1 }) }));
+  from.mockReturnValue({ update });
+  await bulkUpdateQuickShip(["a"], true);
+  await bulkUpdateQuickShip(["a"], false);
+  expect(update.mock.calls).toEqual([[{ quick_ship: true, inventory_type: "available_now" }], [{ quick_ship: false, inventory_type: "sourced_for_you" }]]);
 });
 
 it("no longer archives anything on a timer", async () => {

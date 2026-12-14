@@ -1,8 +1,10 @@
 "use server";
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { fulfillmentColumns } from "@/lib/listings/types";
+import { REVIEW_COUNT_TAG } from "@/lib/listings/review-count";
 import { publishErrorMessage } from "@/lib/listings/visibility";
 
 /** Server actions are public endpoints: the page being admin-only is not enough. */
@@ -57,11 +59,12 @@ export async function bulkUpdateQuickShip(
 
   const { error, count } = await supabaseAdmin
     .from("products")
-    .update({ quick_ship })
+    .update(fulfillmentColumns(quick_ship))
     .in("id", ids);
 
   if (error) return { error: error.message };
 
+  revalidateTag(REVIEW_COUNT_TAG, { expire: 0 });
   revalidatePath("/edit");
   revalidatePath("/products");
   revalidatePath("/products-admin");

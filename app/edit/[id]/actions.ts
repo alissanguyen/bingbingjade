@@ -8,6 +8,7 @@ import { insertOptionsWithBase, loadSavedOptionBases, saveProductPricingColumns 
 import { optionBaseColumns, parseExplicitBase, resolveBasePrices, savedBasePricesFrom } from "@/lib/pricing/base-price";
 import type { PricingBuffers } from "@/lib/pricing/engine";
 import { toStoragePath } from "@/lib/storage";
+import { fulfillmentColumns } from "@/lib/listings/types";
 import { publishErrorMessage } from "@/lib/listings/visibility";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
@@ -276,7 +277,7 @@ export async function updateProduct(
       is_featured: formData.get("is_featured") === "true",
       // Admin: respect the published toggle. Non-admin path is handled above and never reaches here.
       is_published: adminUser ? formData.get("is_published") === "true" : false,
-      quick_ship: formData.get("quick_ship") === "true",
+      ...fulfillmentColumns(formData.get("quick_ship") === "true"),
       is_clearance: formData.get("is_clearance") === "true",
       status: productStatus,
       images: imageUrls,

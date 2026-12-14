@@ -75,6 +75,14 @@ export const REASON_LABEL: Record<string, string> = {
 };
 export const reasonLabel = (code: string) => REASON_LABEL[code] ?? code;
 
+/**
+ * Ship Now lives in products.quick_ship. inventory_type is an older copy of
+ * the same fact, so whoever writes one writes both and they can't disagree.
+ */
+export const fulfillmentColumns = (shipNow: boolean) => ({
+  quick_ship: shipNow, inventory_type: shipNow ? "available_now" : "sourced_for_you",
+});
+
 export interface HealthFilter {
   view: HealthView;
   category?: string;
@@ -89,7 +97,7 @@ export interface HealthFilter {
 export interface HealthRow {
   id: string; public_id: string; slug: string; sku: string | null; name: string; category: string; image: string | null;
   status: string; is_published: boolean; lifecycle: "listed" | "delisted" | "draft" | "archived" | "sold";
-  fulfillment: "ship_now" | "sourced"; fulfillment_conflict: boolean; inventory_type: string | null;
+  fulfillment: "ship_now" | "sourced"; fulfillment_conflict: boolean; quick_ship: boolean; inventory_type: string | null;
   regular_price: number | null; sale_price: number | null; on_sale: boolean;
   listed_at: string; listed_at_estimated: boolean; listing_age_days: number; published_at: string | null;
   last_availability_confirmed_at: string | null; days_since_confirmed: number; review_due_at: string; review_interval_days: number;
