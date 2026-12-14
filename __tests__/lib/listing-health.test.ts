@@ -23,7 +23,7 @@ describe("input", () => {
   it("never widens a bulk selection when the filter is wrong", () => {
     expect(() => parseAction({ action: "delist", selection: { mode: "filter", filter: { view: "nope" } } })).toThrow(BadRequestError);
     expect(() => parseAction({ action: "delist", selection: { mode: "ids", ids: [] } })).toThrow(BadRequestError);
-    expect(() => parseAction({ action: "mark_sold", selection: { mode: "ids", ids: [uuid(1)] } })).toThrow(BadRequestError);
+    expect(() => parseAction({ action: "change_price", selection: { mode: "ids", ids: [uuid(1)] } })).toThrow(BadRequestError);
   });
   it("needs a future snooze date", () => {
     const sel = { mode: "ids", ids: [uuid(1)] };
@@ -57,6 +57,14 @@ describe("runAction", () => {
     expect(r).toMatchObject({ done: 248, skipped: [{ reason: "in_checkout", count: 2 }] });
     expect(r.failed).toHaveLength(200);
     expect(revalidatePath).toHaveBeenCalledWith("/products");
+  });
+  it("refreshes the storefront after marking pieces sold", async () => {
+    vi.mocked(revalidatePath).mockClear();
+    rpc.mockImplementation((fn: string) => Promise.resolve({ data: fn === "listing_lifecycle_preview" ? { selected: 1, eligible: 1, blocked: {}, ids: [uuid(1)] } : [{ id: uuid(1), result: "done" }], error: null }));
+    const { action, selection, params } = parseAction({ action: "mark_sold", selection: { mode: "ids", ids: [uuid(1)] }, params: { note: " supplier sold it " } });
+    expect(await runAction(action, selection, params, { operationId: op, actor: "admin", expected: 1 })).toMatchObject({ done: 1 });
+    expect(rpc).toHaveBeenLastCalledWith("listing_lifecycle_apply", expect.objectContaining({ p_action: "mark_sold", p_params: { note: "supplier sold it" } }));
+    expect(revalidatePath).toHaveBeenCalledWith("/products/[slug]", "page");
   });
   it("refuses a filter selection that grew after the admin confirmed it", async () => {
     rpc.mockResolvedValue({ data: { selected: 3, eligible: 3, blocked: {}, ids: [uuid(1), uuid(2), uuid(3)] }, error: null });

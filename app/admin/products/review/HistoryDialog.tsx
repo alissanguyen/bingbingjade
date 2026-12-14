@@ -8,7 +8,7 @@ interface Event { id: string; action: string; reason: string | null; note: strin
 
 const LABEL: Record<string, string> = {
   confirm: "Availability confirmed", delist: "Delisted", relist: "Relisted", snooze: "Review snoozed", exempt: "Exempted from review",
-  unexempt: "Exemption removed", refresh: "Placement refreshed", snooze_refresh: "Refresh reminder snoozed",
+  unexempt: "Exemption removed", refresh: "Placement refreshed", snooze_refresh: "Refresh reminder snoozed", mark_sold: "Marked sold",
 };
 
 export function HistoryDialog({ productId, name, onClose }: { productId: string; name: string; onClose: () => void }) {

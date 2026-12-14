@@ -9,6 +9,7 @@ export interface PendingAction { action: LifecycleAction; selection: Selection; 
 const COPY: Record<LifecycleAction, { title: string; verb: string; explain: string }> = {
   confirm: { title: "Confirm availability", verb: "Confirm", explain: "Restarts the review clock from today. Prices, sales and details stay the same." },
   delist: { title: "Delist", verb: "Delist", explain: "Removes the listing from the storefront and blocks purchases. Nothing is deleted or marked sold, and you can relist it any time." },
+  mark_sold: { title: "Mark sold", verb: "Mark sold:", explain: "Marks the listing and every size on it as sold. It stays on the storefront as sold and can't be bought. No order or revenue is recorded." },
   relist: { title: "Relist", verb: "Relist", explain: "Puts the same listing back on the storefront at its original link." },
   snooze: { title: "Snooze review", verb: "Snooze", explain: "Hides it from the queue until the date you pick. This doesn't count as confirming availability." },
   exempt: { title: "Exempt from review", verb: "Exempt", explain: "It won't come up for review again until you remove the exemption." },
@@ -135,13 +136,16 @@ export function ActionDialog({ pending, onClose, onDone }: { pending: PendingAct
                 <span className="mt-1 block text-xs text-gray-400">If it sold through BingBing Jade, record the order instead so the revenue counts.</span>
               </label>
             )}
+            {action === "mark_sold" && (
+              <p className="text-xs text-gray-500 dark:text-gray-400">Use this when it really sold, such as through the supplier. If you just can&apos;t confirm it, delist it. If you sold it, record the order instead. To undo this, change the status and sizes on the Edit page.</p>
+            )}
             {action === "relist" && (
               <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 accent-emerald-600" />
                 I&apos;ve checked that {preview?.eligible === 1 ? "this piece is" : "these pieces are"} available.
               </label>
             )}
-            {(action === "delist" || action === "exempt") && (
+            {(action === "delist" || action === "exempt" || action === "mark_sold") && (
               <label className="block">
                 <span className={labelCls}>Note (optional, only admins see it)</span>
                 <textarea rows={2} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} />

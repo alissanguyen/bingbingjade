@@ -196,6 +196,6 @@ export async function runAction(
     }
   }
   out.skipped = [...skipped].map(([reason, count]) => ({ reason, count }));
-  if (out.done > 0 && (action === "delist" || action === "relist" || action === "refresh")) revalidateStorefront();
+  if (out.done > 0 && (action === "delist" || action === "relist" || action === "refresh" || action === "mark_sold")) revalidateStorefront();
   return out;
 }
