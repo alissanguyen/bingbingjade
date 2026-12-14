@@ -22,7 +22,8 @@ export type HoldItem = { productId: string; optionId: string | null };
 
 export type ClaimResult =
   | { ok: true; priorSessionIds: string[]; enforced: boolean }
-  | { ok: false; conflictProductId: string | null };
+  /** unavailable: sold, delisted or archived in the moment before the hold (not someone else's checkout). */
+  | { ok: false; conflictProductId: string | null; unavailable?: boolean };
 
 const HOLD_REF_RE = /^[A-Za-z0-9_-]{16,80}$/;
 
@@ -41,6 +42,9 @@ export async function claimCheckoutHolds(holdRef: string, items: HoldItem[], exp
   const msg = error.message ?? "";
   const conflict = /CHECKOUT_HOLD_CONFLICT:([0-9a-f-]{36})/i.exec(msg);
   if (conflict || msg.includes("CHECKOUT_HOLD_CONFLICT")) return { ok: false, conflictProductId: conflict?.[1] ?? null };
+
+  const gone = /PRODUCT_UNAVAILABLE:([0-9a-f-]{36})/i.exec(msg);
+  if (gone) return { ok: false, conflictProductId: gone[1], unavailable: true };
 
   const missingFn = (error as { code?: string }).code === "PGRST202" || /could not find the function/i.test(msg);
   if (missingFn) {

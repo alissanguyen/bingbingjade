@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
-import { productMicroUrl } from "@/lib/storage";
+import { productMicroUrl, resolveImageUrl } from "@/lib/storage";
 
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams.get("q")?.trim() ?? "";
@@ -8,20 +8,14 @@ export async function GET(req: NextRequest) {
 
   const { data } = await supabase
     .from("products")
-    .select("id, name, slug, public_id, category, price_display_usd, sale_price_usd, show_price, status, images, renewed_at, created_at")
+    .select("id, name, slug, public_id, category, price_display_usd, sale_price_usd, show_price, status, images")
     .eq("is_published", true)
+    .neq("status", "archived")
     .ilike("name", `%${q}%`)
-    .order("created_at", { ascending: false })
+    .order("effective_date", { ascending: false }) // COALESCE(renewed_at, created_at), same as the collection page
     .limit(6);
 
-  const rows = (data ?? []);
-  rows.sort((a, b) => {
-    const da = new Date((a.renewed_at ?? a.created_at) as string).getTime();
-    const db = new Date((b.renewed_at ?? b.created_at) as string).getTime();
-    return db - da;
-  });
-
-  const results = rows.map((p) => {
+  const results = await Promise.all((data ?? []).map(async (p) => {
     const rawImage = Array.isArray(p.images) ? (p.images[0] ?? null) : null;
     const image = rawImage ? productMicroUrl(rawImage) : null;
     return {
@@ -33,8 +27,15 @@ export async function GET(req: NextRequest) {
       image,
       onSale: p.status === "on_sale",
       sold: p.status === "sold",
+      // For the contact form's product picker.
+      publicId: p.public_id,
+      slugPrefix: p.slug,
+      status: p.status,
+      listPrice: p.show_price ? p.price_display_usd : null,
+      salePrice: p.show_price ? p.sale_price_usd : null,
+      fullImage: rawImage ? await resolveImageUrl(rawImage) : null,
     };
-  });
+  }));
 
   return NextResponse.json({ results });
 }

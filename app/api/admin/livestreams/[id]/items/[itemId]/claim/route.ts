@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { isDelisted } from "@/lib/listings/visibility";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
@@ -46,6 +47,9 @@ export async function POST(
   if (itemErr || !item) return NextResponse.json({ error: "Item not found" }, { status: 404 });
   if (item.status !== "available")
     return NextResponse.json({ error: `Item is already ${item.status}` }, { status: 409 });
+
+  if (item.product_id && (await isDelisted(item.product_id)))
+    return NextResponse.json({ error: "This piece is delisted. Relist it in Listing Health before sending a checkout link." }, { status: 409 });
 
   const finalPrice = checkout_price ?? item.price;
   if (!finalPrice || finalPrice <= 0)

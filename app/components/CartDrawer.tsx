@@ -39,7 +39,7 @@ export function CartDrawer() {
       const [{ data: products }, { data: options }, eventPriceData] = await Promise.all([
         supabase
           .from("products")
-          .select("id, status, quick_ship, name, price_display_usd, sale_price_usd")
+          .select("id, status, is_published, quick_ship, name, price_display_usd, sale_price_usd")
           .in("id", productIds),
         optionIds.length > 0
           ? supabase.from("product_options").select("id, status, price_usd, label").in("id", optionIds)
@@ -51,7 +51,7 @@ export function CartDrawer() {
 
       const eventPrices: Record<string, EventEntry> = eventPriceData ?? {};
 
-      type ProductRow = { id: string; status: string; quick_ship: boolean; name: string; price_display_usd: number | null; sale_price_usd: number | null };
+      type ProductRow = { id: string; status: string; is_published: boolean; quick_ship: boolean; name: string; price_display_usd: number | null; sale_price_usd: number | null };
       type OptionRow = { id: string; status: string; price_usd: number | null; label: string | null };
 
       const productMap = new Map<string, ProductRow>(products?.map((p: ProductRow) => [p.id, p]) ?? []);
@@ -70,8 +70,9 @@ export function CartDrawer() {
         const key = `${item.productId}-${item.optionId}`;
         const product = productMap.get(item.productId);
 
-        // Product deleted, drafted, or archived → silently remove from cart, no notification
-        if (!product || product.status === "draft" || product.status === "archived") {
+        // Product deleted, drafted, delisted, or archived → silently remove from cart, no notification
+        const unpublished = product && !product.is_published && process.env.NODE_ENV !== "development";
+        if (!product || unpublished || product.status === "archived") {
           silentRemoveKeys.add(key);
           changed = true;
           continue;

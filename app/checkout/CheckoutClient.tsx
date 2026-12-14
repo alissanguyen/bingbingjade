@@ -141,13 +141,15 @@ export function CheckoutClient() {
       const optionIds = items.map((i) => i.optionId).filter((id): id is string => id !== null);
 
       const [{ data: products }, { data: options }] = await Promise.all([
-        supabase.from("products").select("id, status, quick_ship").in("id", productIds),
+        supabase.from("products").select("id, status, is_published, quick_ship").in("id", productIds),
         optionIds.length > 0
           ? supabase.from("product_options").select("id, status").in("id", optionIds)
           : Promise.resolve({ data: [] }),
       ]);
 
-      const productStatus = new Map(products?.map((p: { id: string; status: string; quick_ship: boolean }) => [p.id, p.status]) ?? []);
+      // Delisted or archived pieces can't be bought either; treat them like sold ones.
+      const productStatus = new Map(products?.map((p: { id: string; status: string; is_published: boolean }) =>
+        [p.id, p.status === "archived" || (!p.is_published && process.env.NODE_ENV !== "development") ? "sold" : p.status]) ?? []);
       setQuickShipIds(new Set(products?.filter((p: { id: string; status: string; quick_ship: boolean }) => p.quick_ship).map((p: { id: string; status: string; quick_ship: boolean }) => p.id) ?? []));
       const optionStatus = new Map((options ?? []).map((o: { id: string; status: string }) => [o.id, o.status]));
 
@@ -156,7 +158,7 @@ export function CheckoutClient() {
       for (const item of items) {
         const key = `${item.productId}-${item.optionId}`;
         if (item.optionId !== null) {
-          if (optionStatus.get(item.optionId) === "sold") {
+          if (optionStatus.get(item.optionId) === "sold" || (optionStatus.has(item.optionId) && productStatus.get(item.productId) === "sold")) {
             sold.add(key);
           } else if (!optionStatus.has(item.optionId)) {
             if (productStatus.get(item.productId) === "sold") sold.add(key);

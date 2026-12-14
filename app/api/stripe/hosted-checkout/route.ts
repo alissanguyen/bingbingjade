@@ -196,6 +196,7 @@ export async function POST(req: NextRequest) {
   }
   if (!holdClaim.ok) {
     const name = lines.find((l) => l.item.productId === holdClaim.conflictProductId)?.displayLabel ?? "A piece in your cart";
+    if (holdClaim.unavailable) return json({ error: `${name} is currently unavailable for purchase.` }, 409);
     return json({ error: `${name} is currently in another customer's checkout. Please try again in about 30 minutes.`, heldProductId: holdClaim.conflictProductId }, 409);
   }
   // One open Checkout Session per piece: expire this browser's earlier sessions.

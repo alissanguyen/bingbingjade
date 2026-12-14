@@ -27,7 +27,7 @@ export class AnalysisInProgressError extends Error {}
 export class RateLimitedError extends Error {}
 
 export interface AnalysisScope {
-  kind: Exclude<AnalysisKind, "question">;
+  kind: Exclude<AnalysisKind, "question" | "listing_health">;
   /** 'portfolio' | 'batch:<id>' | 'item:<id>' | 'trip:<id>' */
   scope: string;
   period: PeriodSpec;

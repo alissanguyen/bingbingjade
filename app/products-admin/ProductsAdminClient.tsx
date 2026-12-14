@@ -501,6 +501,7 @@ export function ProductsAdminClient({
               <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-900/60">
                 <input
                   type="checkbox"
+                  hidden={!isAdmin} // partner edits go through approval
                   checked={allFilteredSelected}
                   onChange={toggleAll}
                   className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-gray-300 dark:border-gray-600"
@@ -530,6 +531,7 @@ export function ProductsAdminClient({
                       {/* Checkbox */}
                       <input
                         type="checkbox"
+                        hidden={!isAdmin} // partner edits go through approval
                         checked={isChecked}
                         onChange={() => toggleSelect(p.id)}
                         className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-gray-300 dark:border-gray-600 shrink-0"

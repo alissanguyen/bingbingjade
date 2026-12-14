@@ -55,9 +55,12 @@ function DropdownMenu({ label, links }: { label: string; links: { href: string; 
 export function AdminBar({
   showUsersLink = true,
   profileHref,
+  reviewCount = null,
 }: {
   showUsersLink?: boolean;
   profileHref?: string;
+  /** Listings that need an availability review; null when unknown. */
+  reviewCount?: number | null;
 }) {
   const [revalidating, setRevalidating] = useState(false);
   const [revalidateMsg, setRevalidateMsg] = useState<string | null>(null);
@@ -79,6 +82,7 @@ export function AdminBar({
 
   const productsRelatedLinks = [
     { href: "/products-admin", label: "Products" },
+    ...(showUsersLink ? [{ href: "/admin/products/review", label: reviewCount ? `Listing Health (${reviewCount})` : "Listing Health" }] : []),
     { href: "/add", label: "Add Product" },
     { href: "/collections-admin", label: "Collections" },
     { href: "/sourcing-admin", label: "Sourcing" },
@@ -143,6 +147,15 @@ export function AdminBar({
 
             {/* Group 1 — Products (dropdown) */}
             <DropdownMenu label="Products Related" links={productsRelatedLinks} />
+            {!!reviewCount && (
+              <a
+                href="/admin/products/review"
+                title={`${reviewCount} listings need an availability review`}
+                className="-ml-1 rounded-full bg-amber-100 dark:bg-amber-900/40 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/70 transition-colors"
+              >
+                {reviewCount} to review
+              </a>
+            )}
 
             <span className="w-px h-4 bg-gray-200 dark:bg-gray-700 shrink-0" />
 
