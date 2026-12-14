@@ -140,6 +140,8 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - **Recipient tax ID, masked by default** — orders shipped to a customs-required country show only the last 4 characters; a "Reveal" button decrypts server-side on demand and writes an audit row (`tax_id_reveals` — who, when, which order) every time
 - **Accounting dashboard** (`/accounting-admin`) — financial reporting page with:
   - **KPI cards** — Total Collected (all payments including shipping/fees/tax), Item Revenue (jade product prices only), COGS, and Gross Profit with margin %
+  - **Pending Revenue** — orders authorized but not captured yet (`capture_status = 'authorized'`), kept out of every collected total
+  - **COGS (Estimate)** — rough figure from each product's imported price (`lib/estimated-cogs.ts`), with a count of pieces that have one. Admin-only, this page only, never stored; not used for taxes or Full Detailed Accounting
   - **Pure SVG bar chart** — no chart library dependencies; dual-series (emerald for revenue, rose for COGS) with year filter; overflow-scroll on mobile
   - **Annual summary table** — Total Collected / Item Revenue / COGS / Gross Profit / Margin % per year
   - **By payment source breakdown** — horizontal progress bars showing revenue split across Stripe, PayPal, Cash, Zelle, Wire, Manual
