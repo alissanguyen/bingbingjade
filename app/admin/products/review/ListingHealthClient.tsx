@@ -92,6 +92,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
   const [allMatching, setAllMatching] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [history, setHistory] = useState<{ id: string; name: string } | null>(null);
+  const [stale, setStale] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
@@ -105,7 +106,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
     setLoading(true);
     fetch(`/api/admin/listing-health?${query}`, { signal: ctrl.signal })
       .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error); return d; })
-      .then((d) => { setData(d); setError(null); setLoading(false); })
+      .then(({ metrics: totals, ...d }) => { setData(d); if (totals) setMetrics(totals); setStale(!totals); setError(null); setLoading(false); })
       .catch((e: Error) => { if (e.name !== "AbortError") { setError(e.message || "Couldn't load listings."); setLoading(false); } });
     return () => ctrl.abort();
   }, [query, reload]);
@@ -124,6 +125,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
   const open = useCallback((view: HealthView, extra: Partial<HealthFilter> = {}) => {
     setSearch("");
     change({ category: undefined, vendor_id: undefined, min_price: undefined, max_price: undefined, on_sale: undefined, premium: undefined, q: undefined, ...extra, view });
+    setReload((x) => x + 1); // clicking the same card again still refreshes it
     tableRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [change]);
 
@@ -134,9 +136,14 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
     return () => clearTimeout(t);
   }, [search, filter.q, change]);
 
-  const refreshMetrics = useCallback(() => {
-    fetch("/api/admin/listing-health?metrics=1").then(async (r) => { if (r.ok) setMetrics(await r.json()); }).catch(() => {});
-  }, []);
+  // Coming back to this tab picks up work done in another one, unless you're mid-selection.
+  const idle = selected.size === 0 && !pending;
+  useEffect(() => {
+    if (!idle) return;
+    const onFocus = () => setReload((x) => x + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [idle]);
 
   const closeDialog = useCallback(() => setPending(null), []);
   const finished = useCallback((r: ActionResult) => {
@@ -146,8 +153,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
     clearSelection();
     setPage(1);
     setReload((x) => x + 1);
-    refreshMetrics();
-  }, [clearSelection, refreshMetrics]);
+  }, [clearSelection]);
 
   const rows = data?.rows ?? [];
   const total = data?.total ?? 0;
@@ -214,6 +220,8 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
         ))}
       </div>
 
+      {stale && <p role="alert" className="mb-6 text-sm text-amber-700 dark:text-amber-400">The totals above couldn&apos;t be updated and may be old. <button type="button" className="underline" onClick={() => setReload((x) => x + 1)}>Try again</button></p>}
+
       {metrics.fulfillment_conflict > 0 && (
         <p className="mb-6 text-sm text-amber-700 dark:text-amber-400">
           {metrics.fulfillment_conflict} {metrics.fulfillment_conflict === 1 ? "piece is" : "pieces are"} marked Ship Now in one place and sourced in another. They&apos;re treated as Ship Now, so they skip review.{" "}
@@ -222,7 +230,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
       )}
 
       <AiSummary onOpen={open} />
-      {showSettings && <SettingsPanel settings={settings} onClose={() => setShowSettings(false)} onSaved={(s) => { setSettings(s); setShowSettings(false); setNotice("Settings saved."); setReload((x) => x + 1); refreshMetrics(); }} />}
+      {showSettings && <SettingsPanel settings={settings} onClose={() => setShowSettings(false)} onSaved={(s) => { setSettings(s); setShowSettings(false); setNotice("Settings saved."); setReload((x) => x + 1); }} />}
 
       <div ref={tableRef} className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 dark:border-gray-800 scroll-mt-4">
         <div role="tablist" className="flex gap-5">

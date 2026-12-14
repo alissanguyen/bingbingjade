@@ -56,6 +56,18 @@ it("keeps Ship Now and inventory type in step", async () => {
   expect(update.mock.calls).toEqual([[{ quick_ship: true, inventory_type: "available_now" }], [{ quick_ship: false, inventory_type: "sourced_for_you" }]]);
 });
 
+it("sends totals with every list, and still lists when only the totals fail", async () => {
+  session.mockResolvedValue({ type: "admin" });
+  let down = false;
+  rpc.mockImplementation((fn: string) => Promise.resolve(fn === "listing_health_metrics"
+    ? (down ? { data: null, error: { message: "timeout", code: "57014" } } : { data: { over_120: 12 }, error: null })
+    : { data: { total: 12, rows: [] }, error: null }));
+  expect(await (await list(req())).json()).toMatchObject({ total: 12, metrics: { over_120: 12 } });
+  down = true;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(await (await list(req())).json()).toMatchObject({ total: 12, metrics: null });
+});
+
 it("no longer archives anything on a timer", async () => {
   expect(await (await archiveCron()).json()).toEqual({ archived: 0, retired: true });
   expect(from).not.toHaveBeenCalled();
