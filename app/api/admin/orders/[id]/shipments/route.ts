@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { isShipNowOrder } from "@/lib/orders";
 import { eventTemplateFor } from "@/lib/shipment-event-templates";
 
 export async function POST(
@@ -23,7 +24,7 @@ export async function POST(
 
   const { data: order } = await supabaseAdmin
     .from("orders")
-    .select("id, order_number")
+    .select("id, order_number, order_items(inventory_type)")
     .eq("id", orderId)
     .single();
 
@@ -36,7 +37,8 @@ export async function POST(
 
   const suffix = `S${(count ?? 0) + 1}`;
   const shipmentNumber = order.order_number ? `${order.order_number}-${suffix}` : null;
-  const fulfillmentType = body.fulfillment_type ?? "sourced_for_you";
+  // Follow what the customer bought, so Ship Now orders get the Ship Now timeline.
+  const fulfillmentType = body.fulfillment_type ?? (isShipNowOrder(order.order_items ?? []) ? "available_now" : "sourced_for_you");
 
   const { data: shipment, error } = await supabaseAdmin
     .from("shipments")
