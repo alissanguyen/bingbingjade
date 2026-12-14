@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { getSupersededSourceOrderIds } from "@/lib/revenue";
+import { estimateCogs, type EstimateLine } from "@/lib/estimated-cogs";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +12,7 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [{ data: orders, error }, { data: refundCredits }] = await Promise.all([
+  const [{ data: orders, error }, { data: refundCredits }, { data: pending, error: pendingError }] = await Promise.all([
     supabaseAdmin
       .from("orders")
       .select(`
@@ -22,11 +23,12 @@ export async function GET() {
         order_status,
         source,
         created_at,
-        order_items(price_usd, quantity)
+        order_items(price_usd, quantity, unit_cost_cents, products(acquisition_cost_usd, imported_price_vnd))
       `)
       .neq("order_status", "order_cancelled")
       .neq("order_status", "order_refunded")
       .neq("status", "unpaid")
+      .or("capture_status.is.null,capture_status.neq.authorized") // counted as pending instead
       .not("amount_total", "is", null)
       .order("created_at", { ascending: true }),
     // Store credit issued in place of a monetary refund on an already-paid
@@ -40,10 +42,16 @@ export async function GET() {
       .select("source_order_id, original_amount_cents, remaining_amount_cents, reason, issued_at")
       .not("source_order_id", "is", null)
       .in("reason", ["canceled_order", "damaged_lost_package", "return", "claim_resolution", "exchange_credit"]),
+    // Placed and authorized, but not captured yet: no money has been collected.
+    supabaseAdmin
+      .from("orders")
+      .select("amount_total, authorized_amount")
+      .eq("capture_status", "authorized")
+      .not("order_status", "in", "(order_cancelled,order_refunded)"),
   ]);
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error || pendingError) {
+    return NextResponse.json({ error: (error ?? pendingError)!.message }, { status: 500 });
   }
 
   const rows = orders ?? [];
@@ -86,7 +94,8 @@ export async function GET() {
     return items.reduce((s, i) => s + (i.price_usd ?? 0) * (i.quantity ?? 1), 0);
   }
 
-  type Entry = { revenue: number; itemRevenue: number; inventoryExpense: number; profit: number };
+  type Entry = { revenue: number; itemRevenue: number; inventoryExpense: number; profit: number; estCogsCents: number; pieces: number; piecesWithoutCost: number };
+  const emptyEntry = (): Entry => ({ revenue: 0, itemRevenue: 0, inventoryExpense: 0, profit: 0, estCogsCents: 0, pieces: 0, piecesWithoutCost: 0 });
 
   const monthlyMap: Record<string, Entry> = {};
   const yearlyMap:  Record<string, Entry> = {};
@@ -105,13 +114,20 @@ export async function GET() {
     const year  = date.getFullYear().toString();
     const month = `${year}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
-    if (!monthlyMap[month]) monthlyMap[month] = { revenue: 0, itemRevenue: 0, inventoryExpense: 0, profit: 0 };
+    if (!monthlyMap[month]) monthlyMap[month] = emptyEntry();
     monthlyMap[month].revenue          += totalDollars;
     monthlyMap[month].itemRevenue      += itemRevenueDollars;
     monthlyMap[month].inventoryExpense += expenseDollars;
     monthlyMap[month].profit           += profitDollars;
+    // Same orders as item revenue: a replaced order's merchandise isn't counted twice.
+    if (!supersededOrderIds.has(o.id as string)) {
+      const est = estimateCogs((o.order_items ?? []) as unknown as EstimateLine[]);
+      monthlyMap[month].estCogsCents      += est.cents;
+      monthlyMap[month].pieces            += est.pieces;
+      monthlyMap[month].piecesWithoutCost += est.missing;
+    }
 
-    if (!yearlyMap[year]) yearlyMap[year] = { revenue: 0, itemRevenue: 0, inventoryExpense: 0, profit: 0 };
+    if (!yearlyMap[year]) yearlyMap[year] = emptyEntry();
     yearlyMap[year].revenue          += totalDollars;
     yearlyMap[year].itemRevenue      += itemRevenueDollars;
     yearlyMap[year].inventoryExpense += expenseDollars;
@@ -131,6 +147,9 @@ export async function GET() {
       itemRevenue:      round2(e.itemRevenue),
       inventoryExpense: round2(e.inventoryExpense),
       profit:           round2(e.profit),
+      estCogs:           e.estCogsCents / 100, // rough, this page only: see lib/estimated-cogs.ts
+      pieces:            e.pieces,
+      piecesWithoutCost: e.piecesWithoutCost,
     }));
 
   const yearly = Object.entries(yearlyMap)
@@ -168,6 +187,10 @@ export async function GET() {
     yearly,
     revenueAdjustments: round2(totalAdj), // store credit issued as a refund on a paid order — already netted out of revenue above
     bySource,
+    pending: {
+      count:  (pending ?? []).length,
+      amount: round2((pending ?? []).reduce((s, o) => s + Number(o.authorized_amount ?? o.amount_total ?? 0), 0) / 100),
+    },
     totalRevenue:          round2(totals.revenue),
     totalItemRevenue:      round2(totals.itemRevenue),
     totalInventoryExpense: round2(totals.inventoryExpense),
