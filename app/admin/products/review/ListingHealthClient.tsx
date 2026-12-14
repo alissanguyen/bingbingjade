@@ -30,10 +30,10 @@ const TAB_VIEWS: Record<Tab, HealthView[]> = {
 };
 const defaultSort = (v: HealthView): HealthSort => (tabOf(v) === "refresh" ? "refresh_overdue" : tabOf(v) === "delisted" ? "recently_delisted" : "most_overdue");
 const ACTION_LABEL: Record<LifecycleAction, string> = {
-  confirm: "Confirm available", delist: "Delist", relist: "Relist", snooze: "Snooze", exempt: "Exempt", unexempt: "Remove exemption", refresh: "Refresh placement", snooze_refresh: "Snooze",
+  confirm: "Confirm available", delist: "Delist", relist: "Relist", snooze: "Snooze", exempt: "Exempt", unexempt: "Remove exemption", refresh: "Refresh placement", snooze_refresh: "Snooze", mark_sold: "Mark sold",
 };
 const BULK: Record<Tab, LifecycleAction[]> = {
-  review: ["confirm", "snooze", "exempt", "delist"],
+  review: ["confirm", "snooze", "exempt", "mark_sold", "delist"],
   delisted: ["relist"],
   refresh: ["refresh", "snooze_refresh"],
 };
@@ -57,8 +57,9 @@ function rowActions(r: HealthRow, tab: Tab): LifecycleAction[] {
   if (r.lifecycle === "delisted") return ["relist"];
   if (r.lifecycle !== "listed") return [];
   if (tab === "refresh" || r.fulfillment === "ship_now") return r.protection ? [] : ["refresh", "snooze_refresh", "delist"];
-  if (r.review_state === "exempt") return ["confirm", "unexempt", "delist"];
-  return r.protection ? ["confirm"] : ["confirm", "snooze", "exempt", "delist"];
+  const sold: LifecycleAction[] = r.batch_id ? [] : ["mark_sold"]; // owned stock needs an order
+  if (r.review_state === "exempt") return ["confirm", "unexempt", ...sold, "delist"];
+  return r.protection ? ["confirm"] : ["confirm", "snooze", "exempt", ...sold, "delist"];
 }
 
 function ReviewState({ r }: { r: HealthRow }) {
@@ -255,7 +256,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
               <button type="button" className="text-emerald-600 dark:text-emerald-400 hover:underline" onClick={() => setAllMatching(true)}>Select all {total.toLocaleString()} matching</button>
             )}
             <button type="button" className="mr-2 text-gray-500 hover:underline" onClick={clearSelection}>Clear</button>
-            {(filter.view === "exempt" ? (["confirm", "unexempt", "delist"] as LifecycleAction[]) : filter.view === "ship_now" ? (["refresh", "delist"] as LifecycleAction[]) : BULK[tab]).map((a, i) => (
+            {(filter.view === "exempt" ? (["confirm", "unexempt", "mark_sold", "delist"] as LifecycleAction[]) : filter.view === "ship_now" ? (["refresh", "delist"] as LifecycleAction[]) : BULK[tab]).map((a, i) => (
               <button key={a} type="button" className={i === 0 ? btnPrimary.replace("py-2", "py-1.5") : btnSecondary} onClick={() => bulk(a)}>{ACTION_LABEL[a]}</button>
             ))}
           </>

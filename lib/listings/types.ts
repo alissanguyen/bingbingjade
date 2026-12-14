@@ -1,6 +1,6 @@
 /** Listing Health: shared types and labels (safe for client components). */
 
-export const LIFECYCLE_ACTIONS = ["confirm", "delist", "relist", "snooze", "exempt", "unexempt", "refresh", "snooze_refresh"] as const;
+export const LIFECYCLE_ACTIONS = ["confirm", "delist", "relist", "snooze", "exempt", "unexempt", "refresh", "snooze_refresh", "mark_sold"] as const;
 export type LifecycleAction = (typeof LIFECYCLE_ACTIONS)[number];
 
 export const DELIST_REASONS = {
@@ -70,6 +70,8 @@ export const REASON_LABEL: Record<string, string> = {
   not_exempt: "Not exempt",
   already_exempt: "Already exempt",
   not_found: "Product no longer exists",
+  owned_stock: "In your own inventory. Record the sale as an order so its cost and revenue match",
+  unknown_action: "Run supabase/migration_144.sql to turn this on",
 };
 export const reasonLabel = (code: string) => REASON_LABEL[code] ?? code;
 
