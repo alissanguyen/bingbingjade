@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { isDelisted } from "@/lib/listings/visibility";
 import { createHash } from "crypto";
 import { getDepositPayments } from "@/lib/reservations";
 
@@ -62,6 +63,10 @@ export async function POST(req: NextRequest) {
 
   if (new Date(expiresAt) <= new Date()) {
     return NextResponse.json({ error: "Expiration date must be in the future." }, { status: 400 });
+  }
+
+  if (await isDelisted(productId)) {
+    return NextResponse.json({ error: "This piece is delisted. Relist it in Listing Health before reserving it." }, { status: 409 });
   }
 
   const codeHash = createHash("sha256")

@@ -8,6 +8,7 @@ import { insertOptionsWithBase, loadSavedOptionBases, saveProductPricingColumns 
 import { optionBaseColumns, parseExplicitBase, resolveBasePrices, savedBasePricesFrom } from "@/lib/pricing/base-price";
 import type { PricingBuffers } from "@/lib/pricing/engine";
 import { toStoragePath } from "@/lib/storage";
+import { publishErrorMessage } from "@/lib/listings/visibility";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
 import {
@@ -27,6 +28,7 @@ interface OptionInput {
 }
 
 export async function deleteProduct(id: string): Promise<{ error?: string; success?: boolean }> {
+  if (!isAdmin(await getSessionUser())) return { error: "Unauthorized" };
   const { error } = await supabaseAdmin.from("products").delete().eq("id", id);
   if (error) return { error: error.message };
   return { success: true };
@@ -283,7 +285,7 @@ export async function updateProduct(
     })
     .eq("id", id);
 
-  if (error) return { error: error.message };
+  if (error) return { error: publishErrorMessage(error.message) };
   await finalizeUploads();
 
   // Pricing version follows the saved price: reclassified only when the price

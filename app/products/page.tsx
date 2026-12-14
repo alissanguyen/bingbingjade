@@ -1,10 +1,10 @@
-import { unstable_cache } from "next/cache";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { productSlug } from "@/lib/slug";
 import { supabase } from "@/lib/supabase";
 import { requiresInquiry } from "@/lib/price";
 import { getActiveEventPrices } from "@/lib/active-event-prices";
+import { getStorefrontFacets } from "@/lib/listings/facets";
 import { FilterSidebar } from "./FilterSidebar";
 import { SortSelect } from "./SortSelect";
 import { Pagination } from "./Pagination";
@@ -31,25 +31,12 @@ interface ProductCard {
   price_display_usd: number | null;
   sale_price_usd: number | null;
   show_price: boolean;
-  description: string | null;
-  is_featured: boolean;
   is_clearance: boolean;
   is_published: boolean;
   quick_ship: boolean;
   status: string;
   slug: string;
   public_id: string;
-  renewed_at: string | null;
-  created_at: string;
-}
-
-interface CountRow {
-  category: string;
-  status: string;
-  is_clearance: boolean;
-  origin: string | null;
-  color: string[] | null;
-  quick_ship: boolean;
 }
 
 interface OptionPriceRow {
@@ -84,8 +71,8 @@ import { ProductCardLink } from "./ProductCardLink";
 
 export const revalidate = 120;
 
-const PRODUCT_LIST_SELECT = "id, name, category, origin, color, tier, size, price_display_usd, sale_price_usd, show_price, is_featured, is_clearance, status, slug, public_id, is_published, quick_ship, renewed_at, created_at";
-const PRODUCT_CARD_SELECT = `${PRODUCT_LIST_SELECT}, images, description`;
+// Only what a card renders.
+const PRODUCT_CARD_SELECT = "id, name, category, origin, color, tier, size, price_display_usd, sale_price_usd, show_price, is_clearance, status, slug, public_id, is_published, quick_ship, images";
 const PAGE_SIZE = 18;
 
 export type ProductSearchParams = {
@@ -110,20 +97,6 @@ export type ProductListingIntro = {
   description: string;
   breadcrumbs?: { label: string; href?: string }[];
 };
-
-const getCachedCountData = unstable_cache(
-  async () => {
-    const { data } = await supabase
-      .from("products")
-      .select("category, status, is_clearance, origin, color, quick_ship")
-      .eq("is_published", true)
-      .limit(10000)
-      .returns<CountRow[]>();
-    return data ?? [];
-  },
-  ["products-count-data-v1"],
-  { revalidate: 120 }
-);
 
 export async function ProductListing({
   searchParams,
@@ -161,28 +134,10 @@ export async function ProductListing({
 
   const isDev = process.env.NODE_ENV === "development";
 
-  // Query A — sidebar counts (lightweight, cached)
-  const countData = await getCachedCountData();
-
-  // Compute counts from the lightweight rows scoped to the selected category.
-  const countBase = selectedCategories.length > 0
-    ? countData.filter((p) => selectedCategories.includes(p.category))
-    : countData;
-  const statusCounts: Record<string, number> = {};
-  const originCounts: Record<string, number> = {};
-  const colorCounts: Record<string, number> = {};
-  const shippingCounts: Record<string, number> = {};
-  let clearanceCount = 0;
-  for (const p of countBase) {
-    statusCounts[p.status] = (statusCounts[p.status] ?? 0) + 1;
-    if (p.is_clearance) clearanceCount++;
-    if (p.origin) originCounts[p.origin] = (originCounts[p.origin] ?? 0) + 1;
-    for (const c of p.color ?? []) {
-      if (c) colorCounts[c] = (colorCounts[c] ?? 0) + 1;
-    }
-    const shipKey = p.quick_ship ? "ship_now" : "standard";
-    shippingCounts[shipKey] = (shippingCounts[shipKey] ?? 0) + 1;
-  }
+  // Query A — sidebar counts, aggregated in the database and cached
+  const {
+    status: statusCounts, origin: originCounts, color: colorCounts, shipping: shippingCounts, clearance: clearanceCount,
+  } = await getStorefrontFacets(selectedCategories);
 
   // Query B — paginated product display with all filters pushed to the DB
   let q: any = supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
@@ -191,6 +146,7 @@ export async function ProductListing({
   if (!isDev) {
     q = q.eq("is_published", true);
   }
+  q = q.neq("status", "archived");
 
   // Category filter
   if (selectedCategories.length > 0) {
@@ -269,6 +225,8 @@ export async function ProductListing({
     // "newest", "featured", or default — sort by COALESCE(renewed_at, created_at)
     q = q.order("effective_date", { ascending: false });
   }
+  // Ties (same price, same size) would otherwise repeat or skip pieces between pages.
+  q = q.order("id");
 
   // Pagination range
   const from = (currentPage - 1) * PAGE_SIZE;

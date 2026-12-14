@@ -38,6 +38,7 @@ const RESERVED_PRODUCT = {
   id: "prod-1",
   name: "Test Bangle",
   status: "reserved",
+  is_published: true,
   price_display_usd: 1200,
   sale_price_usd: null,
   public_id: "pub1",

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { unavailableReason } from "@/lib/listings/visibility";
 import { encodeCheckoutItems, encodeDiscountMeta } from "@/lib/stripe-metadata";
 import { validateDiscount, normalizeEmail } from "@/lib/discount";
 import { computeAvailableCredit } from "@/lib/sourcing-classification";
@@ -105,7 +106,7 @@ export async function POST(req: NextRequest) {
 
     const { data: product, error: pErr } = await supabase
       .from("products")
-      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until")
+      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until, is_published")
       .eq("id", item.productId)
       .single();
 
@@ -113,9 +114,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Product not found: ${item.productName}` }, { status: 400 });
     }
 
-    if (product.status === "sold") {
-      return NextResponse.json({ error: `"${product.name}" has already been sold.` }, { status: 409 });
-    }
+    const unavailable = unavailableReason(product);
+    if (unavailable) return NextResponse.json({ error: unavailable }, { status: 409 });
 
     // Reserved product: verify unlock token
     if (

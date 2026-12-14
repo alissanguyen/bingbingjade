@@ -7,7 +7,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { EMPTY_TARGETS, type BusinessTargets } from "./snapshot";
 
-export type AnalysisKind = "portfolio" | "investment" | "trip" | "question";
+export type AnalysisKind = "portfolio" | "investment" | "trip" | "question" | "listing_health";
 
 export interface StoredAnalysis {
   id: string;

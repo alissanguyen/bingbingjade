@@ -1,10 +1,9 @@
 export const revalidate = 120;
 
 import Image from "next/image";
-import { ContactForm } from "./ContactForm";
+import { ContactForm, type ContactProduct } from "./ContactForm";
 import { supabase } from "@/lib/supabase";
-import { fetchAllRows } from "@/lib/supabase-fetch-all";
-import { resolveImageUrls, isStoragePath } from "@/lib/storage";
+import { resolveImageUrl } from "@/lib/storage";
 import { buildWhatsAppLink } from "@/lib/whatsapp";
 
 export default async function Contact({
@@ -14,22 +13,25 @@ export default async function Contact({
 }) {
   const { product: preselectedProductId } = await searchParams;
 
-  // contact product selector — batched fetch so the Supabase 1000-row cap is never hit
-  const raw = await fetchAllRows((from, to) =>
-    supabase
+  // Only the piece the link is about; the picker searches through /api/search.
+  let preselected: ContactProduct | null = null;
+  if (preselectedProductId) {
+    const { data } = await supabase
       .from("products")
-      .select("id, name, category, status, price_display_usd, sale_price_usd, public_id, slug, images")
-      .order("created_at", { ascending: false })
-      .range(from, to)
-  );
-  const firstImages = raw.map((p) => p.images?.[0] ?? "");
-  const resolvedFirstImages = firstImages.some(isStoragePath)
-    ? await resolveImageUrls(firstImages)
-    : firstImages;
-  const products = raw.map((p, i) => ({
-    ...p,
-    images: resolvedFirstImages[i] ? [resolvedFirstImages[i], ...(p.images?.slice(1) ?? [])] : p.images,
-  }));
+      .select("id, name, category, status, price_display_usd, sale_price_usd, show_price, public_id, slug, images")
+      .eq("public_id", preselectedProductId)
+      .eq("is_published", true)
+      .maybeSingle();
+    if (data) {
+      const image = (data.images as string[] | null)?.[0];
+      preselected = {
+        id: data.id, name: data.name, category: data.category, status: data.status, public_id: data.public_id, slug: data.slug,
+        price_display_usd: data.show_price ? data.price_display_usd : null,
+        sale_price_usd: data.show_price ? data.sale_price_usd : null,
+        images: image ? [await resolveImageUrl(image)] : [],
+      };
+    }
+  }
 
   return (
     <div className="mx-auto max-w-2xl px-6 py-16">
@@ -84,7 +86,7 @@ export default async function Contact({
         <p className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-6">Or send us a message directly:</p>
       </div>
 
-      <ContactForm products={products} preselectedProductId={preselectedProductId} />
+      <ContactForm preselected={preselected} />
     </div>
   );
 }

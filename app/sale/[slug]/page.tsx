@@ -56,12 +56,14 @@ const getCachedCampaignProducts = unstable_cache(
         )
       `)
       .eq("campaign_id", campaignId)
+      .eq("products.is_published", true)
+      .neq("products.status", "archived")
       .order("sort_order")
       .order("created_at");
 
     return data ?? [];
   },
-  ["sale-page-campaign-products-v1"],
+  ["sale-page-campaign-products-v2"],
   { revalidate: 120 }
 );
 

@@ -9,6 +9,8 @@ import { resolveFirstImageUrlFailSoft, resolveImageUrlsFailSoft, resolveVideoUrl
 import { ProductPageClient } from "./ProductPageClient";
 import { BackToProductsLink } from "./BackToProductsLink";
 import { RelatedProductsCarousel } from "../RelatedProductsCarousel";
+import { UnavailableProduct } from "./UnavailableProduct";
+import { isRetiredListing } from "@/lib/listings/visibility";
 
 
 interface Product {
@@ -91,13 +93,13 @@ const getCachedProductMetadata = unstable_cache(
   async (publicId: string) => {
     const { data } = await supabase
       .from("products")
-      .select("name, category, origin, description, color, tier, price_display_usd, show_price, images")
+      .select("id, status, is_published, name, category, origin, description, color, tier, price_display_usd, show_price, images")
       .eq("public_id", publicId)
-      .single<{ name: string; category: string; origin: string | null; description: string | null; color: string[] | null; tier: string[] | null; price_display_usd: number | null; show_price: boolean; images: string[] }>();
+      .single<{ id: string; status: string; is_published: boolean; name: string; category: string; origin: string | null; description: string | null; color: string[] | null; tier: string[] | null; price_display_usd: number | null; show_price: boolean; images: string[] }>();
 
     return data;
   },
-  ["product-detail-metadata-v1"],
+  ["product-detail-metadata-v2"],
   { revalidate: 120 }
 );
 
@@ -149,6 +151,12 @@ export async function generateMetadata(
   const product = await getCachedProductMetadata(publicId);
 
   if (!product) return {};
+
+  // Unavailable pieces keep their URL but drop out of search results; a draft's name is never exposed.
+  if (await isRetiredListing(product)) {
+    return { title: product.name, description: "This piece is currently unavailable for purchase.", robots: { index: false, follow: true } };
+  }
+  if (!product.is_published && process.env.NODE_ENV !== "development") return { robots: { index: false } };
 
   const ogImage = await resolveFirstImageUrlFailSoft(product.images ?? []);
 
@@ -208,37 +216,8 @@ export async function generateMetadata(
   };
 }
 
-export default async function ProductPage({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}) {
-  const { slug } = await params;
-
-  const publicId = publicIdFromSlug(slug);
-  if (!publicId) notFound();
-
-  const product = await getCachedProductByPublicId(publicId);
-
-  if (!product) notFound();
-
-  // Draft products are only visible in development
-  if (!product.is_published && process.env.NODE_ENV !== "development") notFound();
-
-  // Redirect to canonical URL if slug prefix is wrong
-  const canonical = productSlug(product);
-  if (slug !== canonical) redirect(`/products/${canonical}`);
-
-  // Resolve storage paths → signed URLs (no-op for legacy public URLs)
-  const [productImages, productVideos] = await Promise.all([
-    resolveImageUrlsFailSoft(product.images ?? []),
-    getCachedProductVideos(product.videos ?? []),
-  ]);
-
-  // Fetch product options
-  const optionsWithResolvedImages = await getCachedProductOptions(product.id);
-
-  // Fetch related products: same category, exclude current, published only
+/** Related products: same category, exclude current, published only. */
+async function loadRelated(product: Pick<Product, "id" | "category" | "color">): Promise<RelatedProduct[]> {
   const currentColors = product.color ?? [];
   const relatedRaw = await getCachedRelatedProducts(product.category, product.id);
 
@@ -269,9 +248,53 @@ export default async function ProductPage({
   );
 
   // Sort: color-matching first, then by name; cap at 4
-  const related = relatedResolved
+  return relatedResolved
     .sort((a, b) => b.colorOverlap - a.colorOverlap || a.name.localeCompare(b.name))
     .slice(0, 8);
+}
+
+export default async function ProductPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+
+  const publicId = publicIdFromSlug(slug);
+  if (!publicId) notFound();
+
+  const product = await getCachedProductByPublicId(publicId);
+
+  if (!product) notFound();
+
+  if (await isRetiredListing(product)) {
+    const related = await loadRelated(product);
+    return (
+      <div className="mx-auto max-w-5xl px-6 py-12">
+        <BackToProductsLink />
+        <UnavailableProduct name={product.name} image={product.images?.[0] ?? null} />
+        <RelatedProductsCarousel products={related} />
+      </div>
+    );
+  }
+
+  // Draft products are only visible in development
+  if (!product.is_published && process.env.NODE_ENV !== "development") notFound();
+
+  // Redirect to canonical URL if slug prefix is wrong
+  const canonical = productSlug(product);
+  if (slug !== canonical) redirect(`/products/${canonical}`);
+
+  // Resolve storage paths → signed URLs (no-op for legacy public URLs)
+  const [productImages, productVideos] = await Promise.all([
+    resolveImageUrlsFailSoft(product.images ?? []),
+    getCachedProductVideos(product.videos ?? []),
+  ]);
+
+  // Fetch product options
+  const optionsWithResolvedImages = await getCachedProductOptions(product.id);
+
+  const related = await loadRelated(product);
 
   // Security: strip actual prices before passing to the client component.
   // ProductPageClient is a client component — its props are serialized into the browser's

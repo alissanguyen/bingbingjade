@@ -6,7 +6,8 @@
  * step until the legacy checkout is retired.
  *
  * Rules (all server-authoritative — client prices are ignored):
- *   - sold products / options are rejected
+ *   - sold, delisted, archived and unpublished products are rejected, as are
+ *     sold options
  *   - a reserved product needs a live reservation id for that product
  *   - option price > product sale price (when on_sale) > display price
  *   - active campaign events may lower a line's price (lowest wins, only if
@@ -17,6 +18,7 @@
  */
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { unavailableReason } from "@/lib/listings/visibility";
 import type { CartItem } from "@/types/cart";
 
 export const MAX_CART_SIZE = 10;
@@ -69,12 +71,13 @@ export async function priceCart(items: CartItem[] | undefined): Promise<CartPric
 
     const { data: product, error: pErr } = await supabase
       .from("products")
-      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until")
+      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until, is_published")
       .eq("id", item.productId)
       .single();
 
     if (pErr || !product) return { ok: false, status: 400, error: `Product not found: ${item.productName}` };
-    if (product.status === "sold") return { ok: false, status: 409, error: `"${product.name}" has already been sold.` };
+    const unavailable = unavailableReason(product);
+    if (unavailable) return { ok: false, status: 409, error: unavailable };
 
     if (product.status === "reserved" && product.reserved_until && new Date(product.reserved_until as string) > new Date()) {
       const reservationId = item.reservationId ?? null;
