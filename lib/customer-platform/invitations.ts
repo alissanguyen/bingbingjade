@@ -14,7 +14,12 @@ import { supabaseAdmin } from "../supabase-admin";
 import { customerAccountsEnabled, customerInvitationsEnabled } from "./flags";
 import { normalizeEmail, parseEmail } from "./validation";
 
-export const INVITE_RESEND_GUARD_DAYS = 30;
+/**
+ * A 'sending' row older than this is an interrupted send whose outcome is
+ * unknown (the email may have gone out). It is treated as SENT so nobody is
+ * emailed twice; check the Resend log before doing anything by hand.
+ */
+export const INVITE_STALE_SENDING_MINUTES = 15;
 export const MAX_BATCH_SIZE = 25;
 
 export type InviteIneligibleReason =
@@ -25,7 +30,7 @@ export type InviteIneligibleReason =
   | "invalid_email"
   | "unsubscribed"
   | "restricted"
-  | "recently_invited"
+  | "already_invited"
   | "in_flight";
 
 export const INELIGIBLE_LABEL: Record<InviteIneligibleReason, string> = {
@@ -36,7 +41,7 @@ export const INELIGIBLE_LABEL: Record<InviteIneligibleReason, string> = {
   invalid_email: "Email address is not valid",
   unsubscribed: "Unsubscribed from our emails",
   restricted: "Customer has an active restriction",
-  recently_invited: `Invited within the last ${INVITE_RESEND_GUARD_DAYS} days`,
+  already_invited: "Already invited (invitations are sent once)",
   in_flight: "An invitation is being sent right now",
 };
 
@@ -72,10 +77,8 @@ export function decideInviteEligibility(input: {
   if (input.unsubscribed) return { eligible: false, reason: "unsubscribed" };
   if (input.restricted) return { eligible: false, reason: "restricted" };
   if (input.inFlight) return { eligible: false, reason: "in_flight" };
-  if (input.lastInviteAt) {
-    const ageMs = (input.now ?? new Date()).getTime() - new Date(input.lastInviteAt).getTime();
-    if (ageMs < INVITE_RESEND_GUARD_DAYS * 86_400_000) return { eligible: false, reason: "recently_invited" };
-  }
+  // One-time notice: never invite the same customer twice.
+  if (input.lastInviteAt) return { eligible: false, reason: "already_invited" };
   return { eligible: true, customer, email };
 }
 
@@ -113,14 +116,18 @@ export async function checkInviteEligibility(customerId: string): Promise<Invite
     .eq("normalized_email", email)
     .limit(1);
 
-  const lastSent = (invites.data ?? []).find((i) => i.status === "sent");
+  const staleBefore = Date.now() - INVITE_STALE_SENDING_MINUTES * 60_000;
+  const rows = invites.data ?? [];
+  const inFlight = rows.some((i) => i.status === "sending" && new Date(i.created_at).getTime() >= staleBefore);
+  // 'sent', or an interrupted 'sending' whose outcome is unknown → already invited.
+  const lastSent = rows.find((i) => i.status === "sent" || (i.status === "sending" && new Date(i.created_at).getTime() < staleBefore));
   return decideInviteEligibility({
     customer: customer as CustomerForInvite,
     eligibleOrderCount: Number(overview.data?.eligible_order_count ?? 0),
     unsubscribed: !!subscriber.data?.unsubscribed_at,
     restricted: (restriction.data?.length ?? 0) > 0 || (byEmail?.length ?? 0) > 0,
     lastInviteAt: lastSent?.created_at ?? null,
-    inFlight: (invites.data ?? []).some((i) => i.status === "sending"),
+    inFlight,
   });
 }
 
@@ -161,7 +168,7 @@ export function buildInvitationEmail(firstName: string | null): { subject: strin
       </td></tr>
       <tr><td style="padding:20px 40px 28px;border-top:1px solid #f3f4f6;text-align:center;">
         <p style="margin:0;font-size:12px;color:#9ca3af;">&copy; ${year} BingBing Jade &middot; <a href="${siteUrl()}" style="color:#9ca3af;text-decoration:none;">bingbingjade.com</a></p>
-        <p style="margin:6px 0 0;font-size:10px;color:#9ca3af;">You're receiving this one-time account notice because you've purchased from BingBing Jade. Questions? <a href="mailto:contact@bingbingjade.com" style="color:#9ca3af;">contact@bingbingjade.com</a></p>
+        <p style="margin:6px 0 0;font-size:10px;color:#9ca3af;">You're receiving this one-time account notice because you've purchased from BingBing Jade. Questions, or prefer not to receive account emails? Write to <a href="mailto:contact@bingbingjade.com" style="color:#9ca3af;">contact@bingbingjade.com</a> and we won't send another.</p>
       </td></tr>
     </table>
   </td></tr></table>
@@ -176,6 +183,8 @@ export function buildInvitationEmail(firstName: string | null): { subject: strin
     `View my account: ${loginUrl}`,
     "",
     "If you didn't purchase from BingBing Jade, you can safely ignore this email.",
+    "",
+    "Prefer not to receive account emails? Write to contact@bingbingjade.com and we won't send another.",
   ].join("\n");
   return { subject: INVITE_SUBJECT, html, text };
 }

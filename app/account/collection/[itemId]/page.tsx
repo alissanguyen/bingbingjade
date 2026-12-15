@@ -20,6 +20,8 @@ export default async function CollectionPiecePage({ params }: { params: Promise<
     ["Color", piece.colors.length ? piece.colors.join(", ") : null],
     ["Texture / quality", piece.tier.length ? piece.tier.join(", ") : null],
     ["Size", piece.size],
+    ["Dimensions", piece.dimensions],
+    ["Suitable wrist size", piece.wristSize],
     ["Option", piece.option],
     ["Origin", piece.origin],
   ];

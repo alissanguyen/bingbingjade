@@ -53,6 +53,23 @@ export function optOutOfEngagement(): void {
   queue = [];
 }
 
+/** Whether this browser has opted out (true when storage is unavailable). */
+export function engagementOptedOut(): boolean {
+  try {
+    return localStorage.getItem(OPT_OUT_KEY) === "1";
+  } catch {
+    return true;
+  }
+}
+
+export function optInToEngagement(): void {
+  try {
+    localStorage.removeItem(OPT_OUT_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 function sessionId(): string | null {
   try {
     let id = sessionStorage.getItem(SESSION_KEY);

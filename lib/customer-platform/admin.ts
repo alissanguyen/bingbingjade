@@ -104,6 +104,47 @@ export async function accountSummaryCounts() {
 
 // ── Link reviews ────────────────────────────────────────────────────────────
 
+export type DuplicateRecord = {
+  id: string;
+  name: string | null;
+  email: string;
+  createdAt: string;
+  eligibleOrders: number;
+  legacyCreditUsd: number;
+  linked: boolean;
+};
+
+export type DuplicateAssessment = {
+  classification: "formatting_only" | "possible_shared_email";
+  label: string;
+  records: DuplicateRecord[];
+};
+
+const nameKey = (n: string | null | undefined) => (n ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/**
+ * Pure, unit-tested. Every record in a duplicate group already shares one
+ * normalised email, so the sign-in proved control of that mailbox. Records
+ * whose names agree (or are blank) are treated as harmless formatting
+ * duplicates; differing names suggest a shared or reassigned mailbox. Either
+ * way NOTHING is merged or granted automatically — this only informs the
+ * admin's review.
+ */
+export function classifyDuplicateGroup(records: DuplicateRecord[]): DuplicateAssessment {
+  const names = new Set(records.map((r) => nameKey(r.name)).filter(Boolean));
+  return names.size > 1
+    ? {
+        classification: "possible_shared_email",
+        label: "Possible shared or reassigned email: the records carry different names. Confirm with the customer before giving this account another record's history.",
+        records,
+      }
+    : {
+        classification: "formatting_only",
+        label: "Formatting duplicate: same mailbox, same (or no) name, differing only in letter case or spacing. The other record's history stays hidden from the account until you act on it.",
+        records,
+      };
+}
+
 export async function listLinkReviews(status: "open" | "resolved" | "dismissed" | "all") {
   let q = supabaseAdmin
     .from("customer_link_reviews")
@@ -112,7 +153,38 @@ export async function listLinkReviews(status: "open" | "resolved" | "dismissed" 
     .limit(200);
   if (status !== "all") q = q.eq("status", status);
   const { data } = await q;
-  return data ?? [];
+  const reviews = (data ?? []) as Array<{ id: string; kind: string; details: Record<string, unknown> } & Record<string, unknown>>;
+
+  // Assess duplicate-record reviews with one lookup.
+  const groupIds = (d: Record<string, unknown>) => [
+    ...(typeof d.linked_customer_id === "string" ? [d.linked_customer_id] : []),
+    ...(Array.isArray(d.other_customer_ids) ? d.other_customer_ids.filter((x): x is string => typeof x === "string") : []),
+  ];
+  const ids = [...new Set(reviews.filter((r) => r.kind === "duplicate_customer_records").flatMap((r) => groupIds(r.details ?? {})))];
+  const byId = new Map<string, Record<string, unknown>>();
+  if (ids.length > 0) {
+    const { data: rows } = await supabaseAdmin
+      .from("customer_admin_overview")
+      .select("id, customer_name, customer_email, created_at, eligible_order_count, store_credit_balance, account_activated")
+      .in("id", ids);
+    for (const r of rows ?? []) byId.set(r.id as string, r as Record<string, unknown>);
+  }
+  return reviews.map((r) => {
+    if (r.kind !== "duplicate_customer_records") return { ...r, assessment: null };
+    const records: DuplicateRecord[] = groupIds(r.details ?? {})
+      .map((id) => byId.get(id))
+      .filter((x): x is Record<string, unknown> => !!x)
+      .map((x) => ({
+        id: x.id as string,
+        name: (x.customer_name as string | null) ?? null,
+        email: x.customer_email as string,
+        createdAt: x.created_at as string,
+        eligibleOrders: Number(x.eligible_order_count ?? 0),
+        legacyCreditUsd: Number(x.store_credit_balance ?? 0),
+        linked: !!x.account_activated,
+      }));
+    return { ...r, assessment: records.length > 1 ? classifyDuplicateGroup(records) : null };
+  });
 }
 
 export async function resolveLinkReview(id: string, status: "resolved" | "dismissed", note: string | null) {
@@ -196,7 +268,8 @@ export async function applyEmailChange(requestId: string, note: string | null): 
   if (newEmail === oldEmail) return { ok: false, error: "That is already the customer's email." };
 
   // Conflict: another customer record (any casing) already uses the address.
-  const { data: clash } = await supabaseAdmin.from("customers").select("id").ilike("customer_email", newEmail).neq("id", customer.id).limit(1);
+  // ilike gives case-insensitive equality once its wildcards (% _ \\) are escaped.
+  const { data: clash } = await supabaseAdmin.from("customers").select("id").ilike("customer_email", escapeLike(newEmail)).neq("id", customer.id).limit(1);
   if (clash && clash.length > 0) {
     await supabaseAdmin.from("customer_link_reviews").upsert(
       {
@@ -208,7 +281,7 @@ export async function applyEmailChange(requestId: string, note: string | null): 
       },
       { onConflict: "dedup_key", ignoreDuplicates: true },
     );
-    return { ok: false, conflict: true, error: "Another customer record already uses that email. A review item was opened; merge or resolve it first." };
+    return { ok: false, conflict: true, error: "Another customer record already uses that email. A review item was opened; nothing was changed. Resolve the other record or reject the request." };
   }
 
   if (customer.auth_user_id) {
@@ -232,6 +305,11 @@ export async function applyEmailChange(requestId: string, note: string | null): 
     { customer_id: customer.id, email: oldEmail, label: "Previous sign-in email" },
     { onConflict: "customer_id,email", ignoreDuplicates: true },
   );
+  // Offers issued to the previous (verified) address stay visible on the
+  // customer's rewards page. Only the owner link is set: code, dates, limits,
+  // amounts, redemptions and the original recipient email are unchanged, and
+  // a coupon or credit already linked to another customer is never touched.
+  const linked = await linkPreviousEmailOffers(customer.id, customer.customer_email ?? oldEmail);
   await revokeAllCustomerSessions(customer.id, "email_changed");
   await supabaseAdmin
     .from("customer_account_requests")
@@ -244,9 +322,26 @@ export async function applyEmailChange(requestId: string, note: string | null): 
     entityId: customer.id,
     previousValue: { email: oldEmail },
     newValue: { email: newEmail },
-    metadata: { request_id: requestId },
+    metadata: { request_id: requestId, coupons_linked: linked.coupons, store_credits_linked: linked.storeCredits },
   });
   return { ok: true };
+}
+
+/** Escape LIKE/ILIKE wildcards so the pattern matches the literal text. */
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+async function linkPreviousEmailOffers(customerId: string, previousEmail: string): Promise<{ coupons: number; storeCredits: number }> {
+  const variants = [...new Set([normalizeEmail(previousEmail), previousEmail.trim()].filter(Boolean))];
+  const [coupons, credits] = await Promise.all([
+    supabaseAdmin.from("coupon_campaigns").update({ customer_id: customerId }).in("customer_email", variants).is("customer_id", null).select("id"),
+    supabaseAdmin.from("store_credits").update({ customer_id: customerId }).in("customer_email", variants).is("customer_id", null).select("id"),
+  ]);
+  // Non-fatal: the email change itself has already succeeded. Error codes only.
+  if (coupons.error) console.error("[customer-accounts] coupon owner link failed", { code: coupons.error.code });
+  if (credits.error) console.error("[customer-accounts] store credit owner link failed", { code: credits.error.code });
+  return { coupons: coupons.data?.length ?? 0, storeCredits: credits.data?.length ?? 0 };
 }
 
 // ── Account status actions ──────────────────────────────────────────────────

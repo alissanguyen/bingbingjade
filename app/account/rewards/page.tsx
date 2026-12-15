@@ -79,6 +79,11 @@ export default async function RewardsPage() {
                   {sc.startsAt ? ` · Valid from ${fmtShortDate(sc.startsAt)}` : ""}
                   {sc.expiresAt ? ` · ${sc.status === "expired" ? "Expired" : "Expires"} ${fmtShortDate(sc.expiresAt)}` : " · No expiration"}
                 </p>
+                {sc.checkoutEmail && (
+                  <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
+                    Issued to {sc.checkoutEmail}. To use it, enter that email at checkout.
+                  </p>
+                )}
                 {sc.conditions.length > 0 && (
                   <ul className="mt-2 text-xs text-gray-500 dark:text-gray-400 list-disc pl-4 space-y-0.5">
                     {sc.conditions.map((t, i) => <li key={i}>{t}</li>)}
@@ -125,6 +130,9 @@ export default async function RewardsPage() {
                   {cp.newCustomersOnly ? " · New customers only" : ""}
                   {cp.remainingUses != null && cp.status === "active" ? ` · ${cp.remainingUses} use${cp.remainingUses === 1 ? "" : "s"} left` : ""}
                 </p>
+                {cp.issuedToEmail && (
+                  <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Originally sent to {cp.issuedToEmail}.</p>
+                )}
               </li>
             ))}
           </ul>

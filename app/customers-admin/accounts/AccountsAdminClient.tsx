@@ -146,16 +146,20 @@ function AccountsTab() {
 
 // ── Reviews & requests ──────────────────────────────────────────────────────
 
-type Review = { id: string; kind: string; customer_id: string | null; email: string | null; details: Record<string, unknown>; status: string; created_at: string; resolution_note: string | null };
+type DupRecord = { id: string; name: string | null; email: string; createdAt: string; eligibleOrders: number; legacyCreditUsd: number; linked: boolean };
+type Review = {
+  id: string; kind: string; customer_id: string | null; email: string | null; details: Record<string, unknown>; status: string; created_at: string; resolution_note: string | null;
+  assessment?: { classification: "formatting_only" | "possible_shared_email"; label: string; records: DupRecord[] } | null;
+};
 type Req = { id: string; customer_id: string; request_type: string; status: string; details: Record<string, unknown>; created_at: string; resolution_note: string | null; customers: { customer_name: string | null; customer_email: string } | null };
 
 const REVIEW_HELP: Record<string, string> = {
-  duplicate_customer_records: "Several customer records share this email. Sign-in used the oldest; merge the others in the customer directory if appropriate.",
+  duplicate_customer_records: "Several customer records share this email. Sign-in used the record with the exactly matching email (else the oldest). Only that record's orders and credit are visible to the customer; the other records stay hidden and are never merged automatically. If the customer confirms they are theirs, consolidate them deliberately and note what you did here; otherwise leave them separate.",
   already_claimed: "This email's customer record belongs to a different sign-in identity. Sign-in was refused.",
   order_linked_to_other_customer: "An order with this checkout email belongs to a different customer record. It was NOT moved.",
   closed_account_login: "Someone signed in with the email of a closed account. Sign-in was refused.",
   restricted_account_login: "Someone signed in with the email of a restricted account. Sign-in was refused.",
-  email_change_conflict: "A requested email change collides with another customer record.",
+  email_change_conflict: "A requested email change collides with another customer record. The change was not applied. Contact the customer; reject the request or resolve the other record first.",
 };
 
 function ReviewsTab() {
@@ -240,6 +244,26 @@ function ReviewsTab() {
                   {r.email && <>Email: <span className="font-mono">{r.email}</span> · </>}
                   {r.customer_id && <Link className="text-emerald-700 hover:underline" href={`/customers-admin/${r.customer_id}`}>Open customer</Link>}
                 </p>
+                {r.assessment && (
+                  <div className={`mt-2 rounded-lg p-3 text-xs ${r.assessment.classification === "formatting_only" ? "bg-gray-50 dark:bg-gray-900" : "bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200"}`}>
+                    <p className="font-medium">{r.assessment.label}</p>
+                    <table className="mt-2 w-full text-left">
+                      <thead><tr className="text-gray-500"><th className="pr-2">Record</th><th className="pr-2">Name</th><th className="pr-2">Email as stored</th><th className="pr-2">Created</th><th className="pr-2">Purchases</th><th>Referral credit</th></tr></thead>
+                      <tbody>
+                        {r.assessment.records.map((x) => (
+                          <tr key={x.id}>
+                            <td className="pr-2"><Link className="text-emerald-700 hover:underline" href={`/customers-admin/${x.id}`}>{x.linked ? "Signed-in account" : "Other record"}</Link></td>
+                            <td className="pr-2">{x.name || "—"}</td>
+                            <td className="pr-2 font-mono">{JSON.stringify(x.email)}</td>
+                            <td className="pr-2">{d(x.createdAt)}</td>
+                            <td className="pr-2">{x.eligibleOrders}</td>
+                            <td>${x.legacyCreditUsd.toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <pre className="mt-2 max-h-32 overflow-auto rounded bg-gray-50 dark:bg-gray-900 p-2 text-[11px]">{JSON.stringify(r.details, null, 2)}</pre>
                 {r.status === "open" && (
                   <div className="mt-3 flex gap-2">

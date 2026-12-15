@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 import { couponRemainingUses, couponWalletStatus, storeCreditWalletStatus, welcomeCouponWalletStatus } from "@/lib/customer-platform/rewards-view";
-import { buildInvitationEmail, decideInviteEligibility, invitationFirstName, INVITE_RESEND_GUARD_DAYS } from "@/lib/customer-platform/invitations";
+import { buildInvitationEmail, decideInviteEligibility, invitationFirstName } from "@/lib/customer-platform/invitations";
 import { interpretLinkResult } from "@/lib/customer-platform/link";
 
 const NOW = new Date("2026-12-14T12:00:00Z");
@@ -88,14 +88,14 @@ describe("decideInviteEligibility", () => {
     [{ unsubscribed: true }, "unsubscribed"],
     [{ restricted: true }, "restricted"],
     [{ inFlight: true }, "in_flight"],
-    [{ lastInviteAt: new Date(NOW.getTime() - 5 * 86_400_000).toISOString() }, "recently_invited"],
+    [{ lastInviteAt: new Date(NOW.getTime() - 5 * 86_400_000).toISOString() }, "already_invited"],
   ])("%j → %s", (patch, reason) => {
     const r = decideInviteEligibility({ ...base, ...patch });
     expect(r).toEqual({ eligible: false, reason });
   });
-  it(`allows a re-invite after ${INVITE_RESEND_GUARD_DAYS} days`, () => {
-    const r = decideInviteEligibility({ ...base, lastInviteAt: new Date(NOW.getTime() - (INVITE_RESEND_GUARD_DAYS + 1) * 86_400_000).toISOString() });
-    expect(r.eligible).toBe(true);
+  it("never re-invites, however long ago the invitation was sent (one-time notice)", () => {
+    const r = decideInviteEligibility({ ...base, lastInviteAt: new Date(NOW.getTime() - 400 * 86_400_000).toISOString() });
+    expect(r).toEqual({ eligible: false, reason: "already_invited" });
   });
 });
 

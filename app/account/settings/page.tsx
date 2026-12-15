@@ -4,7 +4,8 @@ import { getCustomerSession } from "@/lib/customer-platform/session";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { Card, CardTitle, PageHeader, fmtDate } from "../ui";
 import { SignOutButton } from "../SignOutButton";
-import { ProfileForm, RequestForms, NewsletterToggle } from "./SettingsClient";
+import { ProfileForm, RequestForms, NewsletterToggle, BrowsingStatsToggle } from "./SettingsClient";
+import { engagementTrackingEnabled } from "@/lib/customer-platform/flags";
 
 export const metadata: Metadata = { title: "Account Settings" };
 
@@ -51,6 +52,7 @@ export default async function SettingsPage() {
         <p className="text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
           Read how we handle your information in our <Link href="/privacy-policy" className="underline underline-offset-2">Privacy Policy</Link>. You can request a copy of your account information or the deletion of your account below. Order and payment records we are legally required to keep are retained even if your account is deleted.
         </p>
+        {engagementTrackingEnabled() && <BrowsingStatsToggle />}
       </Card>
 
       <Card>

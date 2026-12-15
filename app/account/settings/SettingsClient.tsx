@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { engagementOptedOut, optInToEngagement, optOutOfEngagement } from "@/lib/engagement/client";
 
 const field =
   "w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500";
@@ -147,6 +148,45 @@ export function NewsletterToggle({ status }: { status: "subscribed" | "unsubscri
         }}
       >
         Unsubscribe
+      </button>
+    </div>
+  );
+}
+
+// ── Anonymous browsing statistics (engagement tracking) opt-out ─────────────
+// Stored per browser (localStorage), like the tracking itself, which is never
+// tied to a device fingerprint. Global Privacy Control / Do Not Track already
+// switch it off without any action here.
+
+const noSubscribe = () => () => undefined;
+
+export function BrowsingStatsToggle() {
+  const initial = useSyncExternalStore(noSubscribe, () => (engagementOptedOut() ? "off" : "on"), () => null);
+  const [override, setOverride] = useState<"on" | "off" | null>(null);
+  const state = override ?? initial;
+  if (state === null) return null;
+  const toggle = () => {
+    if (state === "on") {
+      optOutOfEngagement();
+      setOverride("off");
+    } else {
+      optInToEngagement();
+      setOverride("on");
+    }
+  };
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 dark:border-gray-800 pt-4">
+      <p className="text-sm text-gray-600 dark:text-gray-300 max-w-md">
+        Anonymous browsing statistics on this device (which pieces are viewed and added to bags) help us choose what to source.{" "}
+        {state === "on" ? "Currently on." : "Currently off."}
+      </p>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-pressed={state === "on"}
+        className="rounded-lg border border-gray-200 dark:border-gray-700 px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800"
+      >
+        {state === "on" ? "Turn off on this device" : "Turn on"}
       </button>
     </div>
   );

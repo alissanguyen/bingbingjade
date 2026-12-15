@@ -6,7 +6,7 @@
  *      the browser) — ownership = orders.customer_id OR
  *      orders.placed_by_customer_id equals that id;
  *   2. names its columns explicitly (the *_SELECT constants below are pinned
- *      by __tests__/customer-platform/privacy-projections.test.ts so nobody
+ *      by __tests__/customer-platform/engagement-and-privacy.test.ts so nobody
  *      widens them to "*" or adds cost/admin columns);
  *   3. reads stored transaction values only — never a current product price.
  *
@@ -22,6 +22,7 @@ import { productGalleryUrl, productThumbUrl } from "../storage";
 import { couponDiscountLabel, getRedemptionCounts } from "../coupon-lifecycle";
 import { getStoreCreditDisplayConditions, type StoreCreditRow } from "../store-credit";
 import { collectionOwnership, type OrderStatusInput, type Ownership } from "./order-view";
+import { normalizeEmail } from "./validation";
 import {
   couponRemainingUses,
   couponWalletStatus,
@@ -40,7 +41,7 @@ export const CUSTOMER_COLLECTION_ORDER_SELECT =
   "id, order_number, created_at, order_status, status, capture_status, order_items(id, product_id, product_name, option_label, price_usd, quantity, product_snapshot, product_snapshot_source)";
 
 export const CUSTOMER_PRODUCT_SELECT =
-  "id, name, category, images, color, tier, size, size_detailed, origin, description, blemishes, slug, public_id, is_published";
+  "id, name, category, images, color, tier, size, size_detailed, size_mm, wrist_size, is_oval, origin, description, blemishes, slug, public_id, is_published";
 
 export const CUSTOMER_SHIPMENT_SELECT =
   "status, carrier, tracking_number, tracking_url, shipped_at, delivered_at, estimated_delivery_start, estimated_delivery_end";
@@ -52,7 +53,7 @@ export const CUSTOMER_STORE_CREDIT_SELECT =
   "id, code, customer_email, customer_id, currency, original_amount_cents, remaining_amount_cents, status, reason, customer_message, issued_at, starts_at, expires_at, minimum_merchandise_subtotal_cents, maximum_line_items, eligible_fulfillment_types, eligible_product_ids, eligible_collection_ids, excluded_product_ids, exclude_sale_items, exclude_clearance_items, allow_with_discount_codes, allow_with_other_store_credits, usage_mode, maximum_credit_per_order_cents, maximum_credit_percentage";
 
 export const CUSTOMER_COUPON_SELECT =
-  "id, code, name, discount_type, discount_value, active, starts_at, ends_at, max_total_redemptions, max_redemptions_per_customer, minimum_order_amount, new_customers_only, coupon_purpose, created_at";
+  "id, code, name, customer_email, discount_type, discount_value, active, starts_at, ends_at, max_total_redemptions, max_redemptions_per_customer, minimum_order_amount, new_customers_only, coupon_purpose, created_at";
 
 const ownedBy = (customerId: string) => `customer_id.eq.${customerId},placed_by_customer_id.eq.${customerId}`;
 
@@ -64,6 +65,8 @@ type Snapshot = {
   tier?: string[] | string;
   size?: string | number;
   size_detailed?: unknown;
+  is_oval?: boolean;
+  wrist_size?: string | null;
   origin?: string;
   description?: string;
   blemishes?: string;
@@ -233,6 +236,8 @@ export type CollectionPiece = {
   colors: string[];
   tier: string[];
   size: string | null;
+  dimensions: string | null;      // recorded measurements, e.g. "58 × 12 × 8 mm (size × width × thickness)"
+  wristSize: string | null;
   origin: string | null;
   description: string | null;
   blemishes: string | null;
@@ -241,6 +246,15 @@ export type CollectionPiece = {
   dataSource: "purchase" | "current" | "backfill" | "none";
   priceUsd: number | string | null;
 };
+
+/** Same wording as the product page's "Dimensions" block. Pure, unit-tested. */
+export function formatDimensions(sizeDetailed: unknown, isOval: unknown): string | null {
+  if (!Array.isArray(sizeDetailed)) return null;
+  const vals = sizeDetailed.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null));
+  if (!vals.some((v) => v != null)) return null;
+  const legend = isOval === true ? "long dia × short dia × width × thickness" : "size × width × thickness";
+  return `${vals.map((v) => (v == null ? "—" : String(v))).join(" × ")} mm (${legend})`;
+}
 
 function asStringArray(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string" && x.length > 0);
@@ -312,6 +326,8 @@ export async function getCustomerCollection(customerId: string): Promise<{ piece
       colors: asStringArray(src?.color),
       tier: asStringArray(src?.tier),
       size: src?.size != null && src.size !== "" ? String(src.size) : null,
+      dimensions: formatDimensions(src?.size_detailed, src?.is_oval),
+      wristSize: typeof src?.wrist_size === "string" && src.wrist_size.trim() ? src.wrist_size.trim() : null,
       origin: (src?.origin as string | undefined) ?? null,
       description: (src?.description as string | undefined) ?? null,
       blemishes: (src?.blemishes as string | undefined) ?? null,
@@ -345,6 +361,8 @@ export type RewardsSummary = {
     id: string; code: string; reasonLabel: string; message: string | null;
     originalCents: number; remainingCents: number; status: WalletStatus;
     issuedAt: string; startsAt: string | null; expiresAt: string | null; conditions: string[];
+    /** Set when the credit is tied to an email other than the account's current one (checkout still requires that email). */
+    checkoutEmail: string | null;
   }[];
 };
 
@@ -367,12 +385,13 @@ const STORE_CREDIT_REASON_LABEL: Record<string, string> = {
 
 export async function getCustomerRewards(customer: { id: string; email: string }): Promise<RewardsSummary> {
   // Two parameterized queries (never interpolate the email into a filter string).
+  const currentEmail = normalizeEmail(customer.email);
   const [custRes, ledgerRes, referralsRes, linkedCredits, emailCredits] = await Promise.all([
     supabaseAdmin.from("customers").select("referral_code, store_credit_balance").eq("id", customer.id).maybeSingle(),
     supabaseAdmin.from("store_credit_ledger").select("id, type, amount, created_at").eq("customer_id", customer.id).order("created_at", { ascending: false }).limit(100),
     supabaseAdmin.from("referrals").select("status").eq("referrer_customer_id", customer.id),
     supabaseAdmin.from("store_credits").select(CUSTOMER_STORE_CREDIT_SELECT).eq("customer_id", customer.id).order("issued_at", { ascending: false }).limit(100),
-    supabaseAdmin.from("store_credits").select(CUSTOMER_STORE_CREDIT_SELECT).is("customer_id", null).eq("customer_email", customer.email).order("issued_at", { ascending: false }).limit(100),
+    supabaseAdmin.from("store_credits").select(CUSTOMER_STORE_CREDIT_SELECT).is("customer_id", null).in("customer_email", emailVariants(customer.email)).order("issued_at", { ascending: false }).limit(100),
   ]);
   const creditsRes = { data: [...(linkedCredits.data ?? []), ...(emailCredits.data ?? [])] };
 
@@ -404,6 +423,7 @@ export async function getCustomerRewards(customer: { id: string; email: string }
         startsAt: (sc.starts_at as string | null) ?? null,
         expiresAt: (sc.expires_at as string | null) ?? null,
         conditions: getStoreCreditDisplayConditions(row),
+        checkoutEmail: otherEmailThan(sc.customer_email as string | null, currentEmail),
       };
     }),
   };
@@ -413,21 +433,47 @@ export type CouponCard = {
   id: string; code: string; title: string; discountLabel: string; status: WalletStatus;
   minimumOrderUsd: number | null; newCustomersOnly: boolean;
   issuedAt: string; startsAt: string | null; expiresAt: string | null; remainingUses: number | null;
+  /** Original recipient, when it is not the account's current email (issued before an approved email change). */
+  issuedToEmail: string | null;
 };
 
+/** The account email as stored and normalised (historic rows may differ only in case/whitespace). */
+function emailVariants(email: string): string[] {
+  return [...new Set([normalizeEmail(email), email.trim()].filter(Boolean))];
+}
+
+/** The stored email when it differs from the account's current email, else null. */
+export function otherEmailThan(stored: string | null | undefined, currentNormalized: string): string | null {
+  if (!stored) return null;
+  return normalizeEmail(stored) === currentNormalized ? null : stored.trim();
+}
+
+/**
+ * A customer's personal coupons: those issued to the current sign-in email,
+ * plus those linked to the permanent customer id (coupon_campaigns.customer_id,
+ * migration_148), which is set only after an admin-approved email change for
+ * coupons issued to the previous, verified address. Nothing here writes.
+ */
 export async function getCustomerCoupons(customer: { id: string; email: string }): Promise<{ coupons: CouponCard[]; welcome: { code: string; status: WalletStatus; expiresAt: string | null } | null }> {
-  const [couponsRes, subRes, custRes] = await Promise.all([
-    supabaseAdmin.from("coupon_campaigns").select(CUSTOMER_COUPON_SELECT).eq("customer_email", customer.email).order("created_at", { ascending: false }).limit(50),
-    supabaseAdmin.from("email_subscribers").select("welcome_coupon_code, welcome_coupon_expires_at, welcome_discount_redeemed_at").eq("email", customer.email).maybeSingle(),
+  const currentEmail = normalizeEmail(customer.email);
+  const [byEmailRes, byIdRes, subRes, custRes] = await Promise.all([
+    supabaseAdmin.from("coupon_campaigns").select(CUSTOMER_COUPON_SELECT).in("customer_email", emailVariants(customer.email)).order("created_at", { ascending: false }).limit(50),
+    supabaseAdmin.from("coupon_campaigns").select(CUSTOMER_COUPON_SELECT).eq("customer_id", customer.id).order("created_at", { ascending: false }).limit(50),
+    supabaseAdmin.from("email_subscribers").select("welcome_coupon_code, welcome_coupon_expires_at, welcome_discount_redeemed_at").eq("email", currentEmail).maybeSingle(),
     supabaseAdmin.from("customers").select("paid_order_count").eq("id", customer.id).maybeSingle(),
   ]);
+  // byIdRes errors only before migration_148 is applied (column missing) — then email matching alone applies.
+  const merged = new Map<string, NonNullable<typeof byEmailRes.data>[number]>();
+  for (const r of [...(byEmailRes.data ?? []), ...(byIdRes.error ? [] : byIdRes.data ?? [])]) merged.set(r.id, r);
+  const rows = [...merged.values()].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
 
-  const rows = couponsRes.data ?? [];
   const ids = rows.map((r) => r.id as string);
   const totals = await getRedemptionCounts(ids);
+  // This customer's own uses: under the current email or the coupon's original (verified) recipient email.
+  const ownEmails = [...new Set([currentEmail, ...rows.map((r) => normalizeEmail(r.customer_email ?? "")).filter(Boolean)])];
   const mine: Record<string, number> = {};
   if (ids.length > 0) {
-    const { data: red } = await supabaseAdmin.from("coupon_redemptions").select("campaign_id").in("campaign_id", ids).eq("customer_email", customer.email).neq("status", "cancelled");
+    const { data: red } = await supabaseAdmin.from("coupon_redemptions").select("campaign_id").in("campaign_id", ids).in("customer_email", ownEmails).neq("status", "cancelled");
     for (const r of red ?? []) mine[r.campaign_id] = (mine[r.campaign_id] ?? 0) + 1;
   }
 
@@ -445,6 +491,7 @@ export async function getCustomerCoupons(customer: { id: string; email: string }
       startsAt: c.starts_at,
       expiresAt: c.ends_at,
       remainingUses: couponRemainingUses(c, mine[c.id] ?? 0, redemptionCount),
+      issuedToEmail: otherEmailThan(c.customer_email, currentEmail),
     };
   });
 

@@ -6,8 +6,9 @@
  * provider). The Supabase session it returns is revoked immediately; the
  * customer's session on this site is our own opaque token:
  *
- *   cookie  bbj_customer_session = 32 random bytes (base64url), httpOnly,
- *           Secure in production, SameSite=Lax, 30-day absolute lifetime
+ *   cookie  __Host-bbj_customer_session (bbj_customer_session in dev) =
+ *           32 random bytes (base64url), httpOnly, Secure in production,
+ *           SameSite=Lax, Path=/, no Domain, 30-day absolute lifetime
  *   db      customer_sessions.token_hash = sha256(token); the token itself is
  *           never stored or logged
  *
@@ -33,7 +34,10 @@ import { redirect } from "next/navigation";
 import { supabaseAdmin } from "../supabase-admin";
 import { customerAccountsEnabled } from "./flags";
 
-export const CUSTOMER_SESSION_COOKIE = "bbj_customer_session";
+const SECURE_COOKIES = process.env.NODE_ENV === "production";
+// __Host- (production): the browser only accepts it Secure, host-only, Path=/,
+// so no subdomain or plain-http page can set or overwrite the session cookie.
+export const CUSTOMER_SESSION_COOKIE = SECURE_COOKIES ? "__Host-bbj_customer_session" : "bbj_customer_session";
 export const CUSTOMER_HINT_COOKIE = "bbj_signed_in";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LAST_SEEN_THROTTLE_MS = 60 * 60 * 1000;
@@ -65,7 +69,7 @@ export function hashSessionToken(token: string): string {
 function cookieOptions(maxAgeSeconds: number) {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: SECURE_COOKIES,
     sameSite: "lax" as const,
     path: "/",
     maxAge: maxAgeSeconds,
