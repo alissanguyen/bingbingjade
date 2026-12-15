@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { CouponLimitError, normalizeEmail, recordCampaignRedemption } from "@/lib/discount";
+import { CouponLimitError, isSelfReferral, normalizeEmail, recordCampaignRedemption } from "@/lib/discount";
 import { loadCouponWithUsage } from "@/lib/coupon-lifecycle";
 import { formatCouponDate, getCouponEffectiveStatus } from "@/lib/coupon-status";
 
@@ -129,7 +129,13 @@ export async function POST(req: NextRequest) {
     .maybeSingle();
 
   if (referrer) {
-    if (normalizeEmail(referrer.customer_email) === email) {
+    let self: boolean;
+    try {
+      self = await isSelfReferral(referrer.id, { email });
+    } catch {
+      return NextResponse.json({ error: "Couldn't check this referral code. Please try again." }, { status: 500 });
+    }
+    if (self) {
       return NextResponse.json({ error: "Customer cannot use their own referral code." }, { status: 400 });
     }
 
