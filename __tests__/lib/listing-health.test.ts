@@ -20,6 +20,9 @@ describe("input", () => {
   it("drops unknown filter values and defaults a page view to due", () => {
     expect(parseFilter({ view: "constructor", category: "x;drop", vendor_id: "1", min_price: "-5", q: "  jade " })).toEqual({ view: "due", q: "jade" });
   });
+  it("accepts the 30-day unconfirmed view", () => {
+    expect(parseFilter({ view: "over30" })).toEqual({ view: "over30" });
+  });
   it("never widens a bulk selection when the filter is wrong", () => {
     expect(() => parseAction({ action: "delist", selection: { mode: "filter", filter: { view: "nope" } } })).toThrow(BadRequestError);
     expect(() => parseAction({ action: "delist", selection: { mode: "ids", ids: [] } })).toThrow(BadRequestError);

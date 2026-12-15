@@ -363,6 +363,7 @@ Keeps the catalog honest. Sourced For You pieces belong to suppliers and can sel
 - **Queue** — metric cards, filters (age band, category, supplier, price, sale, premium), sorting and search, all paged in the database
 - **Actions, single or bulk** — confirm, delist with a reason, snooze, exempt, relist. "Select all matching" is re-resolved on the server; if more pieces match than the admin confirmed, nothing runs. Each action carries an operation id, so a retry never applies twice
 - **Mark sold** (migration_144) — marks a sourced listing and every size on it as sold. It stays on the storefront as sold; no order or revenue is recorded. Refused for owned stock (Ship Now or in an inventory batch), which needs an order instead. The sizes it changed are kept in the history
+- **Over 30 days unconfirmed** (migration_145) — card and view for public, available Sourced For You listings not confirmed in 30+ days, alongside the 90 and 120 day ones
 - **Protection** — reserved, deposit held, claimed in a livestream, in checkout, payment authorized or on an active order: can't be delisted or marked sold. Checked in the database under a row lock
 - **Delisted ≠ sold ≠ archived** — delisting clears `is_published` and records why in `product_listing_state`. The URL stays and says the piece is unavailable (noindex, no price or cart). Both checkouts refuse it, including stale carts. No revenue, cost or order is touched. A sale through the shop is still recorded as an order
 - **Inventory refresh tab** — Ship Now pieces that haven't been moved up in 90 days. Refreshing sets `renewed_at` (catalog order) and changes no original date
@@ -786,7 +787,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_144.sql
+│   └── migration_001.sql → migration_145.sql
 │
 ├── middleware.ts
 └── next.config.ts
