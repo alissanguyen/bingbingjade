@@ -176,6 +176,7 @@ describe("validateDiscount — referral discount", () => {
         data: { id: "referrer-1", customer_email: "referrer@test.com", referral_code: "ABCD1234" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({ data: null, error: null })  // (2) referred: new customer
       .mockResolvedValueOnce({ data: null, error: null }); // (3) no existing referral
 
@@ -197,7 +198,7 @@ describe("validateDiscount — referral discount", () => {
     mockChain.maybeSingle.mockResolvedValueOnce({  // (1) referrer = same email as buyer
       data: { id: "cust-1", customer_email: "user@test.com", referral_code: "SELFREF1" },
       error: null,
-    });
+    }).mockResolvedValueOnce({ data: { customer_email: "user@test.com" }, error: null });
     // Falls through to campaign lookup → default null → "Invalid discount code."
 
     const result = await validateDiscount({
@@ -209,12 +210,28 @@ describe("validateDiscount — referral discount", () => {
     expect(result.valid).toBe(false);
   });
 
+  it("blocks the owner's code when they are signed in, even with another email typed", async () => {
+    mockChain.maybeSingle.mockResolvedValueOnce({
+      data: { id: "cust-1", customer_email: "user@test.com", referral_code: "SELFREF2" }, error: null,
+    });
+
+    const result = await validateDiscount({
+      customerEmail: "someone-else@test.com",
+      discountCode: "SELFREF2",
+      subtotalCents: 14900,
+      verifiedCustomerId: "cust-1",
+    });
+
+    expect(result).toMatchObject({ valid: false });
+  });
+
   it("blocks referral for returning customers (result is invalid)", async () => {
     mockChain.maybeSingle
       .mockResolvedValueOnce({  // (1) referrer found
         data: { id: "ref-1", customer_email: "referrer@test.com", referral_code: "REFCODE1" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({  // (2) referred customer has paid orders → blocked
         data: { id: "existing-cust", paid_order_count: 3 },
         error: null,
@@ -235,6 +252,7 @@ describe("validateDiscount — referral discount", () => {
         data: { id: "ref-1", customer_email: "referrer@test.com", referral_code: "DUPREF12" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({ data: null, error: null })  // (2) new customer
       .mockResolvedValueOnce({                              // (3) existing active referral found
         data: { id: "existing-referral", status: "pending" },
@@ -393,8 +411,24 @@ describe("commitDiscount", () => {
       referralCode: "ABCD1234",
     });
 
-    expect(mockChain.insert).toHaveBeenCalled();
+    expect(mockChain.insert).toHaveBeenCalledWith(expect.objectContaining({ status: "pending" }));
     expect(result.referralId).toBe("referral-1");
+  });
+
+  it("records a self-referral as cancelled so it can never be paid", async () => {
+    mockChain.single.mockResolvedValueOnce({ data: { id: "referral-2" }, error: null });
+
+    await commitDiscount({
+      source: "referral",
+      customerEmail: "sandy@test.com",
+      customerId: "sandy",
+      orderId: "order-456",
+      discountAmountCents: 2000,
+      referrerCustomerId: "sandy",
+      referralCode: "FGVAYW38",
+    });
+
+    expect(mockChain.insert).toHaveBeenCalledWith(expect.objectContaining({ status: "cancelled" }));
   });
 
   it("returns empty object for store_credit (no additional DB write at commit time)", async () => {
@@ -448,6 +482,9 @@ describe("processReferralRewardOnDelivery", () => {
       },
       error: null,
     });
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { customer_id: "buyer-1", customer_email: "buyer@test.com" }, error: null }) // the order as placed
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }); // referrer's email
     mockChain.single.mockResolvedValueOnce({  // referrer customer lookup
       data: { id: "referrer-1", store_credit_balance: 0 },
       error: null,
@@ -483,6 +520,9 @@ describe("processReferralRewardOnDelivery", () => {
       data: { id: "ref-1", status: "pending", referrer_customer_id: "ref-cust", discount_amount_cents: 1000 },
       error: null,
     });
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { customer_id: "buyer-1", customer_email: "buyer@test.com" }, error: null }) // the order as placed
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }); // referrer's email
     mockChain.single.mockResolvedValueOnce({
       data: { id: "ref-cust", store_credit_balance: 0 },
       error: null,
@@ -510,6 +550,43 @@ describe("processReferralRewardOnDelivery", () => {
     const second = await processReferralRewardOnDelivery("order-1", "ref-1", 30000);
     expect(second).toBeNull();
     expect(mockChain.insert).not.toHaveBeenCalled();
+  });
+
+  it("pays nothing when the referrer placed the order themselves, and cancels the referral", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "sandy", discount_amount_cents: 2000 }, error: null })
+      .mockResolvedValueOnce({ data: { customer_id: "sandy", customer_email: "sandy@test.com" }, error: null });
+
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 203842);
+
+    expect(result).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled(); // no ledger credit
+    expect(mockChain.update).toHaveBeenCalledWith({ status: "cancelled" });
+  });
+
+  it("pays nothing when the order used another email saved on the referrer's record", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "sandy", discount_amount_cents: 2000 }, error: null })
+      .mockResolvedValueOnce({ data: { customer_id: "other-record", customer_email: "Sandy.Alt@Test.com " }, error: null })
+      .mockResolvedValueOnce({ data: { customer_email: "sandy@test.com" }, error: null });
+    // The referrer's other saved emails (customer_emails) end their query on .eq().
+    mockChain.from.mockImplementation((t: string) =>
+      t === "customer_emails" ? ({ select: () => ({ eq: () => Promise.resolve({ data: [{ email: "sandy.alt@test.com" }], error: null }) }) } as never) : mockChain);
+
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 203842);
+
+    expect(result).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled();
+  });
+
+  it("pays nothing, and leaves the referral pending, when it can't check the order", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "r", discount_amount_cents: 1000 }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: "timeout" } });
+
+    expect(await processReferralRewardOnDelivery("order-123", "ref-1", 30000)).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled();
+    expect(mockChain.update).not.toHaveBeenCalled();
   });
 
   it("does not issue reward for cancelled referrals", async () => {

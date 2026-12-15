@@ -83,6 +83,31 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+// ── Self-referral ─────────────────────────────────────────────────────────────
+
+export const SELF_REFERRAL_ERROR = "You cannot use your own referral code.";
+
+/**
+ * True when the person using a referral code is the code's owner: the same
+ * customer record, their main email, or any other email saved on their
+ * record. Throws if it can't check, so callers can refuse rather than guess.
+ */
+export async function isSelfReferral(
+  referrerCustomerId: string,
+  who: { email?: string | null; customerId?: string | null },
+): Promise<boolean> {
+  if (who.customerId && who.customerId === referrerCustomerId) return true;
+  const email = who.email ? normalizeEmail(who.email) : "";
+  if (!email) return false;
+  const [main, extra] = await Promise.all([
+    supabaseAdmin.from("customers").select("customer_email").eq("id", referrerCustomerId).maybeSingle(),
+    supabaseAdmin.from("customer_emails").select("email").eq("customer_id", referrerCustomerId),
+  ]);
+  if (main.error || extra.error) throw new Error(`self-referral check failed: ${(main.error ?? extra.error)!.message}`);
+  const owned = [main.data?.customer_email, ...((extra.data ?? []) as { email: string | null }[]).map((e) => e.email)];
+  return owned.some((e) => !!e && normalizeEmail(e) === email);
+}
+
 // ── Subscriber coupon code generation & assignment ────────────────────────────
 
 /** Generate a 6-character alphanumeric coupon code (uppercase, no ambiguous chars). */
@@ -200,7 +225,8 @@ async function validateWelcomeDiscount(
 async function validateReferralDiscount(
   referralCode: string,
   referredEmail: string | null,
-  subtotalCents: number
+  subtotalCents: number,
+  verifiedCustomerId: string | null = null,
 ): Promise<DiscountValidation> {
   // 1. Look up the owner of this referral code
   const { data: referrer } = await supabaseAdmin
@@ -218,10 +244,15 @@ async function validateReferralDiscount(
   }
 
   {
-    // 2. No self-referrals
-    if (normalizeEmail(referrer.customer_email) === referredEmail) {
-      return { valid: false, error: "You cannot use your own referral code." };
+    // 2. No self-referrals: not the owner's account, main email or other emails
+    let self: boolean;
+    try {
+      self = await isSelfReferral(referrer.id, { email: referredEmail, customerId: verifiedCustomerId });
+    } catch (e) {
+      console.error("[discount]", e instanceof Error ? e.message : e);
+      return { valid: false, error: "We couldn't check this referral code. Please try again." };
     }
+    if (self) return { valid: false, error: SELF_REFERRAL_ERROR };
 
     // 3. Referred email must have no prior paid orders
     const { data: referredCustomer } = await supabaseAdmin
@@ -557,7 +588,7 @@ export async function validateDiscount(params: {
 
   if (code) {
     // 1. Try referral code (8-char codes in customers.referral_code)
-    const referralResult = await validateReferralDiscount(code, email, subtotalCents);
+    const referralResult = await validateReferralDiscount(code, email, subtotalCents, params.verifiedCustomerId ?? null);
     if (referralResult.valid) return referralResult;
 
     // 2. Try subscriber welcome coupon (6-char code in email_subscribers)
@@ -693,6 +724,15 @@ export async function commitDiscount(params: {
   }
 
   if (params.source === "referral" && params.referrerCustomerId && params.referralCode) {
+    // Checkout already refuses an owner's own code. If one gets through anyway,
+    // keep the record but cancelled, so no reward is ever paid for it.
+    let self = true;
+    try {
+      self = await isSelfReferral(params.referrerCustomerId, { email, customerId: params.customerId });
+    } catch (e) {
+      console.error("[discount] referral recorded as cancelled:", e instanceof Error ? e.message : e);
+    }
+    if (self) console.warn(`[discount] Self-referral on order ${params.orderId}: referral recorded as cancelled, no reward will be paid.`);
     const { data: referral } = await supabaseAdmin
       .from("referrals")
       .insert({
@@ -700,7 +740,7 @@ export async function commitDiscount(params: {
         referral_code: params.referralCode,
         referred_customer_email: email,
         referred_order_id: params.orderId,
-        status: "pending",
+        status: self ? "cancelled" : "pending",
         discount_amount_cents: params.discountAmountCents,
       })
       .select("id")
@@ -819,6 +859,28 @@ export async function processReferralRewardOnDelivery(
   if (!referral) return null;
   if (referral.status === "rewarded") return null;
   if (referral.status === "cancelled") return null;
+
+  // Never pay a referrer for their own order. Checked against the order as
+  // placed, not just the email typed at checkout.
+  const { data: placed, error: placedError } = await supabaseAdmin
+    .from("orders")
+    .select("customer_id, customer_email")
+    .eq("id", orderId)
+    .maybeSingle();
+  let self: boolean;
+  try {
+    if (placedError || !placed) throw new Error(placedError?.message ?? "order not found");
+    self = await isSelfReferral(referral.referrer_customer_id, { email: placed.customer_email, customerId: placed.customer_id });
+  } catch (e) {
+    // Can't confirm it's a real referral: pay nothing now and leave it pending.
+    console.error(`[discount] Referral reward for order ${orderId} not paid:`, e instanceof Error ? e.message : e);
+    return null;
+  }
+  if (self) {
+    await supabaseAdmin.from("referrals").update({ status: "cancelled" }).eq("id", referralId).in("status", ["pending", "qualified"]);
+    console.warn(`[discount] Self-referral on order ${orderId}: referral cancelled, no reward paid.`);
+    return null;
+  }
 
   const rewardDollars = getReferralRewardDollars(orderAmountCents);
 
