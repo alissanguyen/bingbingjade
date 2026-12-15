@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/cleanup-image-uploads",
       "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/customer-data-retention",
+      "schedule": "15 4 * * *"
     }
   ]
 }

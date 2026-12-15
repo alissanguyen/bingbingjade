@@ -44,6 +44,7 @@ import { validateStoreCredit, reserveStoreCredit, releaseStoreCreditReservation 
 import { requiresTaxId, encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
 import { getDepositTotalCents } from "@/lib/reservations";
 import { finalizeProductOrder } from "@/lib/orders";
+import { accountMetadata, recordPlacedByCustomer, signedInCustomerIdForCheckout } from "@/lib/customer-platform/order-association";
 import { hostedPaymentMethodTypes } from "@/lib/checkout/payment-methods";
 import { priceCart, checkCodeStacking, campaignMetadata } from "@/lib/checkout/cart-pricing";
 import { buildShippingOptions, isSupportedCountry, standardShippingCents, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE } from "@/lib/checkout/hosted-shipping";
@@ -288,6 +289,7 @@ export async function POST(req: NextRequest) {
       });
       await releaseHoldsForRef(holdRef);
       if (!result) return fail(500, "This order could not be completed. Please try again.", storeCreditReservationRef);
+      await recordPlacedByCustomer(result.orderId, await signedInCustomerIdForCheckout());
       return json({
         zeroBalance: true,
         orderNumber: result.orderNumber,
@@ -338,6 +340,7 @@ export async function POST(req: NextRequest) {
     ...discountMetadata,
     ...campaignMetadata(campaign),
     ...(email ? { cust_email: email } : {}),
+    ...accountMetadata(await signedInCustomerIdForCheckout()),
     ...(taxIdCiphertext ? { ship_tax_id_enc: taxIdCiphertext, ship_tax_id_last4: taxIdLast4Value! } : {}),
     ...(taxCalculationId ? { tax_calculation_id: taxCalculationId } : {}),
     ...(storeCreditAppliedCents > 0 && storeCreditRowId && storeCreditReservationRef

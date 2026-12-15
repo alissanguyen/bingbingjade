@@ -6,6 +6,8 @@ import { ClearCartOnSuccess } from "./ClearCartOnSuccess";
 import { TrackPurchaseOnSuccess } from "./TrackPurchaseOnSuccess";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
+import { customerAccountsEnabled } from "@/lib/customer-platform/flags";
+import { getCustomerSession } from "@/lib/customer-platform/session";
 
 export const metadata = {
   title: "Order Confirmed",
@@ -69,6 +71,11 @@ export default async function CheckoutSuccessPage({
   // Ship Now: confirmed now, payment held for the 24-hour change-of-mind window.
   const isShipNowHold = isAwaitingCapture && !isLivestreamOrder && !!orderData &&
     orderData.order_items.length > 0 && orderData.order_items.every((i) => i.inventory_type === "available_now");
+
+  // Post-purchase invitation: only when accounts are live and the buyer is
+  // not already signed in. Links to /login only — the email is never put in
+  // the URL; the customer types it and proves it with a one-time code.
+  const showAccountInvite = customerAccountsEnabled() && !(await getCustomerSession().catch(() => null));
 
   return (
     <div>
@@ -159,6 +166,21 @@ export default async function CheckoutSuccessPage({
           </div>
         </div>
       </div>
+
+      {showAccountInvite && (
+        <div className="flex justify-center px-6 pt-10">
+          <div className="w-full max-w-xl rounded-2xl border border-emerald-100 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 px-6 py-6 text-center">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400">Optional</p>
+            <h2 className="mt-2 text-lg font-light text-gray-900 dark:text-gray-100">Keep track of this piece in your account</h2>
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
+              Sign in with the email you used for this order to follow it, view your collection and see your rewards. No password required.
+            </p>
+            <Link href="/login?next=%2Faccount%2Forders" className="inline-block mt-4 rounded-full bg-emerald-800 hover:bg-emerald-900 px-6 py-2.5 text-sm font-semibold text-white transition-colors">
+              View my account
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Note */}
       <div className="flex justify-center py-8 px-6">

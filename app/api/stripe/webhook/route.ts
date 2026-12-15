@@ -26,6 +26,7 @@ import { authorizationFacts } from "@/lib/stripe-authorization";
 import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-events";
 import type Stripe from "stripe";
 import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
+import { ACCOUNT_METADATA_KEY, recordPlacedByCustomer } from "@/lib/customer-platform/order-association";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -750,6 +751,10 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
     // already handled the idempotent markItemsAsSold no-op.
     return NextResponse.json({ received: true });
   }
+
+  // Signed-in checkout: associate the order with the account that placed it
+  // (additive; non-fatal; never alters amounts, status or capture).
+  await recordPlacedByCustomer(result.orderId, session.metadata?.[ACCOUNT_METADATA_KEY]);
 
   if (authorizationPending) {
     await supabase

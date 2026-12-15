@@ -15,6 +15,8 @@ import { AnnouncementBanner } from "./components/AnnouncementBanner";
 import { BannerErrorBoundary } from "./components/BannerErrorBoundary";
 import { WhatsAppFloatingButton } from "./components/WhatsAppFloatingButton";
 import { RefCapture } from "./components/RefCapture";
+import { EngagementConfig } from "./components/EngagementConfig";
+import { customerAccountsEnabled, engagementTrackingEnabled } from "@/lib/customer-platform/flags";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Suspense } from "react";
@@ -72,6 +74,9 @@ export default async function RootLayout({
   const pathname = headersList.get("x-pathname") ?? "";
   const isAdmin = ADMIN_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isStudio = headersList.get("x-is-studio") === "1";
+  const accountsEnabled = customerAccountsEnabled();
+  // Never collect engagement on staff pages.
+  const engagementEnabled = engagementTrackingEnabled() && !isAdmin && !isStudio;
 
   const { data: navCollections } = await supabaseAdmin
     .from("collections")
@@ -84,6 +89,7 @@ export default async function RootLayout({
       <body className={`${montserrat.variable} antialiased min-h-screen flex flex-col bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100`}>
         <ThemeProvider>
           <CartProvider>
+          <EngagementConfig enabled={engagementEnabled} />
           {isStudio ? (
             <>{children}</>
           ) : (
@@ -108,7 +114,7 @@ export default async function RootLayout({
                   </div>
                 )}
                 <div className="border-b border-gray-200 dark:border-gray-800">
-                  <Navbar collections={navCollections ?? []} />
+                  <Navbar collections={navCollections ?? []} accountsEnabled={accountsEnabled} />
                 </div>
                 {!isAdmin && <CategoryBar />}
               </header>

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { trackEngagement } from "@/lib/engagement/client";
 import Link from "next/link";
 import { ProductGallery } from "./ProductGallery";
 import { buildWhatsAppLink } from "@/lib/whatsapp";
@@ -104,6 +105,12 @@ interface Props {
 export function ProductPageClient({ product, productImages, productVideos, options, eventPrice, campaignEventId }: Props) {
   const { addToCart, items: cartItems } = useCart();
   const [addedToCart, setAddedToCart] = useState(false);
+
+  // First-party product view (deduplicated server-side per tab-session per
+  // 30 min). Runs after render, never blocks the page; no-op unless enabled.
+  useEffect(() => {
+    trackEngagement({ type: "product_view", product_id: product.id });
+  }, [product.id]);
 
   // Reservation unlock state
   const [reservationCode, setReservationCode] = useState("");

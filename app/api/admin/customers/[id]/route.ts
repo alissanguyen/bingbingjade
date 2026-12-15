@@ -121,7 +121,24 @@ export async function PATCH(
   }
   if (body.notes !== undefined) updates.notes = body.notes?.trim() || null;
   if (body.customer_name !== undefined) updates.customer_name = body.customer_name.trim();
-  if (body.customer_email !== undefined) updates.customer_email = body.customer_email.trim().toLowerCase();
+  if (body.customer_email !== undefined) {
+    const nextEmail = body.customer_email.trim().toLowerCase();
+    // An activated customer account signs in with this email; editing it here
+    // would silently desync it from the sign-in identity. Those changes go
+    // through Customer Accounts → email change (audited, sessions revoked).
+    const { data: current } = await supabaseAdmin
+      .from("customers")
+      .select("customer_email, auth_user_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (current?.auth_user_id && current.customer_email.trim().toLowerCase() !== nextEmail) {
+      return NextResponse.json(
+        { error: "This customer has an activated account. Change their email from Customer Accounts so their sign-in stays in sync." },
+        { status: 409 },
+      );
+    }
+    updates.customer_email = nextEmail;
+  }
   if (body.customer_phone !== undefined) updates.customer_phone = body.customer_phone?.trim() || null;
 
   const { data, error } = await supabaseAdmin

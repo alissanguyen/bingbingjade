@@ -20,6 +20,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCart } from "@/app/components/CartContext";
+import { trackEngagement } from "@/lib/engagement/client";
 import { supabase } from "@/lib/supabase";
 import { ALLOWED_COUNTRIES } from "@/lib/shipping";
 import { requiresTaxId } from "@/lib/tax-id-countries";
@@ -184,6 +185,7 @@ export function HostedCheckoutClient() {
     if (creditPreview?.forfeit && !forfeitAck) { setError("Please confirm the store credit terms below."); return; }
     setLoading(true);
     setError(null);
+    trackEngagement({ type: "checkout_start", metadata: { item_count: available.length, flow: "hosted" } });
     try {
       const res = await fetch("/api/stripe/hosted-checkout", {
         method: "POST",

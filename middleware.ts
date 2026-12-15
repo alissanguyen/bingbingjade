@@ -118,9 +118,15 @@ export function middleware(request: NextRequest) {
   const isPartnerPath = matchesPrefix(pathname, PARTNER_PROTECTED);
   const isProtected = isEmployeePath || isPartnerPath;
 
+  // Customer account pages are private per-customer responses: never let a
+  // CDN or shared cache store them. (Authentication itself is verified
+  // server-side in app/account/layout.tsx — middleware does no DB work, so
+  // public storefront pages pay nothing for customer accounts.)
+  const isCustomerPrivatePath = matchesPrefix(pathname, ["/account", "/login"]);
+
   const withCommonHeaders = (res: NextResponse) => {
     res.headers.set("x-pathname", pathname);
-    if (isEmployeePath) res.headers.set("Cache-Control", "no-store");
+    if (isEmployeePath || isCustomerPrivatePath) res.headers.set("Cache-Control", "private, no-store");
     return res;
   };
 
