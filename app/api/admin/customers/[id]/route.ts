@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { requireAdminSession } from "@/lib/approved-auth";
+import { creditHistory, customerReferrals } from "@/lib/referral-admin";
 
 const isAdmin = requireAdminSession;
 
@@ -62,6 +63,17 @@ export async function GET(
     rewarded: referralList.filter((r) => r.status === "rewarded").length,
   };
 
+  // Who they referred (and on which order), who referred them, and the
+  // history behind their balance. A failure here leaves the rest of the page.
+  const rewards = await Promise.all([
+    customerReferrals(id, [data.customer_email, ...(emails ?? []).map((e) => e.email)], (orders ?? []).map((o) => o.id)),
+    creditHistory(id),
+  ]).then(([refs, history]) => ({ referrals_made: refs.made, referred_by: refs.referredBy, credit_history: history }))
+    .catch((e) => {
+      console.error("[admin/customers] referral details:", e instanceof Error ? e.message : e);
+      return { referrals_made: null, referred_by: null, credit_history: null };
+    });
+
   return NextResponse.json({
     customer: {
       ...data,
@@ -70,6 +82,7 @@ export async function GET(
       customer_phones: phones ?? [],
       customer_addresses: addresses ?? [],
       referral_stats: referralStats,
+      ...rewards,
     },
   });
 }

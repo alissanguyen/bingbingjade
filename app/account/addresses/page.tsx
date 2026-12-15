@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { listSavedAddresses, pastOrderAddresses } from "@/lib/customer-platform/addresses";
 import { ALLOWED_COUNTRIES } from "@/lib/shipping";
 import { PageHeader } from "../ui";
@@ -8,7 +8,7 @@ import { AddressBookClient } from "./AddressBookClient";
 export const metadata: Metadata = { title: "My Addresses" };
 
 export default async function AddressesPage() {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/addresses");
   const saved = await listSavedAddresses(session.customer.id);
   const past = await pastOrderAddresses(session.customer.id, saved);
 

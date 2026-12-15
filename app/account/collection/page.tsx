@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { collectionThumb, getCustomerCollection } from "@/lib/customer-platform/account-data";
 import { EmptyState, JadePlaceholder, PageHeader, fmtShortDate } from "../ui";
 
@@ -13,7 +13,7 @@ const CATEGORY_LABEL: Record<string, string> = {
 };
 
 export default async function CollectionPage() {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/collection");
   const { pieces, pendingCount } = await getCustomerCollection(session.customer.id);
 
   return (

@@ -27,10 +27,10 @@ Status vocabulary used throughout:
 | Production verification SQL (`production_security_summary.sql`) | Executed by owner; all rows PASS except row 8 (storage), which is fixed by migration 150 |
 | Administrator password | **Changed by owner** (exact time not recorded here) |
 | Environment variables (incl. `CUSTOMER_AUTH_SECRET`) | Updated by owner; values not visible to this review |
-| Deployed application | Still the pre-remediation `main` build. Compatible with 148/149 (see §3) |
-| Migration 150 (staff sessions, storage policies, deny-by-default) | Implemented and tested locally. **Not applied** |
-| Security hotfix code (this branch) | Implemented and tested locally. **Not deployed** |
-| Customer accounts / invitations / engagement tracking | Must stay **disabled** in production (§10) |
+| Deployed application | **Security hotfix + Phase 1 (flags off) deployed to production** 2026-12-15 (merge `e739ea3`). Verified read-only: storefront 200, staff pages require the new session, legacy cookies rejected, `verify-admin` 404, `/login` 404, `/account` → home, engagement 204 |
+| Migration 150 (staff sessions, storage policies, deny-by-default) | **Applied to production** (2026-12-15) and **verified** (summary 10/10 PASS) |
+| Feature flags (Production) | Owner confirmed accounts, invitations and engagement are **off** |
+| Remaining owner actions | Staff smoke test, partner/employee password rotation, sourcing link rotation, Supabase log export (§13 steps 6–9) |
 
 ---
 
@@ -234,6 +234,7 @@ No production data was modified. No sensitive values were extracted into this re
 | Referrals | 1 referral (May 2026), rewarded once | **No evidence** of misuse |
 | Storage uploads (V7) | `product-images`: 37 files, `product-videos`: 6 files, all created in March 2026 (newest 2026-03-17); nothing later. Top-level listing only | **No evidence** of unauthorized uploads in these buckets |
 | `site_banners` (V4) | 1 row. Content looked normal at review time; no change history exists | **Cannot be investigated** (no history). Owner should confirm the banner content is theirs |
+| Vercel runtime logs (2026-12-08 09:19 → 2026-12-15 09:19 UTC, exported) | 1,198 function log lines (console output only — Vercel does not record every request, and **direct Supabase API access never passes through Vercel**). No log lines from login, admin, `verify-admin`, sourcing or credit endpoints (those routes do not log on success or failure). 9 orders and 1 sourcing deposit created normally. 2 `POST /` requests (2026-12-10, 2026-12-12) with an invalid Server Action id — typical automated framework-exploit scanning; the installed Next 16.1.6 / React 19.2.3 are newer than the patched releases for the known React Server Components issues | **No evidence** of misuse; **cannot confirm or exclude** table reads or password guessing (wrong log source / not logged) |
 | Staff logins | Logins were never audited before this change. `audit_logs` (oldest entry 2026-08-04) since October shows only admin and cron actions consistent with normal operations | **Cannot be investigated** from application data. Requires hosting logs |
 | Password hashes in `audit_logs` | 0 rows | **No exposure** |
 | Sourcing links | 3 requests: 2 paid with open credit (Aug and Dec 2026), 1 awaiting payment (Apr 2026). 0 private checkout offers | Tokens **exposed**; use **cannot be investigated** without hosting logs |
@@ -250,7 +251,7 @@ Log retention on Supabase and Vercel is short and depends on the plan. Export **
    - Requests from the owner's own probes on 2026-12-15 are expected.
 2. **Supabase → Logs → Storage.** Look for `POST /object/product-images/…` or `product-videos/…` uploads.
 3. **Supabase → Logs → Postgres.** Look for errors around 148/149.
-4. **Vercel → Project → Logs.** Export runtime logs for `/api/stripe/verify-admin`, `/admin-login`, `/api/approved/login` and `/api/admin/*`, and for the private sourcing pages.
+4. **Vercel → Project → Logs** — *done for 2026-12-08 → 2026-12-15 via `vercel logs` (stored outside the repo by the owner).* Export runtime logs for `/api/stripe/verify-admin`, `/admin-login`, `/api/approved/login` and `/api/admin/*`, and for the private sourcing pages.
 5. **Stripe → Payments**, for the period since the store credits were issued. Reconcile against the 6 store-credit redemptions and 8 coupon redemptions above.
 
 Store exports outside Git (they contain IPs and emails).

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { IssueStoreCreditForm } from "@/app/components/IssueStoreCreditForm";
+import { ReferralRewards } from "./ReferralRewards";
 
 type StoreCreditRow = {
   id: string;
@@ -158,6 +159,8 @@ export function StoreCreditsAdminClient() {
           </tbody>
         </table>
       </div>
+
+      <ReferralRewards />
     </div>
   );
 }
