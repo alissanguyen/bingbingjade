@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { getCustomerCoupons, getCustomerRewards } from "@/lib/customer-platform/account-data";
 import { formatUsd } from "@/lib/customer-platform/order-view";
 import { Card, CardTitle, PageHeader, WalletBadge, fmtShortDate } from "../ui";
@@ -8,7 +8,7 @@ import { CopyCode } from "./CopyCode";
 export const metadata: Metadata = { title: "Rewards & Offers" };
 
 export default async function RewardsPage() {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/rewards");
   const c = session.customer;
   // Read-only: nothing on this page writes to coupons, credits or ledgers.
   const [rewards, offers] = await Promise.all([

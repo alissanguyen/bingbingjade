@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
-import { getCustomerSession, customerGreetingName } from "@/lib/customer-platform/session";
+import { customerGreetingName, requireCustomer } from "@/lib/customer-platform/session";
 import { getCustomerCollection, getCustomerCoupons, getCustomerRewards, listCustomerOrders, collectionThumb } from "@/lib/customer-platform/account-data";
 import { customerOrderStatus, formatUsd } from "@/lib/customer-platform/order-view";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -10,7 +10,7 @@ import { Badge, Card, CardTitle, EmptyState, JadePlaceholder, fmtDate, fmtShortD
 export const metadata: Metadata = { title: "Overview" };
 
 export default async function AccountDashboard({ searchParams }: { searchParams: Promise<{ welcome?: string }> }) {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account");
   const c = session.customer;
   const { welcome } = await searchParams;
 

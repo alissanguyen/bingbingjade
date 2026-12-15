@@ -2,7 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { collectionGallery, collectionThumb, getCollectionPiece } from "@/lib/customer-platform/account-data";
 import { formatUsd, lineTotalCents } from "@/lib/customer-platform/order-view";
 import { Card, CardTitle, JadePlaceholder, fmtDate } from "../../ui";
@@ -10,7 +10,7 @@ import { Card, CardTitle, JadePlaceholder, fmtDate } from "../../ui";
 export const metadata: Metadata = { title: "Collection piece" };
 
 export default async function CollectionPiecePage({ params }: { params: Promise<{ itemId: string }> }) {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/collection");
   const { itemId } = await params;
   const piece = await getCollectionPiece(session.customer.id, itemId);
   if (!piece) notFound();

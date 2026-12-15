@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { Card, CardTitle, PageHeader, fmtDate } from "../ui";
 import { SignOutButton } from "../SignOutButton";
@@ -10,7 +10,7 @@ import { engagementTrackingEnabled } from "@/lib/customer-platform/flags";
 export const metadata: Metadata = { title: "Account Settings" };
 
 export default async function SettingsPage() {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/settings");
   const c = session.customer;
 
   const [{ data: openRequests }, { data: subscriber }] = await Promise.all([

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
-import { getCustomerSession } from "@/lib/customer-platform/session";
+import { requireCustomer } from "@/lib/customer-platform/session";
 import { listCustomerOrders } from "@/lib/customer-platform/account-data";
 import { customerOrderStatus, customerPaymentStatus, formatUsd } from "@/lib/customer-platform/order-view";
 import { Badge, EmptyState, JadePlaceholder, PageHeader, fmtDate } from "../ui";
@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "My Orders" };
 const PAGE_SIZE = 10;
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
-  const session = (await getCustomerSession())!;
+  const session = await requireCustomer("/account/orders");
   const { page: pageRaw } = await searchParams;
   const page = Math.max(1, Math.min(1000, Number.parseInt(pageRaw ?? "1", 10) || 1));
   const { orders, total } = await listCustomerOrders(session.customer.id, page, PAGE_SIZE);
