@@ -15,10 +15,9 @@ vi.mock("@/lib/store-credit", () => ({ restoreStoreCredit: vi.fn() }));
 const syncOrderPaymentsRefundStatusMock = vi.fn();
 vi.mock("@/lib/orders", () => ({ syncOrderPaymentsRefundStatus: (...args: unknown[]) => syncOrderPaymentsRefundStatusMock(...args) }));
 
-process.env.ADMIN_PASSWORD = "test-admin-password";
-vi.mock("next/headers", () => ({
-  cookies: () => Promise.resolve({ get: (name: string) => (name === "admin_session" ? { value: "test-admin-password" } : undefined) }),
-}));
+// Staff auth is server-side sessions now (lib/staff-session.ts); this suite
+// tests refund logic, so the admin gate is stubbed as an authenticated admin.
+vi.mock("@/lib/approved-auth", () => ({ requireAdminSession: () => Promise.resolve(true) }));
 
 const { POST } = await import("@/app/api/admin/orders/[id]/refund/route");
 

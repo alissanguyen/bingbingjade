@@ -1,15 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { hashPassword } from "@/lib/approved-auth";
+import { hashPassword, requireAdminSession } from "@/lib/approved-auth";
 import { logAudit } from "@/lib/audit";
+import { revokeStaffSessionsForUser } from "@/lib/staff-session";
 
 /** Admin-only — approved users cannot manage other approved users. */
-async function isAdmin(): Promise<boolean> {
-  const cookieStore = await cookies();
-  const session = cookieStore.get("admin_session")?.value;
-  return !!session && session === process.env.ADMIN_PASSWORD;
-}
+const isAdmin = requireAdminSession;
 
 const USER_SELECT = "id, email, full_name, access_level, role, is_active, session_version, generation_tokens, created_at";
 
@@ -161,7 +157,11 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Password must be at least 8 characters." }, { status: 400 });
     }
     updates.password_hash = hashPassword(body.password);
+    // A password change always ends every existing session of that account.
+    updates.session_version = existing.session_version + 1;
   }
+  // Deactivating an account also ends its sessions.
+  if (body.isActive === false) updates.session_version = existing.session_version + 1;
   if (body.revokeSessions) {
     updates.session_version = existing.session_version + 1;
   }
@@ -195,6 +195,13 @@ export async function PATCH(req: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+  // session_version already invalidates every older session on the next
+  // request; also mark the rows revoked so the sessions list is accurate.
+  let sessionsRevoked = 0;
+  if (updates.session_version !== undefined) {
+    sessionsRevoked = await revokeStaffSessionsForUser(body.id, body.password !== undefined ? "password_changed" : body.revokeSessions ? "revoked_by_admin" : "account_restricted");
+  }
+
   if (existing.role === "catalog_contributor") {
     const profileUpdates: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (body.fullName !== undefined) profileUpdates.display_name = body.fullName.trim();
@@ -221,7 +228,9 @@ export async function PATCH(req: NextRequest) {
     entityType: "approved_user",
     entityId: body.id,
     previousValue: existing,
-    newValue: updates,
+    // Never write password hashes into the audit log.
+    newValue: { ...updates, ...(updates.password_hash !== undefined ? { password_hash: "[changed]" } : {}) },
+    metadata: { sessionsRevoked },
   });
 
   return NextResponse.json({ user });

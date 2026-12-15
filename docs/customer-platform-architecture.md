@@ -1,0 +1,587 @@
+# Customer Platform — Architecture (Phase 1: Identity, Authentication & Account Foundation)
+
+Status (2026-12-15): **implemented on branch `feat/customer-accounts-phase1`, not deployed.** Migrations 146–149 are **applied to production** (146/147 on 2026-12-14; 148/149 on 2026-12-15, verified with `production_security_summary.sql`). Migration 150 and the security hotfix (staff sessions, credit ownership, storage, order privacy) are implemented and tested locally, **not applied/deployed** — see **`docs/security-remediation.md`**, which supersedes §9, §12 (pre-existing items) and §14.11 below for production security.
+Everything ships **disabled** behind feature flags (§8). With the flags off, the storefront, checkout,
+admin and emails behave exactly as before.
+
+This is the central reference for the customer platform. Phase 2 and Phase 3 should extend this file.
+
+---
+
+## 1. Audit findings (pre-existing system)
+
+| Area | What exists | Consequence for Phase 1 |
+|---|---|---|
+| Customer identity | `customers` (`id` uuid, `customer_email` UNIQUE, case-sensitive). `lib/orders.ts upsertCustomer` matches the checkout email **exactly** and sets `orders.customer_id`. Emails are normalised trim+lowercase by checkout (`lib/discount.ts normalizeEmail`). | `customers.id` stays the **permanent customer ID**. No new customer table. Accounts are columns on `customers`. |
+| Duplicate identities | Older rows may differ only by case/whitespace (unique constraint is case-sensitive). | Linking matches on `lower(btrim(email))`, picks exact match then oldest, and opens an admin review for the others. Never auto-merges. |
+| Addresses | `customer_addresses` rows are immutable per-order shipping snapshots (`orders.shipping_address_id`). | Editable address book is a **separate** table `customer_saved_addresses`. Past order addresses are never edited. |
+| Rewards | Legacy referral credit (`customers.store_credit_balance`, `store_credit_ledger`, `referrals`) + code-based `store_credits` / `store_credit_transactions`. | Shown read-only. No balance, ledger or expiry is written by any Phase 1 code path. |
+| Coupons | Personal `coupon_campaigns` by `customer_email` (status computed by `lib/coupon-status.ts`), subscriber welcome coupon on `email_subscribers`. | Shown read-only using the shop's own status functions; viewing never changes expiry or redemption counts. |
+| Orders | `order_status`, `status` (paid/unpaid/refunded), `capture_status` (manual capture lifecycle), `fee_breakdown` (dollars), claim refunds, returns. | Customer wording mapped in `lib/customer-platform/order-view.ts`. Authorizations are never described as payment. Money is from stored values only. |
+| Product data on orders | `order_items` stored name/price only; product rows can be edited or deleted after sale. | Added `order_items.product_snapshot` (purchase-time allowlisted copy, no price/cost keys) via trigger; one-time backfill labelled `backfill`. |
+| Cart | `localStorage` (`bbj_cart`). | Login/logout never touches the cart. |
+| Auth infrastructure | Supabase (supabase-js 2.99), no `@supabase/ssr`. Admin = `admin_session` cookie; partners/employees = HMAC `approved_session` (both **replaced** by server-side staff sessions in the security remediation — `lib/staff-session.ts`, migration 150). | Supabase Auth email OTP used **only to prove email ownership**; the shop issues its own opaque session (§4). Separate cookie names; no shared privilege. |
+| Analytics | GA4 + Vercel Analytics; no first-party product analytics; no consent manager. | Lightweight first-party `engagement_events`, off by default, honours GPC/DNT (§7). |
+| Public data exposure | Products/options public reads are column-limited by **migration 143** (verified in production 2026-12-15: cost, vendor, exchange-rate and pricing columns are refused to the public key). **But** 14 older internal tables had no RLS and were readable with the public key, and `SECURITY DEFINER` functions were executable with it (§14.2). | New tables are RLS-on with no policies (service role only). Migration 148 closes the older exposure. |
+| Certificates | Only `claim_items.certificate_number` (internal). No customer-facing certificate documents exist. | Collection shows no certificate data. Documented as missing data for Phase 2. |
+| Email suppression | `email_subscribers.unsubscribed_at`; no bounce/complaint tracking. | Invitations exclude unsubscribed addresses; bounces are not yet tracked (§12). |
+
+---
+
+## 2. Feature map
+
+| Feature | Route(s) | Code |
+|---|---|---|
+| Passwordless sign-in | `/login`, `POST /api/customer-auth/request-code`, `POST /api/customer-auth/verify-code`, `POST /api/customer-auth/sign-out` | `lib/customer-platform/{otp,session,rate-limit,link,validation,request-guard}.ts` |
+| Dashboard | `/account` | `app/account/page.tsx` |
+| Orders | `/account/orders`, `/account/orders/[orderNumber]` | `lib/customer-platform/account-data.ts`, `order-view.ts` |
+| My Jade Collection | `/account/collection`, `/account/collection/[itemId]` | `account-data.ts` (`getCustomerCollection`) |
+| Rewards & offers (read-only) | `/account/rewards` | `account-data.ts`, `rewards-view.ts` |
+| Address book | `/account/addresses`, `/api/account/addresses[/id]` | `lib/customer-platform/addresses.ts` |
+| Profile & requests | `/account/settings`, `PATCH /api/account/profile`, `POST /api/account/requests`, `POST /api/account/preferences` | |
+| Checkout prefill (signed-in only) | `GET /api/account/checkout-prefill` | `lib/customer-platform/checkout-prefill.ts` |
+| Signed-in order association | Stripe metadata `acct_cid` → `orders.placed_by_customer_id` | `lib/customer-platform/order-association.ts` |
+| Post-purchase invite | `/checkout/success` | link to `/login` only |
+| Admin accounts, spend, reviews, requests, invitations | `/customers-admin/accounts`, panel on `/customers-admin/[id]`, `/api/admin/customer-accounts/**` | `lib/customer-platform/{admin,invitations}.ts` |
+| Engagement tracking | `POST /api/engagement` | `lib/engagement/{events,server,client}.ts` |
+| Retention | `GET /api/cron/customer-data-retention` (daily 04:15 UTC) | |
+
+---
+
+## 3. Database (migrations 146, 147, 148)
+
+### Relationships
+
+```
+auth.users (Supabase Auth; email proof only)
+    │ 1:1 (customers.auth_user_id, unique where not null)
+customers ──< orders.customer_id            (business customer from checkout email; unchanged meaning)
+    │     ──< orders.placed_by_customer_id  (account signed in at checkout; new, additive)
+    │     ──< customer_sessions             (our sessions; sha256 token hash only)
+    │     ──< customer_saved_addresses      (editable address book; ≤ 20, one default)
+    │     ──< customer_account_requests     (email change / data access / deletion / correction; one open per type)
+    │     ──< customer_invitations          (send log + in-flight lock)
+    │     ──< customer_link_reviews         (identity conflicts for admin review)
+    │     ──< engagement_events.customer_id (nullable; SET NULL on delete)
+orders ──< order_items.product_snapshot     (purchase-time product copy)
+customer_admin_overview (view)              (lifetime spend; service role only)
+```
+
+### migration_146 (additive, idempotent)
+- `customers`: `auth_user_id`, `account_status` (`active|restricted|closed`, default `active`), `account_activated_at`, `last_login_at`, `account_closed_at`, `first_name`, `last_name`, `profile_phone`, `profile_updated_at`. Normalised-email indexes on `customers`, `orders`, `store_credits`.
+- `orders.placed_by_customer_id` (FK, nullable).
+- `order_items.product_snapshot` + `product_snapshot_source` (`purchase|backfill`); `_customer_product_snapshot()` allowlist; exception-safe `BEFORE INSERT` trigger (a snapshot failure can never block an order); backfill of existing rows from **current** product data labelled `backfill`.
+- Tables: `customer_sessions`, `customer_auth_rate_events` (+ `customer_auth_rate_check()`), `customer_link_reviews`, `customer_saved_addresses`, `customer_account_requests`, `customer_invitations` — all RLS-enabled with **no policies** (service role only).
+- `customer_account_link(auth_user_id, email, backfill)` — SECURITY DEFINER, EXECUTE revoked from `PUBLIC/anon/authenticated`.
+- View `customer_admin_overview` — `security_invoker` on PG15+, revoked from `PUBLIC/anon/authenticated`.
+
+### migration_147
+- `engagement_events` (event type CHECK, metadata object ≤ 1 KB, anonymous session id format CHECK, `dedup_key` UNIQUE), RLS on, no policies; `purge_engagement_events(days ≥ 7)`.
+
+### migration_148 (privileges + additive)
+- Internal tables → RLS on, public grants revoked (list in the file); `reviews` public columns limited (no `order_id`/`customer_id`); EXECUTE on every `SECURITY DEFINER` function in `public` revoked from `PUBLIC/anon/authenticated` and granted to `service_role`.
+- `coupon_campaigns.customer_id` (nullable, display only).
+- `image_path_is_referenced()` also counts images in `order_items.product_snapshot`, so image cleanup never deletes the photo of a purchased piece.
+- `_customer_product_snapshot()` no longer copies `inventory_type`.
+
+### Spend definition (`customer_admin_overview`)
+Counts an order only when it is confirmed and money was actually taken: excludes `order_created`, `order_cancelled`, `order_refunded`, `status = refunded`, and capture states `authorization_pending`, `authorized`, `authorization_canceled`, `authorization_expired`, `payment_failed`, `capture_failed`, `refunded`.
+Gross merchandise = Σ `order_items.price_usd × quantity`; net = gross − `discount_amount_cents` − succeeded `claim_refunds`; shipping/fees and tax are reported separately from `fee_breakdown`. No stored financial value is recalculated or written.
+
+---
+
+## 4. Authentication & session model
+
+1. `POST /request-code` — same-origin check, email validation, DB-backed rate limits (HMAC'd identifiers; per-IP 20/h, per-email 1/min and 5/h; **fails closed** if the limiter errors), then Supabase `signInWithOtp` (server-side, non-persisting client). The response is **identical** for new and existing emails.
+2. `POST /verify-code` — rate limits (per-email 10/15 min, per-IP 60/h), Supabase `verifyOtp` (type `email`); the provider session is **revoked immediately** (`admin.signOut(jwt, 'global')`) — the browser never receives a Supabase JWT. Then `customer_account_link()`; then our session.
+3. Session: random 32-byte token in httpOnly cookie `__Host-bbj_customer_session` in production (`bbj_customer_session` in development; Secure, host-only, Path=/, SameSite=Lax, 30-day absolute lifetime); only its sha256 is stored. A non-httpOnly `bbj_signed_in=1` cookie is a **display hint only** (navbar links); every page/API re-validates the real session server-side.
+4. Every authenticated request checks: session not revoked/expired, `customers.account_status = 'active'`, `auth_user_id` still matches.
+5. OTP codes, tokens and raw emails/IPs are never logged.
+
+**Linking rules (`customer_account_link`)** — serialized with advisory locks on email then user:
+- Already linked to this auth user → reuse (idempotent; activation audited once).
+- Else candidates by normalised email (exact first, then oldest). None → create a customer (counters 0).
+- Primary `closed` / `restricted` → refuse sign-in, open review.
+- Primary claimed by a different auth user → refuse, open `already_claimed` review.
+- Otherwise claim it; other duplicates → `duplicate_customer_records` review.
+- If historical linking is enabled: fill `orders.customer_id` **only where NULL** and the checkout email matches; orders attached to a *different* customer are **not moved** (review opened); link `store_credits.customer_id` where NULL and email matches.
+- Concurrent first sign-in and checkout: `CUSTOMER_LINK_RETRY` (40001) is retried once.
+
+**Ownership**: customers see orders where `customer_id = me OR placed_by_customer_id = me`. Gift orders placed while signed in therefore appear for the buyer; the recipient's own identity is unaffected.
+
+---
+
+## 5. Workflows
+
+- **Guest checkout**: unchanged. `upsertCustomer` still assigns `orders.customer_id` from the checkout email.
+- **Signed-in checkout**: email and default saved address pre-filled (legacy checkout; both editable). The server resolves the account from the session cookie — never from the request body — and adds `acct_cid` to Stripe metadata; after `finalizeProductOrder` the webhook (or zero-balance path) sets `placed_by_customer_id` once. Non-fatal: failure is logged by error code only and never affects capture, totals or status. The hosted-checkout flow only adds the metadata (Stripe collects the email there).
+- **Email change**: customer submits a request → admin reviews in *Reviews & requests* → **Apply email change**: conflict check against other customers (case-insensitive, wildcards escaped; opens `email_change_conflict` review and stops), update Supabase Auth email first, then `customers.customer_email` (auth change rolled back if the row update fails), old address kept in `customer_emails`, personal coupons and store credits issued to the old (verified) address get `customer_id` set where it was empty (owner link only — code, dates, limits, amounts, redemptions and the original recipient email are untouched), all sessions revoked, audited. The legacy admin customer edit now refuses email edits for **activated** accounts (unactivated customers unchanged).
+- **Data access / deletion / correction**: request recorded; admin fulfils manually and marks completed. **Nothing is deleted automatically.**
+- **Close / restrict / reopen / revoke sessions**: admin-only, audited; closing or restricting revokes sessions and blocks sign-in; guest checkout is not affected.
+- **Invitations**: never automatic. Preview → test send → eligibility dry run → individual send or batch (≤ 25, explicit ids, typed `SEND n` confirmation). Eligibility: has confirmed purchases, not activated, account active, valid email, not unsubscribed, no active `customer_restrictions` match (id or normalised email), **never invited before** (one-time notice; an interrupted send older than 15 minutes counts as sent), nothing in flight. A unique "in-flight" row prevents double sends. Email links only to `/login` — no token or email in URLs; advertises only Phase 1 features.
+
+---
+
+## 6. Security model
+
+| Concern | Control |
+|---|---|
+| Customer ↔ admin separation | Different cookies, different session stores. Customer code never calls `getSessionUser`; admin account routes require `isAdmin` (partners/employees excluded) via `requireCustomerAccountAdmin`. |
+| Broken object-level authorization | Every customer query is scoped by the session's `customer.id` (or verified email for coupon/subscriber reads). IDs from URLs are matched *with* the owner filter; another customer's order number or item id returns 404. |
+| CSRF | SameSite=Lax cookies + explicit Origin/Referer same-origin check on all customer and admin-account mutations. |
+| Open redirect | `safeNextPath` allowlist (rejects other origins, `//`, backslashes, control chars, dot-segment escapes, staff/API paths). |
+| Enumeration | Identical request-code response; restricted/closed/conflict sign-ins get a generic "contact us". |
+| Brute force | DB-backed rate limits on send and verify; Supabase's own OTP limits on top. |
+| Data minimisation | Pinned select constants (tested) — no cost, vendor, notes, tax-ID, risk, Stripe ids, or live prices reach customer pages. Snapshot allowlist excludes all price/cost keys. |
+| Secrets | Service-role key and `CUSTOMER_AUTH_SECRET` server-only; `validation.ts`/`checkout-prefill.ts`/`engagement/client.ts` are browser-safe and import no server modules. |
+| Caching | `/account/**` and `/login` responses `private, no-store` (middleware); all customer APIs `no-store`. Storefront pages never read the customer session (the navbar uses the display-hint cookie), so shared/ISR caches cannot capture customer data. |
+| Public API key | Browser code may read only `products`, `product_options`, `campaign_events`, `campaign_event_products` with the anon key and may call no RPC (enforced by `__tests__/customer-platform/hardening.test.ts`). Migration 148 locks every internal table and privileged function to the service role. |
+| PostgREST filter injection | No user-controlled text is interpolated into `.or()` filters except the admin search, which strips `, ( ) * % _ \ " '`. |
+
+---
+
+## 7. Engagement tracking
+
+- Events: `product_view`, `cart_add`, `cart_remove`, `checkout_start` (client) and `account_activated` (server).
+- **Off by default** (`ENGAGEMENT_TRACKING_ENABLED`). Never collected on staff pages, from admin/partner sessions, bots, or browsers sending GPC or DNT; signed-in customers can switch it off per device under **Account → Settings → Privacy** (`localStorage bbj_eng_optout`; the control appears only while tracking is enabled).
+- Anonymous per-tab `sessionStorage` id; customer id attached server-side only if signed in. No IP, user agent, URL or email stored. Metadata allowlisted per event type.
+- Dedup windows: view 30 min, cart 5 min, checkout 10 min; unique `dedup_key`. Batched, `sendBeacon`, never blocks UI; the endpoint always returns 204.
+- Retention: 90 days (`ENGAGEMENT_RETENTION_DAYS`, minimum 7), purged daily.
+- No statistic is shown to customers in Phase 1 (no social proof, no "trending").
+
+---
+
+## 8. Configuration — required before enabling
+
+### Environment variables (Vercel → Project → Settings → Environment Variables)
+
+Set for **Production** and, separately, **Preview**. None of these may be prefixed `NEXT_PUBLIC_`.
+
+```bash
+CUSTOMER_ACCOUNTS_ENABLED=false          # master switch: /login, /account, navbar link, APIs, checkout prefill, post-purchase invite
+CUSTOMER_HISTORICAL_LINKING_ENABLED=true # attach un-owned past orders / store credits after a verified sign-in (default true)
+CUSTOMER_INVITATIONS_ENABLED=false       # allow admin invitation sends (still manual only)
+ENGAGEMENT_TRACKING_ENABLED=false        # first-party engagement events
+ENGAGEMENT_RETENTION_DAYS=90             # minimum 7
+CUSTOMER_AUTH_SECRET=<openssl rand -hex 32>
+# Existing and reused: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY,
+# RESEND_API_KEY, RESEND_FROM_EMAIL_GENERIC, NEXT_PUBLIC_SITE_URL, CRON_SECRET
+```
+
+`CUSTOMER_AUTH_SECRET` is only the HMAC key for hashed rate-limit identifiers (emails/IPs are never stored raw). Sessions are random tokens looked up by hash, so they do not depend on it: rotating it only restarts the rate-limit windows. If unset, the service-role key is used as the HMAC key. That is safe, but set a dedicated value so the two can be rotated independently.
+
+Safe defaults: with no variables set, accounts, invitations and engagement are **off**; historical linking is on but only runs after a verified sign-in, which cannot happen while accounts are off.
+
+### Supabase dashboard (manual — nothing here is changed by code)
+
+1. **Authentication → Sign In / Providers → Email**:
+   - Enable Email provider: **on**.
+   - Confirm email: **on**.
+   - Secure email change: **on**. This does not affect admin-applied changes, which use the admin API.
+   - Email OTP expiration: **600** seconds.
+   - Email OTP length: **6**. The app accepts exactly 6 digits.
+2. **Authentication → Sign In / Providers → User Signups → Allow new users to sign up: on.**
+   - Required: a first-time customer gets an auth user when they request their first code.
+   - Side effect: anyone can create a bare Supabase auth user with the public key. That grants nothing here. The shop never accepts Supabase sessions, revokes the provider session immediately after verifying, and migration 148 removes the `authenticated` role's access to internal tables and functions.
+3. **Authentication → Emails → Templates**:
+   - **Magic Link** and **Confirm signup** both use the branded code template. Subject: `{{ .Token }} is your BingBing Jade sign-in code`.
+   - Both bodies must contain `{{ .Token }}` and no `{{ .ConfirmationURL }}`.
+   - Supabase uses *Confirm signup* for an email it has never seen and *Magic Link* for one it knows.
+   - Never use **Invite user** in the dashboard. It sends the unbranded link template.
+4. **Authentication → Emails → SMTP Settings → Enable custom SMTP**:
+
+   | Setting | Value |
+   |---|---|
+   | Host | `smtp.resend.com` |
+   | Port | `465` |
+   | Username | `resend` |
+   | Password | A **dedicated** Resend API key with *Sending access* restricted to `bingbingjade.com`. Name it e.g. `supabase-auth-smtp`; do not reuse `RESEND_API_KEY`. |
+   | Sender email | An address on the verified domain, e.g. `no-reply@bingbingjade.com` |
+   | Sender name | `BingBing Jade` |
+   | Minimum interval per user | **60 s** (matches the app's resend cooldown) |
+5. **Authentication → Rate Limits**:
+   - The server calls Supabase from Vercel. Supabase's *per-IP* limits therefore see the server's address, not the shopper's, and act as **shop-wide** limits.
+   - The app enforces the real per-shopper limits in front:
+     - per email: 1 send/min, 5 sends/h, 10 verifies/15 min
+     - per client IP: 20 sends/h, 60 verifies/h
+     - The limiter fails closed.
+   - Suggested Supabase values:
+     - *Emails sent per hour*: **100**. This is project-wide and counts every auth email.
+     - *Token verifications per 5 min*: **150**
+     - *Sign-ups and sign-ins per 5 min*: **150**
+   - Lower these if you prefer. Too-low values show shoppers "temporarily unavailable" during busy periods.
+6. **Authentication → URL Configuration → Site URL**: `https://www.bingbingjade.com`. The code flow uses no links; this only matters if a link template is ever sent. No redirect URLs are needed.
+7. Delete any test users created with "Invite user" (**Authentication → Users**).
+
+### Resend
+
+- The `bingbingjade.com` domain must be **verified** in Resend with SPF and DKIM; DMARC is recommended. Without verification, Supabase SMTP sends fail and the login page shows "We couldn't send a code".
+- Invitations use the existing `RESEND_API_KEY` / `RESEND_FROM_EMAIL_GENERIC`.
+- Bounces and complaints are **not** recorded yet (§12). Add a Resend webhook before any campaign larger than a few dozen addresses.
+
+### Scheduler
+
+- `vercel.json` registers `/api/cron/customer-data-retention` daily at 04:15 UTC, authorised with the existing `CRON_SECRET`.
+- No other scheduler is needed. On the Hobby plan, daily crons run some time within the scheduled hour.
+- If the cron does not run, nothing breaks; events are simply kept longer. Check with query J in `supabase/tests/production_readonly_checks.sql`.
+- The job deletes only from:
+  - `engagement_events` (older than the retention window)
+  - `customer_auth_rate_events` (older than 2 days)
+  - `customer_sessions` that expired or were revoked more than 30 days ago
+- It never touches orders, customers, rewards, coupons, addresses or audit logs.
+
+---
+
+## 9. Deployment sequence and feature-flag activation order
+
+> **Superseded for Step 0.** Steps 0.1–0.2 below are **done** (148/149 applied and verified, admin password changed). The current, authoritative production sequence — backup, migration 150, security hotfix deploy, staff password rotation, token rotation, evidence export, then Phase 1 Preview acceptance — is in **`docs/security-remediation.md` §13**. Steps 1–N after Step 0 (customer account activation) still apply, but only after that sequence.
+
+**Step 0 — security fix (historical record):**
+1. Supabase SQL editor: run `supabase/migration_148.sql`.
+2. Run `supabase/migration_149.sql`, then `supabase/tests/production_security_summary.sql` (one result table, every row PASS except the known storage item); the detailed `supabase/tests/production_readonly_checks.sql` is optional. Sections **C, D, E and F** must return no unexpected rows, and the service-role row in **E** must be all `true`.
+3. Spot-check that nothing regressed:
+   - storefront home, product, sale page, cart and checkout page
+   - admin customers, coupons, shipments, sourcing and accounting pages
+   - partner/employee login
+4. **Rotate** every partner/employee password (the `approved_users` hashes were readable). Then sign those users out, e.g. bump `session_version` if that is how you invalidate sessions.
+5. Review what was exposed:
+   - **Sourcing:** for any *open* sourcing request, regenerate its public token / private checkout link.
+   - **Coupons:** scan `coupon_redemptions` for unexpected uses of personal coupon codes.
+   - **Logs:** Supabase → Logs → API, filtered for anonymous requests to the tables listed in migration 148 (logs only go back as far as your plan's retention).
+
+**Step 1 — ship the code with everything off:**
+1. Set `CUSTOMER_AUTH_SECRET` (Production + Preview) and leave all flags off.
+2. Merge `feat/customer-accounts-phase1` and deploy.
+3. Verify the storefront, guest checkout, the Stripe webhook (one real order or a Stripe test event) and admin are unchanged.
+
+**Step 2 — confirm Supabase/Resend configuration (§8).**
+
+**Step 3 — Preview test:**
+1. Set `CUSTOMER_ACCOUNTS_ENABLED=true` on **Preview only** and redeploy the preview.
+2. Run checklist part A (§14.10) with your own email.
+3. Preview uses the production database, so signing in creates *your* real customer account, which is fine.
+4. Use Stripe **test** keys on Preview for checkout tests. If Preview uses live keys, do not run checkout tests there.
+
+**Step 4 — Production:**
+1. Set `CUSTOMER_ACCOUNTS_ENABLED=true` and redeploy.
+2. Run checklist part B.
+3. Watch Vercel logs for `[customer-auth]` / `[customer-accounts]` error codes for a few days.
+
+**Step 5 (optional, ≥ 1 week later):**
+1. Update the privacy policy wording for first-party browsing statistics.
+2. Then set `ENGAGEMENT_TRACKING_ENABLED=true`.
+
+**Step 6 (last):**
+1. Set `CUSTOMER_INVITATIONS_ENABLED=true`.
+2. Preview the email, then send a test to yourself.
+3. Do an eligibility dry run.
+4. Send one individual invitation, then batches of ≤ 25.
+5. Before anything larger, add bounce handling.
+
+Flag order: `CUSTOMER_HISTORICAL_LINKING_ENABLED` (leave `true`) → `CUSTOMER_ACCOUNTS_ENABLED` → `ENGAGEMENT_TRACKING_ENABLED` → `CUSTOMER_INVITATIONS_ENABLED`.
+
+---
+
+## 10. Rollback
+
+- **Instant**: set `CUSTOMER_ACCOUNTS_ENABLED=false` (and the other flags) and redeploy.
+  - `/login`, `/account` and the account APIs return 404.
+  - The navbar link disappears.
+  - Checkout stops adding `acct_cid`.
+  - Guest checkout was never changed. Existing sessions simply stop being read.
+- **Code**: revert the merge. Webhook and checkout changes are additive (metadata plus a non-fatal update).
+- **Migration 148**: do **not** roll back the privilege changes; they close a data exposure. If a page breaks after 148, the fix is to read that table with the service role on the server. The only additive column can be dropped: `ALTER TABLE public.coupon_campaigns DROP COLUMN IF EXISTS customer_id;`.
+- **Migrations 146/147** (only if required; data in the new tables is lost, existing data untouched):
+  ```sql
+  DROP TRIGGER IF EXISTS order_items_product_snapshot ON public.order_items;
+  DROP FUNCTION IF EXISTS public._order_items_product_snapshot();
+  DROP FUNCTION IF EXISTS public._customer_product_snapshot(uuid, uuid);
+  DROP VIEW IF EXISTS public.customer_admin_overview;
+  DROP FUNCTION IF EXISTS public.customer_account_link(uuid, text, boolean);
+  DROP FUNCTION IF EXISTS public.customer_auth_rate_check(text, text, integer, integer);
+  DROP FUNCTION IF EXISTS public.purge_engagement_events(integer);
+  DROP TABLE IF EXISTS public.engagement_events, public.customer_invitations, public.customer_account_requests,
+    public.customer_saved_addresses, public.customer_link_reviews, public.customer_auth_rate_events, public.customer_sessions;
+  -- Columns can stay (nullable/defaulted, harmless).
+  ```
+  - If you drop `_customer_product_snapshot`, first restore migration 138's `image_path_is_referenced` definition, because 148's version reads `order_items.product_snapshot`.
+  - `orders.customer_id` values filled by historical linking are correct business links (same verified email) and should **not** be reverted. The `customer_records_linked` audit rows record how many were linked.
+
+---
+
+## 11. Migration history
+
+| Migration | Change |
+|---|---|
+| 146 | Customer accounts foundation: account columns on `customers`, `orders.placed_by_customer_id`, `order_items.product_snapshot` (+ trigger, labelled backfill), sessions, rate events, link reviews, saved addresses, account requests, invitations, `customer_account_link()`, `customer_admin_overview`. Additive. **Applied 2026-12-14.** |
+| 147 | `engagement_events` + `purge_engagement_events()`. Additive. **Applied 2026-12-14.** |
+| 148 | Public-API-key hardening (RLS on and public grants revoked for internal tables; review columns limited; `SECURITY DEFINER` functions service-role only) + `coupon_campaigns.customer_id`, snapshot images protected from cleanup, `inventory_type` removed from future snapshots. Privileges + additive. **Applied 2026-12-15, verified.** |
+| 149 | `site_banners`: RLS on, public grants revoked (it was readable **and writable** with the public key). Privileges only. Found by the post-148 summary check. **Applied 2026-12-15, verified.** |
+| 150 | Security remediation: `staff_sessions` (server-side staff sessions), drops every public/anon/authenticated storage write policy and anon reads of private buckets, deny-by-default privileges for future tables/functions. Additive. **Not yet applied** — `docs/security-remediation.md` §13. |
+
+---
+
+## 12. Known limitations
+
+**Phase 1 design limits**
+- **Welcome offer after an email change:** it stays tied to the subscribed address. Checkout already requires that exact email (`validateSubscriberCoupon`), so it is shown only for the current sign-in email.
+- **Store credits after an email change:** they stay on the rewards page (linked by customer id) with a note naming the email checkout requires. Checkout rules are unchanged.
+- **Gift orders and spend:** an order placed while signed in but with another checkout email belongs (spend, first-order status, coupons, credit) to the **checkout email's** customer record. The buyer sees it through `placed_by_customer_id`. Admin spend never double-counts; the account panel lists "orders placed for others" separately.
+- **Session lifetime:** sessions last 30 days with no idle timeout. Revocation is immediate (server-side lookup on every request).
+- **Deleting a Supabase auth user does not end shop access.**
+  - The shop session is tied to the customer record and stays valid.
+  - If that person later signs in again, Supabase gives them a new auth user. The new one conflicts with the old link, so sign-in is refused and a review opens.
+  - To cut access, use **Close account** or **Sign out everywhere** in admin, not the Supabase dashboard.
+- **Bounces:** no bounce/complaint suppression. Invitations rely on `unsubscribed_at` and admin restrictions. Before larger campaigns, add a Resend webhook (`email.bounced`, `email.complained`) that writes a suppression list checked by `checkInviteEligibility`.
+- **Interrupted invitation sends:** a send interrupted mid-flight (serverless timeout) leaves a `sending` row. After 15 minutes it counts as sent, so it is never auto-resent. Check the Resend log before contacting the customer by hand.
+- **Historical snapshots:** collections for older purchases use current product data (labelled). Products deleted before migration 146 show name and price only.
+- **Certificates:** the collection shows none; none are stored for customers.
+- **Hosted checkout:** no prefill (Stripe collects the email and address).
+
+**Pre-existing items — status after the security remediation** (details: `docs/security-remediation.md`)
+- **Legacy referral credit:** no longer auto-applied by typed email (it was also never deducted). Balance ($50, 1 customer) untouched; redemption by staff — remediation §6.3. *Implemented locally, not deployed.*
+- **Personal coupons:** now bound to the recipient email or the verified signed-in owner (`customer_id`); welcome and referral codes require an email. *Implemented locally, not deployed.* Codes readable before 148 still need individual review (§8 there).
+- **Admin cookie:** replaced by opaque, revocable server-side staff sessions (`__Host-bbj_staff_session`, `staff_sessions`). *Implemented locally, not deployed.*
+- **Draft products:** the products RLS policy is `USING (true)`, so unpublished products' public columns (name, images, description) can be read with the public key. Prices and costs are already protected by 143.
+- **Storage uploads:** public upload policies are removed by migration 150 (tested locally, **not applied**). Accounting receipts in the public `jade-images` bucket remain a recommended follow-up.
+- **Lint findings on `main`:** pre-existing in `CartContext.tsx`, `stripe/checkout`, `hosted-checkout` and `layout.tsx`.
+
+---
+
+## 13. Test results
+
+### Production-readiness review (2026-12-15)
+
+| Check | Result |
+|---|---|
+| `npm test` (whole repo) | **64 files, 1,079 tests passed** |
+| `__tests__/customer-platform/*` | **6 files, 213 tests passed**. New `hardening.test.ts`: duplicate classification, coupons by permanent id, redemption counting across verified emails, no writes on read, LIKE escaping, dimensions formatting, migration 148 static checks, anon-client table allowlist, session cookie attributes |
+| `npx tsc --noEmit` | clean |
+| ESLint (all customer-platform code, account pages, admin accounts UI, tests) | clean |
+| `next build` | succeeded |
+| Local PostgreSQL 14 (throwaway cluster, stub schema with Supabase-style default grants) | `migration_148.sql` applied **twice** (idempotent). `migration_148_test.sql` **passed**: public roles refused on locked tables, `reviews.order_id/customer_id` and privileged RPCs; approved reviews and review images still public; service role unaffected; snapshot keeps measurements and drops `inventory_type`; snapshot images protected from cleanup; prices/totals unchanged. `migration_146_test.sql` re-run after 148: **passed** |
+| Production, read-only probes with the public key (names/counts printed, no row data) | **Before 148:** 143 protections confirmed (all cost/vendor/pricing columns refused); **14 internal tables readable**; `adjust_store_credit_balance` executable (probed with a random id and 0 cents: no row matched, nothing written) |
+| Production, read-only aggregates | 122 customers; 0 duplicate normalised-email groups; 0 non-normalised emails; 191 orders, 2 without customer, 0 attached to a customer with a different email; 1 legacy credit balance ($50) |
+| Local production build with `CUSTOMER_ACCOUNTS_ENABLED=true`, HTTP smoke tests (read-only; no codes requested, no email sent) | `/account` and order detail without a session → redirect to login; forged session cookie → redirect; `/login` `private, no-store`; external `next` not used as a redirect; request-code / verify-code / profile / sign-out refuse missing or cross-site Origin (403); account APIs without a session → 401; checkout-prefill for guests → `{}` with `no-store`; engagement endpoint with flag off → 204; retention cron without secret → 401; admin account API with no admin, or with only a customer cookie → 401; admin accounts page → admin login; sign-out clears `__Host-bbj_customer_session` (Secure, HttpOnly, SameSite=Lax); storefront, products and checkout pages → 200 |
+
+### Phase 1 build (2026-12-14)
+63 files / 1,032 tests; migration 146/147 SQL tests; 10 parallel first sign-ins → 1 customer, 1 activation audit; production post-migration check 25/25.
+
+### Not executed (needs real infrastructure, a browser, or your involvement)
+- real OTP email through Supabase → Resend
+- browser sign-in, sign-out and mobile navigation
+- Stripe test-mode checkout → webhook → `placed_by_customer_id`
+- first new order's purchase snapshot
+- migration 148 on production (Postgres 15)
+- screen-reader/axe accessibility audit
+- Lighthouse storefront performance
+
+These are listed in the acceptance checklist (§14.10).
+
+---
+
+## 14. Production readiness review (2026-12-15)
+
+### 14.1 Issues discovered
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | **Critical (pre-existing)** | 14 internal tables had no RLS and were readable with the public key shipped to every browser: `approved_users` (staff emails, roles, **password hashes**), `email_subscribers` (250 emails, welcome codes, unsubscribe tokens), `coupon_campaigns` (codes + recipient emails), `coupon_redemptions`, `referrals`, `store_credit_ledger`, `shipments`, `shipment_items`, `shipment_events`, `sourcing_requests` (emails, public tokens, private checkout URLs), `sourcing_attempts`, `sourcing_attempt_options`, `sourcing_credit_ledger`, `token_requests` | Fixed by migration 148 (apply now); rotate staff passwords and sourcing tokens |
+| 2 | **Critical (pre-existing)** | `SECURITY DEFINER` functions (store-credit reserve/redeem/restore/**adjust balance**, listing/payout workflow, number sequences) executable with the public key | Fixed by migration 148 |
+| 3 | Medium (pre-existing) | Approved reviews exposed `order_id` and `customer_id` to the public key | Fixed by migration 148 (column grant) |
+| 4 | Medium | Image cleanup (`deleteIfUnreferenced`) could delete the photo of a purchased piece once the product no longer used it | Fixed by migration 148 |
+| 5 | Medium | Coupons issued to an old email vanished from the rewards page after an approved email change | Fixed (migration 148 column + email-change linking + rewards query) |
+| 6 | Medium | Invitation footer said "one-time" but the code allowed a re-invite after 30 days; interrupted sends could block forever | Fixed: strictly one-time; stale `sending` treated as sent |
+| 7 | Low | Engagement opt-out existed in code but had no control on screen | Fixed: Settings → Privacy toggle |
+| 8 | Low | Email-change conflict lookup treated `_`/`%` as wildcards | Fixed (escaped) |
+| 9 | Low | Admin guidance referred to a "merge" tool that does not exist | Fixed wording; duplicate reviews now show an assessment |
+| 10 | Low | Session cookie could in theory be planted by a subdomain | Fixed: `__Host-` prefix in production |
+| 11 | Low | `inventory_type` (internal) copied into purchase snapshots | Removed for future snapshots (never displayed) |
+| 12 | Info | Collection did not show recorded dimensions / wrist size | Added (from snapshot, else labelled current data) |
+| 14 | **High (pre-existing)** | `site_banners` had no RLS: anyone with the public key could rewrite the site banner and its link | Fixed by migration 149 |
+| 13 | Medium (pre-existing) | Storage policies allow anyone with the public key to upload into the public `product-images` / `product-videos` buckets | Fixed by migration 150 (tested locally, not applied) — `security-remediation.md` |
+
+### 14.2 Security findings and verification per area
+
+**Migration integrity / 143**
+- 146 and 147 are unchanged.
+- All new work is in 148.
+- Production probes confirm 143 is active.
+- Query B in `production_readonly_checks.sql` re-verifies it from the database side: column privileges for `anon` and `authenticated`.
+- Queries C–F check RLS, views, `SECURITY DEFINER` functions and sensitive columns across the whole schema. This covers the database itself, not just what the frontend shows.
+- After 148, neither the public nor a Supabase-authenticated user can read costs, suppliers, profitability, allocation or payout data.
+
+**Identity conflicts (§4 rules re-reviewed)**
+- **Duplicate records:** the primary record is the exact normalised match, else the oldest. Only the primary's orders and credit become visible. Other records with the same email stay hidden and get a `duplicate_customer_records` review, which now labels the group:
+  - **formatting duplicate:** same mailbox, same or blank name
+  - **possible shared/reassigned email:** names differ
+- **Orders:** an order attached to another customer is never moved; only orders with `customer_id IS NULL` and the verified email are attached. **Store credits** are linked only where unlinked, and balance, status and expiry are never written. Coupons and legacy credit are never transferred between records.
+- **Refused sign-ins:** closed, restricted and already-claimed identities are refused and reviewed.
+- **Concurrency:** linking is serialised by advisory locks on email and auth user, and is idempotent; this was tested with 10 parallel first sign-ins.
+- **Shared or reassigned mailboxes:** whoever controls the mailbox sees the orders placed with that email, including shipping addresses. That is the inherent trust model of email-based accounts. Mitigations are admin **Close account** / **Sign out everywhere** and the review queue.
+- **Production today:** 0 duplicate groups, so no account starts with a disputed record.
+
+**Coupon ownership after an email change**
+- `coupon_campaigns.customer_id` is set only for coupons whose recipient was the account's previous, OTP-verified email, and only where it was empty.
+- The rewards page shows coupons by current email **or** customer id, with "Originally sent to …".
+- Remaining uses count redemptions under both the current and the original email.
+- Issuance date, expiry, limits, discount and recipient email are untouched. Checkout validation is unchanged.
+- Nothing is reissued, and first-order eligibility is not reset.
+
+**Customer session audit**
+
+| Requirement | Result |
+|---|---|
+| Secure / HttpOnly / SameSite | `__Host-` prefix in production, Secure, HttpOnly, SameSite=Lax, Path=/, no Domain (verified on a production build) |
+| Signing & verification | Opaque 256-bit random token; only SHA-256 stored; server lookup every request. No client-readable claims, so nothing to forge or trust |
+| Expiration | 30-day absolute (`expires_at` checked server-side); no idle timeout (documented) |
+| Fixation | Any presented token is revoked and a new one issued at login |
+| Closure / restriction | Every request re-checks `account_status = 'active'`; admin actions also revoke all sessions |
+| Identity changes | Email change revokes all sessions; a changed `auth_user_id` invalidates sessions |
+| Logout | Revokes the server row and clears both cookies; "sign out everywhere" revokes all |
+| CSRF | SameSite=Lax + Origin/Referer same-origin check on every customer and admin-account mutation (verified 403 cross-site) |
+| Server-side authorization | Every customer route uses `customerApiGuard` or `requireCustomer`; identity from the session only (pinned by tests) |
+| Customer / admin / partner separation | Separate cookies and stores; admin-account APIs require `isAdmin` (partners excluded); a customer cookie gets 401 on admin APIs (verified) |
+| Shared caching | `private, no-store` on `/account/**`, `/login`, all customer APIs; storefront never reads the session |
+| Secrets | Service-role key and `CUSTOMER_AUTH_SECRET` server-only; browser modules import no server code; logs contain error codes only, never OTPs, tokens or emails |
+| Editable client metadata | Never used for authorisation. `bbj_signed_in` is a display hint; `acct_cid` is written by the server and read back from Stripe |
+
+**Authenticated checkout with another email (gifts)**
+
+| Concept | Source of truth | Can the typed checkout email change it? |
+|---|---|---|
+| Authenticated purchaser | Session cookie → `acct_cid` → `orders.placed_by_customer_id` | No |
+| Order ownership (who sees it in /account) | `customer_id = me OR placed_by_customer_id = me` | Adds visibility for that email's verified owner only |
+| Order contact email | `orders.customer_email` (typed) | Yes — by design (gift receipts) |
+| Gift recipient | Shipping address on the order | Yes |
+| Rewards / store credits / coupons / first-order eligibility | Existing checkout rules keyed by the **checkout email** (unchanged) | Same as guest checkout today (see §12 pre-existing) |
+| Spend | `customer_admin_overview` by `orders.customer_id` (checkout-email customer) | Attributed once; never double-counted |
+
+Signing in grants nothing extra:
+- No account-based credit is applied at checkout.
+- Historical orders are never re-owned.
+- `placed_by_customer_id` is only ever set once.
+- Stripe authorisation, capture and refund code is untouched.
+
+**Future product snapshots**
+- Every new `order_items` row gets a `purchase` snapshot via trigger. The allowlist covers:
+  - name, category, primary and all image *references*
+  - color, texture/quality (`tier`), size, `size_mm`, `size_detailed`, `wrist_size`, `is_oval`
+  - origin, description, blemishes
+  - option label, size and images
+- The purchased price is the immutable `order_items.price_usd`.
+- Images are protected from deletion, not copied.
+- Missing historical attributes are never invented.
+
+**Engagement**
+- Off by default. Excluded for:
+  - staff pages and admin/partner cookies
+  - bots (user-agent list)
+  - GPC/DNT, and the per-device opt-out
+- Deduplicated: views per 30 min, cart actions per 5 min, checkout per 10 min, plus a unique key.
+- Failures never reach shoppers: the endpoint always returns 204 and the client never throws.
+- Anonymous events carry only a random per-tab id: no IP, user agent or URL.
+- Retention: 90 days via the cron.
+
+**Invitations**
+- Disabled until the flag is on, and manual only:
+  - preview, then a test send to your own address
+  - eligibility dry run
+  - individual sends, or batches of ≤ 25 by explicit id with a typed `SEND n` confirmation
+- Eligibility respects `unsubscribed_at` and active restrictions (by id and email).
+- Duplicates are prevented by a unique in-flight row and the one-time rule.
+- Every send is audited. A synchronous provider error is recorded as `failed` and may be retried.
+- Bounces: see §12.
+
+### 14.3 Files changed in this review
+- **New:**
+  - `supabase/migration_148.sql`
+  - `supabase/tests/migration_148_test.sql`
+  - `supabase/tests/production_readonly_checks.sql`
+  - `__tests__/customer-platform/hardening.test.ts`
+- **Changed:**
+  - `lib/customer-platform/account-data.ts`: coupons by permanent id, credit checkout-email note, dimensions
+  - `lib/customer-platform/admin.ts`: duplicate assessment, LIKE escaping, previous-email offer linking
+  - `lib/customer-platform/invitations.ts`: one-time rule, stale sends, opt-out wording
+  - `lib/customer-platform/session.ts`: `__Host-` cookie
+  - `lib/engagement/client.ts`: opt-in/opt-out helpers
+  - `app/account/rewards/page.tsx`
+  - `app/account/settings/page.tsx`
+  - `app/account/settings/SettingsClient.tsx`
+  - `app/account/collection/[itemId]/page.tsx`
+  - `app/customers-admin/accounts/AccountsAdminClient.tsx`
+  - `__tests__/customer-platform/rewards-and-invites.test.ts`
+  - `README.md`
+  - this document
+
+### 14.4 Additional migrations required
+`supabase/migration_148.sql` only. It is privileges plus additive, idempotent, and wrapped in a transaction.
+
+### 14.5 Read-only verification queries
+`supabase/tests/production_readonly_checks.sql`, sections A–K. All SELECT-only, with the expected result for each.
+
+### 14.6–14.9
+See §13 (tests), §12 (limitations), §8 (Supabase / Resend / environment) and §9 (deployment and flag order).
+
+### 14.10 Manual acceptance checklist
+
+**Part A — Preview with `CUSTOMER_ACCOUNTS_ENABLED=true`, your own email, Stripe test keys**
+
+| ✓ | Test |
+|---|---|
+| ☐ | Request a code: branded email arrives within a minute with a 6-digit code; subject shows the code; no link |
+| ☐ | Wrong code → "isn't right"; request again within 60 s → asked to wait; code older than 10 min → "expired" |
+| ☐ | Correct code → dashboard; "Welcome" banner on first visit; navbar shows Account (desktop and mobile menu) |
+| ☐ | Historical customer: past orders appear with the original prices paid; cancelled/refunded orders labelled correctly; collection shows owned pieces only |
+| ☐ | Order detail of someone else's order number → 404 |
+| ☐ | Rewards page: referral credit, store credits, personal offers match admin; nothing changes by viewing |
+| ☐ | Addresses: add, edit, make default, delete, save from a past order |
+| ☐ | Settings: profile save; newsletter unsubscribe; request data copy (appears in admin Reviews & requests) |
+| ☐ | Sign out → `/account` redirects to login; sign in on two browsers, "Sign out on all devices" ends both |
+| ☐ | Admin: Close account → the customer's next page load is signed out; sign-in shows "contact us"; Reopen restores |
+| ☐ | Admin cannot be reached with only a customer session; partner login cannot open `/customers-admin/accounts` |
+| ☐ | Guest checkout in a private window works exactly as before (Stripe test card) |
+| ☐ | Signed-in checkout: email and default address prefilled; order appears in /account; admin panel shows it; `placed_by_customer_id` set (query H) |
+| ☐ | Gift: signed in, change checkout email to another address you own → order appears for you (placed by you) and for the recipient's account; spend counted once, on the recipient record |
+| ☐ | Stripe webhook processed (order confirmed; capture flow unchanged for manual-capture items) |
+| ☐ | First new order line has `product_snapshot_source = 'purchase'` (query I) |
+| ☐ | Email change request → admin applies → old sessions end; sign in with the new email; old coupons still listed with "Originally sent to…" |
+| ☐ | Duplicate identity (only if you can create one safely in a test record): review opens; other record's orders not visible |
+| ☐ | Mobile (narrow viewport): account navigation scrolls; forms usable; tap targets reachable |
+| ☐ | Keyboard only: sign-in form, code entry and account nav reachable with visible focus; run axe or Lighthouse accessibility on `/login`, `/account` |
+| ☐ | Lighthouse performance of home and product pages unchanged from before (flags on vs off) |
+
+**Part B — Production after enabling**
+
+| ✓ | Test |
+|---|---|
+| ☐ | Your own sign-in works; no `[customer-auth]` errors in Vercel logs |
+| ☐ | One real guest order and one signed-in order complete normally |
+| ☐ | Query H/I/K results as expected; retention cron shows a 200 the next day (Vercel → Cron Jobs) |
+
+### 14.11 Phase 2 readiness assessment
+**Ready, with conditions.** The identity, session, ownership and data-minimisation foundations are in place and tested. Before building Phase 2 features on top:
+1. **Required:**
+   - apply migration 148 and rotate staff passwords (security fix, independent of Phase 2)
+   - pass checklist part A: real OTP, Stripe test association, purchase snapshot
+2. **Recommended:**
+   - Resend bounce/complaint webhook and suppression list (before invitations at scale, and before any Phase 2 lifecycle email)
+   - ~~a decision on the pre-existing email-keyed auto-applied legacy credit~~ (auto-apply removed; balance redemption: security-remediation §6.3)
+   - ~~replace the raw-password `admin_session` cookie~~ (done: staff sessions, security-remediation §5)
+3. **Phase 2 data:**
+   - wishlists and preferences should key on `customers.id` and live in new RLS-on, service-role-only tables, following the migration 148 checks
+   - recommendations and social proof should read `engagement_events` aggregates only after the privacy-policy update
+   - never expose raw events
+
+---
+
+## 15. Phase 2 / 3 handoff
+
+Foundations ready to build on:
+- **Identity**: `customers.id` + `getCustomerSession()` / `requireCustomer()`; add new account pages under `app/account/` and add them to `ACCOUNT_NAV`.
+- **Purchase-time product data**: `order_items.product_snapshot` for collection features (care reminders, certificates, re-sizing services).
+- **Engagement data**: `engagement_events` (90-day window) for recommendations / trending once privacy copy and consent are reviewed. No customer-visible statistics exist yet.
+- **Admin**: `customer_admin_overview` for segmentation; invitations module pattern (eligibility → preview → test → small batch) for future lifecycle emails.
+- **Security rule for new tables**: enable RLS, add no public policy unless the storefront truly needs it, revoke `anon`/`authenticated`, and re-run sections C–F of `production_readonly_checks.sql`.
+
+Out of scope and not started: wishlists, preference questionnaire, birthdays, recommendations, social proof, trending, loyalty tiers, bounce handling, certificate storage, self-service email change with dual verification.

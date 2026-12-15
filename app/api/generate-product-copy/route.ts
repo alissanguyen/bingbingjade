@@ -6,7 +6,7 @@
  * The response prefills existing form fields — the user reviews and saves through
  * the normal createProduct flow. Nothing here touches the database.
  *
- * Auth: requires the admin_session cookie.
+ * Auth: requires a staff session (lib/staff-session.ts).
  *
  * Body (JSON):
  *   category    — product category (bracelet, bangle, ring, etc.)

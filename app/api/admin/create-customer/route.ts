@@ -4,7 +4,7 @@
  * Manually create or update a customer record (for WhatsApp/cash/custom orders
  * where the customer isn't going through Stripe Checkout).
  *
- * Auth: requires admin_session cookie (same pattern as /api/upload-image).
+ * Auth: requires an admin staff session (lib/staff-session.ts) (same pattern as /api/upload-image).
  *
  * Body (JSON):
  *   customer_name   string  required

@@ -1,3 +1,4 @@
+import { adminPasswordMatches } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -12,6 +13,7 @@ import { requiresTaxId, encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
 import { checkCustomerRestriction, logBlockedAttempt } from "@/lib/customer-restrictions";
 import { validateStoreCredit, reserveStoreCredit, releaseStoreCreditReservation } from "@/lib/store-credit";
 import { finalizeProductOrder } from "@/lib/orders";
+import { accountMetadata, recordPlacedByCustomer, signedInCustomerIdForCheckout } from "@/lib/customer-platform/order-association";
 import { getDepositTotalCents } from "@/lib/reservations";
 import crypto from "crypto";
 
@@ -21,7 +23,7 @@ export async function POST(req: NextRequest) {
   // In beta mode, checkout is admin-only
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
     const adminPassword = req.headers.get("x-admin-password");
-    if (adminPassword !== process.env.ADMIN_PASSWORD) {
+    if (!adminPasswordMatches(adminPassword)) {
       return NextResponse.json({ error: "Checkout is currently unavailable." }, { status: 403 });
     }
   }
@@ -381,6 +383,7 @@ export async function POST(req: NextRequest) {
       customerEmail: email,
       discountCode: body.discountCode ?? null,
       subtotalCents: itemsSubtotalCents,
+      verifiedCustomerId: await signedInCustomerIdForCheckout(),
     });
 
     if (discountResult.valid) {
@@ -817,6 +820,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "This order could not be completed. Please try again." }, { status: 500 });
     }
 
+    await recordPlacedByCustomer(finalizeResult.orderId, await signedInCustomerIdForCheckout());
+
     if (sourcingRequestId && sourcingCreditApplied > 0) {
       await supabaseAdmin
         .from("sourcing_requests")
@@ -889,6 +894,9 @@ export async function POST(req: NextRequest) {
   if (body.customerEmail) {
     emailMetadata.cust_email = normalizeEmail(body.customerEmail);
   }
+  // Signed-in account (resolved server-side from the session cookie, never
+  // from the request body) so the webhook can associate the order.
+  Object.assign(emailMetadata, accountMetadata(await signedInCustomerIdForCheckout()));
 
   // Sourcing credit metadata (for webhook to commit the ledger row)
   const sourcingMetadata: Record<string, string> = {};

@@ -57,6 +57,26 @@ export interface DiscountInvalid {
 
 export type DiscountValidation = DiscountResult | DiscountInvalid;
 
+/**
+ * Returned when a code is customer-specific (welcome, referral, personal
+ * coupon) but no checkout email was supplied yet. These benefits are bound to
+ * an email, so they are never granted without one — otherwise the hosted
+ * Stripe checkout (where the email can be typed after the code) would skip the
+ * ownership and first-order checks.
+ */
+export const EMAIL_REQUIRED_FOR_CODE = "Enter your email first — this code is linked to a specific email address.";
+
+/**
+ * Security (2026-12-15 remediation): customer-specific monetary credit is never
+ * granted because someone typed an email address. The legacy referral balance
+ * (customers.store_credit_balance) used to be auto-applied by matching the
+ * checkout email — and was never deducted afterwards — so it is no longer
+ * applied at checkout. Balances are left untouched; see
+ * docs/security-remediation.md §Credits for how it can be redeemed.
+ */
+export const LEGACY_CREDIT_AUTO_APPLY_ENABLED = false;
+export const EMAIL_ONLY_WELCOME_ENABLED = false;
+
 // ── Email normalisation ───────────────────────────────────────────────────────
 
 export function normalizeEmail(email: string): string {
@@ -193,7 +213,11 @@ async function validateReferralDiscount(
     return { valid: false, error: "Invalid referral code." };
   }
 
-  if (referredEmail) {
+  if (!referredEmail) {
+    return { valid: false, error: EMAIL_REQUIRED_FOR_CODE };
+  }
+
+  {
     // 2. No self-referrals
     if (normalizeEmail(referrer.customer_email) === referredEmail) {
       return { valid: false, error: "You cannot use your own referral code." };
@@ -253,8 +277,11 @@ async function validateSubscriberCoupon(
 
   if (!subscriber) return { valid: false, error: "Invalid discount code." };
 
-  // If email is provided, verify the coupon belongs to that subscriber (prevents sharing)
-  if (customerEmail && normalizeEmail(subscriber.email) !== customerEmail) {
+  // The welcome coupon belongs to the subscriber's email: never granted without one.
+  if (!customerEmail) return { valid: false, error: EMAIL_REQUIRED_FOR_CODE };
+
+  // Verify the coupon belongs to that subscriber (prevents sharing)
+  if (normalizeEmail(subscriber.email) !== customerEmail) {
     return { valid: false, error: "This coupon is registered to a different email." };
   }
 
@@ -345,7 +372,8 @@ async function validateCampaignEventDiscount(
 async function validateCampaignDiscount(
   code: string,
   customerEmail: string | null,
-  subtotalCents: number
+  subtotalCents: number,
+  verifiedCustomerId: string | null = null
 ): Promise<DiscountValidation> {
   const upperCode = code.trim().toUpperCase();
 
@@ -387,6 +415,21 @@ async function validateCampaignDiscount(
   }
   if (status === "scheduled") {
     return { valid: false, error: "This discount code is not yet active." };
+  }
+
+  // 2b. Personal coupons (customer_email set) belong to one customer: the
+  //     checkout email must be the one the code was issued to, or the
+  //     verified signed-in customer must own it (customer_id, which survives
+  //     an approved email change). General campaigns are unaffected.
+  if (campaign.customer_email) {
+    const ownedByVerifiedCustomer =
+      !!verifiedCustomerId && !!campaign.customer_id && campaign.customer_id === verifiedCustomerId;
+    if (!ownedByVerifiedCustomer) {
+      if (!customerEmail) return { valid: false, error: EMAIL_REQUIRED_FOR_CODE };
+      if (normalizeEmail(campaign.customer_email) !== customerEmail) {
+        return { valid: false, error: "This code is registered to a different email address." };
+      }
+    }
   }
 
   // 3. New customers only check (skip when email unknown)
@@ -490,8 +533,9 @@ async function validateStoreCreditDiscount(
  * Priority:
  *   1. Campaign code (user explicitly provided)
  *   2. Referral code (user explicitly provided)
- *   3. Store credit (auto-applied if no code and credit > 0)
- *   4. Welcome discount (auto-applied if no code and eligible)
+ *   3. (disabled) legacy store credit — was auto-applied by typed email
+ *   4. Welcome discount (auto-applied if no code and eligible; legacy
+ *      subscribers without a code only — every current subscriber has one)
  *
  * IMPORTANT: This function only READS from the database.
  * It does NOT write any redemption records — that happens in the Stripe webhook.
@@ -500,6 +544,8 @@ export async function validateDiscount(params: {
   customerEmail: string | null;
   discountCode?: string | null;
   subtotalCents: number;
+  /** Customer id from a verified customer session (never from the request body). */
+  verifiedCustomerId?: string | null;
 }): Promise<DiscountValidation> {
   const email = params.customerEmail ? normalizeEmail(params.customerEmail) : null;
   const code = params.discountCode?.trim();
@@ -523,8 +569,13 @@ export async function validateDiscount(params: {
     if (campaignEventResult.valid) return campaignEventResult;
 
     // 4. Try campaign coupon (coupon_campaigns table)
-    const campaignResult = await validateCampaignDiscount(code, email, subtotalCents);
+    const campaignResult = await validateCampaignDiscount(code, email, subtotalCents, params.verifiedCustomerId ?? null);
     if (campaignResult.valid) return campaignResult;
+
+    // A customer-specific code was recognised but needs the email first.
+    if (!email && [referralResult, subscriberResult, campaignResult].some((r) => !r.valid && r.error === EMAIL_REQUIRED_FOR_CODE)) {
+      return { valid: false, error: EMAIL_REQUIRED_FOR_CODE };
+    }
 
     // None matched — return campaign error (most descriptive)
     return campaignResult;
@@ -534,12 +585,18 @@ export async function validateDiscount(params: {
     return { valid: false, error: "A discount code is required." };
   }
 
-  // No explicit code — try store credit then welcome discount
-  const creditResult = await validateStoreCreditDiscount(email, subtotalCents);
-  if (creditResult.valid) return creditResult;
+  // No explicit code — legacy referral credit is no longer auto-applied by
+  // email (see LEGACY_CREDIT_AUTO_APPLY_ENABLED); try the welcome discount.
+  if (LEGACY_CREDIT_AUTO_APPLY_ENABLED) {
+    const creditResult = await validateStoreCreditDiscount(email, subtotalCents);
+    if (creditResult.valid) return creditResult;
+  }
 
-  const welcomeResult = await validateWelcomeDiscount(email, subtotalCents);
-  return welcomeResult;
+  // Email-only welcome discount (legacy subscribers created before welcome
+  // codes existed) is also an ownership-by-typed-email benefit: disabled.
+  // 0 such subscribers were unredeemed on 2026-12-15; everyone else has a code.
+  if (EMAIL_ONLY_WELCOME_ENABLED) return validateWelcomeDiscount(email, subtotalCents);
+  return { valid: false, error: "A discount code is required." };
 }
 
 // ── Post-payment: commit discount to DB ───────────────────────────────────────

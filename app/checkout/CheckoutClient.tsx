@@ -11,6 +11,8 @@ import { ALLOWED_COUNTRIES, getShippingZone, calculateShipping, calculateStripeF
 import { requiresTaxId } from "@/lib/tax-id-countries";
 import { Elements, AddressElement } from "@stripe/react-stripe-js";
 import type { StripeAddressElementChangeEvent } from "@stripe/stripe-js";
+import { loadCheckoutPrefill, type CheckoutPrefill } from "@/lib/customer-platform/checkout-prefill";
+import { trackEngagement } from "@/lib/engagement/client";
 import { stripePromise } from "@/lib/stripe-client";
 
 const isLiveMode = process.env.NEXT_PUBLIC_CHECKOUT_MODE === "live";
@@ -111,6 +113,19 @@ export function CheckoutClient() {
 
   // Customer email
   const [customerEmail, setCustomerEmail] = useState("");
+
+  // Signed-in customers: suggest their verified email + default saved
+  // address. Guests make no request; every field stays editable.
+  const [prefillAddress, setPrefillAddress] = useState<CheckoutPrefill["address"]>(null);
+  useEffect(() => {
+    let cancelled = false;
+    loadCheckoutPrefill().then((p) => {
+      if (cancelled) return;
+      if (p.email) setCustomerEmail((cur) => cur || p.email!);
+      if (p.address && ALLOWED_COUNTRIES.some((c) => c.code === p.address!.country)) setPrefillAddress(p.address);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   // Submit
   const [loading, setLoading] = useState(false);
@@ -461,6 +476,7 @@ export function CheckoutClient() {
     setInsuranceAckError(false);
     setLoading(true);
     setError(null);
+    trackEngagement({ type: "checkout_start", metadata: { item_count: items.length, flow: "legacy" } });
     try {
       const res = await fetch("/api/stripe/checkout", {
         method: "POST",
@@ -1121,10 +1137,28 @@ export function CheckoutClient() {
                       }}
                     >
                       <AddressElement
+                        // Remount once when a saved default address arrives
+                        // (before the customer has completed the form).
+                        key={prefillAddress && !addressValue ? "prefilled" : "blank"}
                         options={{
                           mode: "shipping",
                           allowedCountries: ALLOWED_COUNTRIES.map((c) => c.code),
                           fields: { phone: "never" },
+                          ...(prefillAddress
+                            ? {
+                                defaultValues: {
+                                  name: prefillAddress.name,
+                                  address: {
+                                    line1: prefillAddress.line1,
+                                    line2: prefillAddress.line2 || null,
+                                    city: prefillAddress.city,
+                                    state: prefillAddress.state || null,
+                                    postal_code: prefillAddress.postal || null,
+                                    country: prefillAddress.country,
+                                  },
+                                },
+                              }
+                            : {}),
                         }}
                         onChange={(e) => setAddressValue(e.complete ? e.value : null)}
                       />

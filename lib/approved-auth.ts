@@ -1,131 +1,92 @@
 /**
- * Approved-user authentication helpers.
+ * Staff authentication helpers (admin, partners, catalog contributors).
  *
- * Session cookie format:
- *   "approved_session" = "{userId}.{role}.{sessionVersion}.{HMAC-SHA256(userId+role+sessionVersion, ADMIN_PASSWORD)}"
- * - Middleware can verify the signature with a regex + HMAC check (no DB needed) AND
- *   read the role straight off the cookie, so it can gate `catalog_contributor`
- *   sessions away from the legacy partner-only admin paths without a DB round trip.
- * - Pages / API routes call getSessionUser() which adds the DB active-status check
- *   AND compares sessionVersion against approved_users.session_version — an admin
- *   revoking sessions just increments that column, instantly invalidating every
- *   outstanding cookie for that user without a server-side session table.
- * - Role is always re-read from the DB in getSessionUser() (source of truth) —
- *   the cookie's role is only a fast, tamper-evident hint for middleware.
+ * Sessions: opaque, server-side, revocable — see lib/staff-session.ts.
+ * The legacy cookies (admin_session = raw ADMIN_PASSWORD, approved_session =
+ * HMAC keyed by ADMIN_PASSWORD) are no longer accepted anywhere.
  *
- * Passwords are stored as "salt:pbkdf2-sha256-hash" using Node.js crypto (no deps).
+ * getSessionUser() resolves the staff_sessions row on every call: expiry,
+ * revocation, is_active, session_version (password change / suspension /
+ * "revoke sessions") and, for the admin, the current ADMIN_PASSWORD are all
+ * re-checked. The role always comes from approved_users, never the cookie.
+ *
+ * Passwords: PBKDF2-SHA256, 600,000 iterations, 16-byte salt, stored as
+ * "pbkdf2_sha256$600000$<salt>$<hash>". Legacy "salt:hash" (100,000
+ * iterations) is still verified and is upgraded on the next successful login.
  *
  * SERVER-ONLY — never import this in client components.
  */
 
-import { createHmac, pbkdf2Sync, randomBytes } from "crypto";
+import { pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
 import { cookies } from "next/headers";
-import { supabaseAdmin } from "./supabase-admin";
+import { STAFF_SESSION_COOKIE, verifyStaffToken, type StaffRole, type StaffUser } from "./staff-session";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-export type ApprovedRole = "partner" | "catalog_contributor";
+export type ApprovedRole = StaffRole;
 
-export type ApprovedUser = {
-  id: string;
-  email: string;
-  full_name: string;
-  access_level: "standard" | "senior";
-  role: ApprovedRole;
-};
+export type ApprovedUser = StaffUser;
 
 export type SessionUser =
-  | { type: "admin" }
-  | { type: "approved"; user: ApprovedUser };
+  | { type: "admin"; sessionId?: string }
+  | { type: "approved"; user: ApprovedUser; sessionId?: string };
 
 // ── Password helpers ───────────────────────────────────────────────────────────
 
+export const PASSWORD_ITERATIONS = 600_000;
+const LEGACY_ITERATIONS = 100_000;
+
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
-  const hash = pbkdf2Sync(password, salt, 100_000, 64, "sha256").toString("hex");
-  return `${salt}:${hash}`;
+  const hash = pbkdf2Sync(password, salt, PASSWORD_ITERATIONS, 64, "sha256").toString("hex");
+  return `pbkdf2_sha256$${PASSWORD_ITERATIONS}$${salt}$${hash}`;
+}
+
+function parseStored(stored: string): { salt: string; hash: string; iterations: number } | null {
+  if (typeof stored !== "string") return null;
+  if (stored.startsWith("pbkdf2_sha256$")) {
+    const [, iter, salt, hash] = stored.split("$");
+    const iterations = Number(iter);
+    if (!salt || !hash || !Number.isInteger(iterations) || iterations < LEGACY_ITERATIONS || iterations > 5_000_000) return null;
+    return { salt, hash, iterations };
+  }
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return null;
+  return { salt, hash, iterations: LEGACY_ITERATIONS };
 }
 
 export function verifyPassword(password: string, stored: string): boolean {
-  const [salt, hash] = stored.split(":");
-  if (!salt || !hash) return false;
-  const attempt = pbkdf2Sync(password, salt, 100_000, 64, "sha256").toString("hex");
-  return attempt === hash;
+  const parsed = parseStored(stored);
+  if (!parsed || typeof password !== "string") return false;
+  const expected = Buffer.from(parsed.hash, "hex");
+  if (expected.length === 0) return false;
+  const attempt = pbkdf2Sync(password, parsed.salt, parsed.iterations, expected.length, "sha256");
+  return attempt.length === expected.length && timingSafeEqual(attempt, expected);
 }
 
-// ── Session cookie helpers ────────────────────────────────────────────────────
-
-function secret(): string {
-  return process.env.ADMIN_PASSWORD ?? "dev-fallback-do-not-use-in-prod";
-}
-
-/** Create the signed cookie value for an approved user session. */
-export function signApprovedUserId(userId: string, role: ApprovedRole, sessionVersion: number): string {
-  const payload = `${userId}.${role}.${sessionVersion}`;
-  const sig = createHmac("sha256", secret()).update(payload).digest("hex");
-  return `${payload}.${sig}`;
-}
-
-/**
- * Verify the cookie value.
- * Returns the userId + role + sessionVersion if the signature is valid, null
- * otherwise. Rejects the legacy 2-part ("{userId}.{sig}") format on purpose —
- * those sessions predate role-awareness and must re-authenticate once.
- */
-export function verifyApprovedSessionValue(
-  value: string
-): { userId: string; role: ApprovedRole; sessionVersion: number } | null {
-  const parts = value.split(".");
-  if (parts.length !== 4) return null;
-  const [userId, role, versionStr, sig] = parts;
-  if (role !== "partner" && role !== "catalog_contributor") return null;
-  if (!/^\d+$/.test(versionStr)) return null;
-  const payload = `${userId}.${role}.${versionStr}`;
-  const expected = createHmac("sha256", secret()).update(payload).digest("hex");
-  return sig === expected ? { userId, role, sessionVersion: Number(versionStr) } : null;
+/** True when a stored hash uses fewer iterations than current policy (rehash after login). */
+export function passwordNeedsRehash(stored: string): boolean {
+  const parsed = parseStored(stored);
+  return !parsed || parsed.iterations < PASSWORD_ITERATIONS;
 }
 
 // ── Main session resolver ─────────────────────────────────────────────────────
 
 /**
- * Determine the current user type from request cookies.
- *
- * - Admin:    admin_session cookie matches ADMIN_PASSWORD
- * - Approved: approved_session cookie is validly signed AND the user exists + is active
- * - null:     unauthenticated
+ * Determine the current staff user from the request's staff session cookie.
+ * Returns null when unauthenticated, expired, revoked or restricted.
  */
 export async function getSessionUser(): Promise<SessionUser | null> {
   const cookieStore = await cookies();
+  const principal = await verifyStaffToken(cookieStore.get(STAFF_SESSION_COOKIE)?.value);
+  if (!principal) return null;
+  if (principal.type === "admin") return { type: "admin", sessionId: principal.sessionId };
+  return { type: "approved", user: principal.user, sessionId: principal.sessionId };
+}
 
-  // Admin check (existing system — unchanged)
-  const adminSession = cookieStore.get("admin_session")?.value;
-  if (adminSession && adminSession === process.env.ADMIN_PASSWORD) {
-    return { type: "admin" };
-  }
-
-  // Approved user check
-  const approvedSession = cookieStore.get("approved_session")?.value;
-  if (approvedSession) {
-    const verified = verifyApprovedSessionValue(approvedSession);
-    if (verified) {
-      const { data: user } = await supabaseAdmin
-        .from("approved_users")
-        .select("id, email, full_name, access_level, role, session_version")
-        .eq("id", verified.userId)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      // session_version must match exactly — an admin-triggered "revoke all
-      // sessions" bumps this column, which instantly invalidates any cookie
-      // signed with the old version, even though the signature itself is
-      // still cryptographically valid.
-      if (user && user.session_version === verified.sessionVersion) {
-        return { type: "approved", user: user as ApprovedUser };
-      }
-    }
-  }
-
-  return null;
+/** Admin-only gate for API routes. */
+export async function requireAdminSession(): Promise<boolean> {
+  return isAdmin(await getSessionUser());
 }
 
 /** Returns true only when the session belongs to the site admin. */

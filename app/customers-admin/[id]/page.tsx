@@ -1,12 +1,19 @@
 import { AdminBarServer } from "@/app/components/AdminBarServer";
+import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { CustomerDetailClient } from "./CustomerDetailClient";
+import { CustomerAccountPanel } from "./CustomerAccountPanel";
 
 export const dynamic = "force-dynamic";
 
-export default function CustomerDetailPage() {
+export default async function CustomerDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  // The account panel (activation, spend, account actions) is admin-only;
+  // partners keep exactly the existing customer detail view.
+  const showAccountPanel = isAdmin(await getSessionUser());
   return (
     <>
       <AdminBarServer />
+      {showAccountPanel && <CustomerAccountPanel customerId={id} />}
       <CustomerDetailClient />
     </>
   );

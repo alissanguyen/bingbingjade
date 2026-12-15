@@ -33,6 +33,7 @@
  * served when NEXT_PUBLIC_CHECKOUT_FLOW is not "hosted" — the rollback path.
  */
 
+import { adminPasswordMatches } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import type Stripe from "stripe";
@@ -44,6 +45,7 @@ import { validateStoreCredit, reserveStoreCredit, releaseStoreCreditReservation 
 import { requiresTaxId, encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
 import { getDepositTotalCents } from "@/lib/reservations";
 import { finalizeProductOrder } from "@/lib/orders";
+import { accountMetadata, recordPlacedByCustomer, signedInCustomerIdForCheckout } from "@/lib/customer-platform/order-association";
 import { hostedPaymentMethodTypes } from "@/lib/checkout/payment-methods";
 import { priceCart, checkCodeStacking, campaignMetadata } from "@/lib/checkout/cart-pricing";
 import { buildShippingOptions, isSupportedCountry, standardShippingCents, PRODUCT_TAX_CODE, SHIPPING_TAX_CODE } from "@/lib/checkout/hosted-shipping";
@@ -77,7 +79,7 @@ function json(body: unknown, status = 200) {
 
 export async function POST(req: NextRequest) {
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
-    if (req.headers.get("x-admin-password") !== process.env.ADMIN_PASSWORD) {
+    if (!adminPasswordMatches(req.headers.get("x-admin-password"))) {
       return json({ error: "Checkout is currently unavailable." }, 403);
     }
   }
@@ -112,7 +114,7 @@ export async function POST(req: NextRequest) {
   let discountSource: string | null = null;
   let discountCampaignId: string | undefined;
   if (email || body.discountCode?.trim()) {
-    const d = await validateDiscount({ customerEmail: email, discountCode: body.discountCode ?? null, subtotalCents: itemsSubtotalCents });
+    const d = await validateDiscount({ customerEmail: email, discountCode: body.discountCode ?? null, subtotalCents: itemsSubtotalCents, verifiedCustomerId: await signedInCustomerIdForCheckout() });
     if (d.valid) {
       discountAmountCents = d.discountAmountCents;
       discountSource = d.source;
@@ -288,6 +290,7 @@ export async function POST(req: NextRequest) {
       });
       await releaseHoldsForRef(holdRef);
       if (!result) return fail(500, "This order could not be completed. Please try again.", storeCreditReservationRef);
+      await recordPlacedByCustomer(result.orderId, await signedInCustomerIdForCheckout());
       return json({
         zeroBalance: true,
         orderNumber: result.orderNumber,
@@ -338,6 +341,7 @@ export async function POST(req: NextRequest) {
     ...discountMetadata,
     ...campaignMetadata(campaign),
     ...(email ? { cust_email: email } : {}),
+    ...accountMetadata(await signedInCustomerIdForCheckout()),
     ...(taxIdCiphertext ? { ship_tax_id_enc: taxIdCiphertext, ship_tax_id_last4: taxIdLast4Value! } : {}),
     ...(taxCalculationId ? { tax_calculation_id: taxCalculationId } : {}),
     ...(storeCreditAppliedCents > 0 && storeCreditRowId && storeCreditReservationRef

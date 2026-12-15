@@ -787,7 +787,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_145.sql
+│   └── migration_001.sql → migration_150.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -1044,9 +1044,17 @@ ADMIN_REMINDER_EMAIL=               # Optional; daily authorized-payment reminde
 
 # Background image uploads (optional)
 IMAGE_UPLOAD_SESSION_TTL_HOURS=72   # Unsaved upload sessions older than this are cleaned up (minimum 24)
+
+# Customer accounts (Phase 1) — all off by default; see docs/customer-platform-architecture.md
+CUSTOMER_ACCOUNTS_ENABLED=false          # /login, /account, navbar account link, account APIs, post-purchase invite
+CUSTOMER_HISTORICAL_LINKING_ENABLED=true # link past orders / store credits by verified email on first sign-in
+CUSTOMER_INVITATIONS_ENABLED=false       # allow admin-sent activation invitations (never automatic)
+ENGAGEMENT_TRACKING_ENABLED=false        # first-party product_view / cart / checkout_start events
+ENGAGEMENT_RETENTION_DAYS=90             # engagement event retention (minimum 7)
+CUSTOMER_AUTH_SECRET=                    # Server-only HMAC secret for sign-in rate limiting (openssl rand -hex 32)
 ```
 
-**Scheduled jobs** (`vercel.json`, all daily, UTC): `cleanup-image-uploads` 03:30, `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
+**Scheduled jobs** (`vercel.json`, all daily, UTC): `cleanup-image-uploads` 03:30, `customer-data-retention` 04:15 (engagement events, auth rate-limit rows, old customer sessions only), `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
 
 ---
 
@@ -1178,6 +1186,11 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 141 | Cross-device listing drafts — `listing_drafts` (one row per unsaved listing session: owner, device label, form snapshot, status open / discarded / finalized; RLS on, service role only). Additive only |
 | 142 | Listing lifecycle — `product_listing_state`, `product_lifecycle_events` (append-only), `listing_review_settings`; `listing_health` view and queue / metrics / preview / apply functions; storefront filter counts; index on `order_items.product_id`; a delisted product can't be published or held for checkout. Additive, changes no product |
 | 143 | Limits the public API key to the product columns the storefront uses, so supplier cost, vendor and notes can't be read with it. Run after deploying the app version that ships with it |
+| 146 | Customer accounts (Phase 1) — account columns on `customers` (`auth_user_id`, `account_status`, activation/login dates, profile name/phone), `orders.placed_by_customer_id`, purchase-time `order_items.product_snapshot` (trigger + labelled backfill), `customer_sessions`, `customer_auth_rate_events`, `customer_link_reviews`, `customer_saved_addresses`, `customer_account_requests`, `customer_invitations`, `customer_account_link()`, `customer_admin_overview` view. RLS on, service role only. Additive, changes no price, total or balance. See `docs/customer-platform-architecture.md` |
+| 147 | `engagement_events` (first-party, deduplicated, 90-day retention) + `purge_engagement_events()`. Additive |
+| 148 | **Security hardening of the public API key**: RLS on + public grants revoked for internal tables that were readable with the browser key (staff users, subscribers, coupons, shipments, sourcing, referrals, ledgers); public review columns limited; EXECUTE on every `SECURITY DEFINER` function restricted to the service role. Plus `coupon_campaigns.customer_id` (display only), purchase-snapshot images protected from image cleanup, `inventory_type` dropped from future snapshots. Privileges + additive only — rotate staff passwords after applying |
+| 149 | Lock `site_banners` to the server: it had no RLS, so the public key could rewrite the site banner. Privileges only |
+| 150 | **Security remediation** (`docs/security-remediation.md`): `staff_sessions` table for server-side, revocable admin/partner/employee sessions (replaces the `admin_session` / `approved_session` cookies); removes every storage write policy for the public/anon/authenticated roles (incl. migration 002's public upload policies) and anon reads of private buckets; future tables/functions no longer granted to anon/authenticated by default. Additive. Apply **before** deploying the matching code |
 ---
 
 ## Local Development

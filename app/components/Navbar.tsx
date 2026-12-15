@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "./ThemeToggle";
 import { useCart } from "./CartContext";
+import { AccountMenuDesktop, AccountMenuMobile } from "./AccountMenu";
 import Image from "next/image";
 import { productMicroUrl } from "@/lib/storage";
 import { COLLECTION_FILTERS, SIZE_FILTERS } from "@/lib/curated-routes";
@@ -55,7 +56,7 @@ const NAV_SERVICES = [
 
 interface NavCollection { id: string; name: string; slug: string; status: string; }
 
-export function Navbar({ collections = [] }: { collections?: NavCollection[] }) {
+export function Navbar({ collections = [], accountsEnabled = false }: { collections?: NavCollection[]; accountsEnabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [productsOpen, setProductsOpen] = useState(false);
   const [mobileProductsOpen, setMobileProductsOpen] = useState(false);
@@ -440,6 +441,11 @@ export function Navbar({ collections = [] }: { collections?: NavCollection[] }) 
             </svg>
           </button>
         </li>
+        {accountsEnabled && (
+          <li>
+            <AccountMenuDesktop />
+          </li>
+        )}
         <li>
           <ThemeToggle />
         </li>
@@ -735,6 +741,7 @@ export function Navbar({ collections = [] }: { collections?: NavCollection[] }) 
                 Rewards
               </Link>
             </li>
+            {accountsEnabled && <AccountMenuMobile onNavigate={() => setOpen(false)} />}
             <li className="mt-2 border-t border-gray-100 dark:border-gray-800 pt-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-widest text-gray-400 dark:text-gray-500">

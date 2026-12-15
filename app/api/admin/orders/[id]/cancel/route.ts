@@ -1,14 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { requireAdminSession } from "@/lib/approved-auth";
 import { sendOrderStatusEmail, fetchEmailItems } from "@/lib/orders";
 import { restoreStoreCredit } from "@/lib/store-credit";
 
-async function isAdmin(): Promise<boolean> {
-  const cookieStore = await cookies();
-  const session = cookieStore.get("admin_session")?.value;
-  return !!session && session === process.env.ADMIN_PASSWORD;
-}
+const isAdmin = requireAdminSession;
 
 export async function POST(
   req: NextRequest,
