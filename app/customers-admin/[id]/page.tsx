@@ -2,6 +2,7 @@ import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { CustomerDetailClient } from "./CustomerDetailClient";
 import { CustomerAccountPanel } from "./CustomerAccountPanel";
+import { CustomerPreferencesPanel } from "./CustomerPreferencesPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     <>
       <AdminBarServer />
       {showAccountPanel && <CustomerAccountPanel customerId={id} />}
+      {showAccountPanel && <CustomerPreferencesPanel customerId={id} />}
       <CustomerDetailClient />
     </>
   );

@@ -11,6 +11,7 @@ import { FeaturedCarousel } from "@/app/components/FeaturedCarousel";
 import { ReviewsCarousel, type CarouselReview } from "@/app/components/ReviewsCarousel";
 import { SubscribePopup } from "@/app/components/SubscribePopup";
 import { GalleryGrid } from "@/app/components/GalleryGrid";
+import { DiscoverySections } from "@/app/components/discovery/DiscoverySections";
 
 export const metadata: Metadata = {
   title: "BingBing Jade | Natural Type A Jadeite Jewelry with Certification | US Based",
@@ -197,6 +198,9 @@ export default async function Home() {
       </div>
       {/* ── Featured Carousel ── */}
       <FeaturedCarousel products={featuredProducts} />
+
+      {/* ── Phase 2 discovery (lazy, client-side; renders nothing without genuine data) ── */}
+      <DiscoverySections context="home" bordered={false} className="mx-auto max-w-7xl px-6 empty:hidden" />
 
       {/* ── Reviews Carousel ── */}
       <ReviewsCarousel dbReviews={dbReviews} />

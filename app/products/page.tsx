@@ -9,6 +9,10 @@ import { FilterSidebar } from "./FilterSidebar";
 import { SortSelect } from "./SortSelect";
 import { Pagination } from "./Pagination";
 import { ProductCardImage } from "./ProductCardImage";
+import { SaveButton } from "@/app/components/saved/SaveButton";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { phase2Enabled } from "@/lib/customer-platform/flags";
+import { getTrendingIds, popularSortAvailable } from "@/lib/discovery/server";
 
 /** Format a card price; $25k+ items show "Inquire for Pricing". */
 function fmtCardPrice(price: number): string {
@@ -139,8 +143,20 @@ export async function ProductListing({
     status: statusCounts, origin: originCounts, color: colorCounts, shipping: shippingCounts, clearance: clearanceCount,
   } = await getStorefrontFacets(selectedCategories);
 
-  // Query B — paginated product display with all filters pushed to the DB
-  let q: any = supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
+  // Phase 2: optional "Most Popular" sort (genuine engagement only) and
+  // Trending badges — one cached lookup each, never per card.
+  const [popularAvailable, trendingIds] = await Promise.all([
+    phase2Enabled("popular") ? popularSortAvailable() : Promise.resolve(false),
+    phase2Enabled("trending") ? getTrendingIds() : Promise.resolve(new Set<string>()),
+  ]);
+  const sortPopular = sort === "popular" && popularAvailable;
+
+  // Query B — paginated product display with all filters pushed to the DB.
+  // The popular sort orders by the server-only aggregate table, so it runs
+  // with the service client and the SAME public column list + filters.
+  let q: any = sortPopular
+    ? supabaseAdmin.from("products").select(`${PRODUCT_CARD_SELECT}, product_engagement_stats(popularity_score)`, { count: "exact" })
+    : supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
 
   // Published filter
   if (!isDev) {
@@ -213,7 +229,10 @@ export async function ProductListing({
   }
 
   // Sort
-  if (sort === "price_asc") {
+  if (sortPopular) {
+    q = q.order("product_engagement_stats(popularity_score)", { ascending: false, nullsFirst: false });
+    q = q.order("effective_date", { ascending: false });
+  } else if (sort === "price_asc") {
     q = q.order("price_display_usd", { ascending: true, nullsFirst: false });
   } else if (sort === "price_desc") {
     q = q.order("price_display_usd", { ascending: false, nullsFirst: false });
@@ -234,7 +253,12 @@ export async function ProductListing({
   q = q.range(from, to);
 
   const { data: rawData, count: rawCount, error } = await q;
-  const pageProducts = (rawData ?? []) as unknown as ProductCard[];
+  // Never pass engagement aggregates on to the page.
+  const pageProducts = ((rawData ?? []) as (ProductCard & { product_engagement_stats?: unknown })[]).map((row) => {
+    const p = { ...row };
+    delete p.product_engagement_stats;
+    return p as ProductCard;
+  });
   const totalCount = rawCount ?? 0;
   const totalPages = Math.ceil(totalCount / PAGE_SIZE);
   const safePage = Math.min(currentPage, Math.max(1, totalPages));
@@ -365,7 +389,7 @@ export async function ProductListing({
               {totalCount} {totalCount === 1 ? "item" : "items"}
               {totalPages > 1 && <span className="ml-1">· page {safePage} of {totalPages}</span>}
             </p>
-            <SortSelect initialSort={sort} />
+            <SortSelect initialSort={sortPopular ? "popular" : sort === "popular" ? "" : sort} popularAvailable={popularAvailable} />
           </div>
           {totalCount === 0 ? (
             <p className="text-gray-400 dark:text-gray-600">
@@ -374,8 +398,8 @@ export async function ProductListing({
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:gap-6 sm:grid-cols-2 xl:grid-cols-3">
               {paginatedWithImages.map((product, i) => (
+                <div key={product.id} className="relative">
                 <ProductCardLink
-                  key={product.id}
                   href={`/products/${productSlug(product)}`}
                   className={`group rounded-2xl overflow-hidden transition-all duration-500 block ${product.status === "sold"
                     ? "bg-gray-100 dark:bg-gray-800/60 shadow-sm"
@@ -397,6 +421,11 @@ export async function ProductListing({
                       {product.status === "sold" && (
                         <div className="ProductCard_Badge_Sold self-start bg-white/80 dark:bg-gray-950/80 backdrop-blur-sm text-gray-500 dark:text-gray-400 text-[10px] sm:text-[14px] font-medium tracking-widest uppercase px-2.5 py-1 rounded-full">
                           Sold
+                        </div>
+                      )}
+                      {product.status !== "sold" && trendingIds.has(product.id) && (
+                        <div className="ProductCard_Badge_Trending self-start bg-white/85 dark:bg-gray-950/80 backdrop-blur-sm text-emerald-700 dark:text-emerald-400 text-[10px] sm:text-[13px] font-semibold uppercase tracking-widest px-2.5 py-1 rounded-full">
+                          Trending
                         </div>
                       )}
                       {product.is_clearance && (
@@ -596,6 +625,8 @@ export async function ProductListing({
                     </div>
                   </div>
                 </ProductCardLink>
+                <SaveButton productId={product.id} productName={product.name} />
+                </div>
               ))}
             </div>
           )}

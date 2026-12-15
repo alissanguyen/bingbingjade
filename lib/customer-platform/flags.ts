@@ -44,3 +44,48 @@ export function engagementRetentionDays(): number {
   const n = Number.parseInt(process.env.ENGAGEMENT_RETENTION_DAYS ?? "", 10);
   return Number.isFinite(n) && n >= 7 ? n : 90;
 }
+
+// ── Phase 2 (customer experience & engagement) ──────────────────────────────
+//
+// ONE variable, a comma-separated list, so rollout is "append a word and
+// redeploy" instead of ten env vars:
+//
+//   CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications
+//
+// Nothing is on unless listed. Account-backed features additionally need
+// CUSTOMER_ACCOUNTS_ENABLED (phase2AccountFeature). Social proof, popular,
+// trending and affinity also stay invisible until the aggregates contain
+// genuine data above the thresholds in lib/engagement/config.ts.
+
+export const PHASE2_FEATURES = [
+  "saved_pieces",     // heart buttons, guest list, /saved, /account/saved
+  "jade_preferences", // /account/preferences
+  "birthday",         // /account/birthday
+  "notifications",    // /account/notifications (consent only — nothing is sent)
+  "recently_viewed",  // local + account history, Recently Viewed rows
+  "social_proof",     // product-page cart / views / saves indicators
+  "popular",          // Popular Pieces + "Most Popular" sort
+  "trending",         // Trending Now + Trending badge
+  "personalized",     // Curated for You, More in Your Size
+  "affinity",         // Shoppers Also Viewed
+] as const;
+export type Phase2Feature = (typeof PHASE2_FEATURES)[number];
+
+export function phase2Features(): Set<Phase2Feature> {
+  const raw = process.env.CUSTOMER_PHASE2_FEATURES ?? "";
+  const out = new Set<Phase2Feature>();
+  for (const part of raw.split(",")) {
+    const v = part.trim().toLowerCase();
+    if ((PHASE2_FEATURES as readonly string[]).includes(v)) out.add(v as Phase2Feature);
+  }
+  return out;
+}
+
+export function phase2Enabled(feature: Phase2Feature): boolean {
+  return phase2Features().has(feature);
+}
+
+/** A Phase 2 feature that stores data against the customer account. */
+export function phase2AccountFeature(feature: Phase2Feature): boolean {
+  return customerAccountsEnabled() && phase2Enabled(feature);
+}

@@ -16,9 +16,9 @@ import { BannerErrorBoundary } from "./components/BannerErrorBoundary";
 import { WhatsAppFloatingButton } from "./components/WhatsAppFloatingButton";
 import { RefCapture } from "./components/RefCapture";
 import { EngagementConfig } from "./components/EngagementConfig";
-import { customerAccountsEnabled, engagementTrackingEnabled } from "@/lib/customer-platform/flags";
-import { Analytics } from "@vercel/analytics/next";
-import { SpeedInsights } from "@vercel/speed-insights/next";
+import { customerAccountsEnabled, engagementTrackingEnabled, phase2Enabled } from "@/lib/customer-platform/flags";
+import { SavedProvider, type Phase2ClientFeatures } from "./components/saved/SavedProvider";
+import { ConsentAwareAnalytics } from "./components/analytics/ConsentAwareAnalytics";
 import { Suspense } from "react";
 import "./globals.css";
 
@@ -77,6 +77,17 @@ export default async function RootLayout({
   const accountsEnabled = customerAccountsEnabled();
   // Never collect engagement on staff pages.
   const engagementEnabled = engagementTrackingEnabled() && !isAdmin && !isStudio;
+  // Phase 2 storefront features (CUSTOMER_PHASE2_FEATURES); never on staff pages.
+  const storefront = !isAdmin && !isStudio;
+  const phase2: Phase2ClientFeatures = {
+    saved: storefront && phase2Enabled("saved_pieces"),
+    accountSaved: storefront && accountsEnabled && phase2Enabled("saved_pieces"),
+    recent: storefront && phase2Enabled("recently_viewed"),
+    accountRecent: storefront && accountsEnabled && phase2Enabled("recently_viewed"),
+    socialProof: storefront && phase2Enabled("social_proof"),
+    discovery: storefront && (["recently_viewed", "personalized", "affinity", "popular", "trending"] as const).some((f) => phase2Enabled(f)),
+    accountsEnabled,
+  };
 
   const { data: navCollections } = await supabaseAdmin
     .from("collections")
@@ -89,6 +100,7 @@ export default async function RootLayout({
       <body className={`${montserrat.variable} antialiased min-h-screen flex flex-col bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100`}>
         <ThemeProvider>
           <CartProvider>
+          <SavedProvider features={phase2}>
           <EngagementConfig enabled={engagementEnabled} />
           {isStudio ? (
             <>{children}</>
@@ -203,6 +215,7 @@ export default async function RootLayout({
               </footer>
             </>
           )}
+          </SavedProvider>
           </CartProvider>
         </ThemeProvider>
 
@@ -214,6 +227,13 @@ export default async function RootLayout({
               strategy="afterInteractive"
             />
             <Script id="ga4-init" strategy="afterInteractive">{`
+              // Respect the device analytics choice (/privacy-policy) and GPC / Do Not Track.
+              try {
+                var n = navigator;
+                if (n.globalPrivacyControl === true || n.doNotTrack === '1' || localStorage.getItem('bbj_eng_optout') === '1') {
+                  window['ga-disable-${GA_ID}'] = true;
+                }
+              } catch (e) { window['ga-disable-${GA_ID}'] = true; }
               window.dataLayer = window.dataLayer || [];
               function gtag(){dataLayer.push(arguments);}
               gtag('js', new Date());
@@ -222,8 +242,7 @@ export default async function RootLayout({
           </>
         )}
         <AnalyticsPageView />
-        <Analytics />
-        <SpeedInsights />
+        <ConsentAwareAnalytics />
       </body>
     </html>
   );

@@ -12,6 +12,9 @@ import { getCategoryLabel } from "../categories";
 import { BangleSizeGuide } from "@/app/components/BangleSizeGuide";
 import { RingSizeGuide } from "@/app/components/RingSizeGuide";
 import { PaymentMessaging } from "@/app/components/PaymentMessaging";
+import { SaveButton } from "@/app/components/saved/SaveButton";
+import { SocialProof } from "@/app/components/discovery/SocialProof";
+import { RecentlyViewedRecorder } from "@/app/components/discovery/RecentlyViewedRecorder";
 
 interface ProductOptionClient {
   id: string;
@@ -48,6 +51,7 @@ interface ProductClient {
   sku: string | null;
   reserved_until?: string | null;
   reserved_for_handle?: string | null;
+  is_published?: boolean;
 }
 
 const ORIGIN_BADGE: Record<string, string> = {
@@ -284,7 +288,9 @@ export function ProductPageClient({ product, productImages, productVideos, optio
           <span className={`IndividualProduct_Origin mt-1 shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${ORIGIN_BADGE[product.origin] ?? "border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400"}`}>
             {product.origin}
           </span>
+          <SaveButton productId={product.id} productName={product.name} variant="detail" className="ml-auto" />
         </div>
+        <RecentlyViewedRecorder productId={product.id} published={product.is_published !== false} />
 
         {/* Option selector */}
         {hasSelector && (
@@ -464,7 +470,7 @@ export function ProductPageClient({ product, productImages, productVideos, optio
             </div>
           )}
 
-          {/* Wrist size (oval bangles only) */}
+          {/* Wrist size (oval bangles and bracelets; staff-entered text, shown as-is) */}
           {product.wrist_size && (
             <div className="IndividualProduct_WristSize">
               <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1">Suitable Wrist Size</p>
@@ -642,6 +648,7 @@ export function ProductPageClient({ product, productImages, productVideos, optio
               </a>
             )}
           </div>
+          {!isEffectivelySold && !isReserved && <SocialProof productId={product.id} />}
           <div className="spacer-div h-4"></div>
           {/* Description */}
           {product.description && (

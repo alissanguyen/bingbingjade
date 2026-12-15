@@ -177,7 +177,7 @@ export function BrowsingStatsToggle() {
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 dark:border-gray-800 pt-4">
       <p className="text-sm text-gray-600 dark:text-gray-300 max-w-md">
-        Anonymous browsing statistics on this device (which pieces are viewed and added to bags) help us choose what to source.{" "}
+        Analytics on this device — BingBing Jade browsing statistics, Google Analytics and Vercel Analytics. They help us choose what to source.{" "}
         {state === "on" ? "Currently on." : "Currently off."}
       </p>
       <button

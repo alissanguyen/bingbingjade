@@ -12,7 +12,10 @@ export default async function NewDropsPage() {
       .select("id, name, category, slug, public_id, price_display_usd, sale_price_usd, status, images, created_at, renewed_at")
       .eq("is_published", true)
       .neq("status", "sold")
-      .order("created_at", { ascending: false })
+      // Same order as the products page: newest listing date first, where
+      // Renew moves a piece to the front (effective_date = renewed_at ?? created_at).
+      .order("effective_date", { ascending: false })
+      .order("id")
       .limit(100),
     supabaseAdmin
       .from("email_subscribers")
@@ -25,11 +28,7 @@ export default async function NewDropsPage() {
       .is("unsubscribed_at", null),
   ]);
 
-  const sorted = (raw ?? []).slice().sort((a, b) => {
-    const da = new Date((a.renewed_at ?? a.created_at) as string).getTime();
-    const db = new Date((b.renewed_at ?? b.created_at) as string).getTime();
-    return db - da;
-  });
+  const sorted = raw ?? [];
 
   const products: DropsProduct[] = await Promise.all(
     sorted.map(async (p) => ({

@@ -71,4 +71,24 @@ UNION ALL SELECT '10. New tables/functions private by default (migration 150)',
                             AND d.defaclnamespace = 'public'::regnamespace
                             AND array_to_string(d.defaclacl, ',') ~ '(^|,)(anon|authenticated)=')
             THEN 'PENDING — apply migration_150.sql' ELSE 'PASS' END,
+       ''
+UNION ALL SELECT '11. Phase 2 tables are server-only (migration 151)',
+       CASE WHEN to_regclass('public.customer_saved_products') IS NULL THEN 'PENDING — apply migration_151.sql'
+            WHEN (SELECT count(*) FROM unnest(ARRAY['customer_saved_products','customer_jade_preferences','customer_settings',
+                    'customer_recent_views','cart_interest','product_engagement_stats','product_affinity','engagement_aggregation_runs']) t
+                  WHERE NOT (SELECT relrowsecurity FROM pg_class WHERE oid = ('public.' || t)::regclass)
+                     OR has_table_privilege('anon', 'public.' || t, 'SELECT,INSERT,UPDATE,DELETE')
+                     OR has_table_privilege('authenticated', 'public.' || t, 'SELECT,INSERT,UPDATE,DELETE')
+                     OR NOT has_table_privilege('service_role', 'public.' || t, 'SELECT,INSERT,UPDATE,DELETE')
+                     OR EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = t)) = 0
+            THEN 'PASS' ELSE 'FAIL' END,
+       ''
+UNION ALL SELECT '12. engagement_events accepts every event the live site sends (151)',
+       CASE WHEN to_regclass('public.customer_saved_products') IS NULL THEN 'PENDING — apply migration_151.sql'
+            WHEN pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'engagement_events_event_type_check'))
+                 ~ 'product_view' AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'engagement_events_event_type_check')) ~ 'cart_remove'
+                 AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'engagement_events_event_type_check')) ~ 'checkout_start'
+                 AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'engagement_events_event_type_check')) ~ 'account_activated'
+                 AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'engagement_events_event_type_check')) ~ 'save_add'
+            THEN 'PASS' ELSE 'FAIL' END,
        '';
