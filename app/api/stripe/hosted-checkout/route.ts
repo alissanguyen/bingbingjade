@@ -33,6 +33,7 @@
  * served when NEXT_PUBLIC_CHECKOUT_FLOW is not "hosted" — the rollback path.
  */
 
+import { adminPasswordMatches } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import type Stripe from "stripe";
@@ -78,7 +79,7 @@ function json(body: unknown, status = 200) {
 
 export async function POST(req: NextRequest) {
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
-    if (req.headers.get("x-admin-password") !== process.env.ADMIN_PASSWORD) {
+    if (!adminPasswordMatches(req.headers.get("x-admin-password"))) {
       return json({ error: "Checkout is currently unavailable." }, 403);
     }
   }
@@ -113,7 +114,7 @@ export async function POST(req: NextRequest) {
   let discountSource: string | null = null;
   let discountCampaignId: string | undefined;
   if (email || body.discountCode?.trim()) {
-    const d = await validateDiscount({ customerEmail: email, discountCode: body.discountCode ?? null, subtotalCents: itemsSubtotalCents });
+    const d = await validateDiscount({ customerEmail: email, discountCode: body.discountCode ?? null, subtotalCents: itemsSubtotalCents, verifiedCustomerId: await signedInCustomerIdForCheckout() });
     if (d.valid) {
       discountAmountCents = d.discountAmountCents;
       discountSource = d.source;

@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac } from "crypto";
+import { STAFF_SESSION_COOKIE, verifyStaffToken } from "./lib/staff-session";
 
-// Runs on the Node.js runtime (not Edge) specifically so it can use Node's
-// `crypto` to actually verify the approved_session HMAC signature here,
-// rather than a format-only regex check — see verifySessionCookie() below.
+// Runs on the Node.js runtime (not Edge) so it can verify the staff session
+// against public.staff_sessions (lib/staff-session.ts) on protected paths.
+// Public storefront paths never touch the database here.
 export const runtime = "nodejs";
 
 const MAINTENANCE_ENABLED = process.env.MAINTENANCE_MODE === "true";
@@ -65,33 +65,7 @@ function matchesPrefix(pathname: string, prefixes: string[]) {
   return prefixes.some((p) => pathname === p || pathname.startsWith(p + "/"));
 }
 
-/**
- * Verify an approved_session cookie value entirely from the signature —
- * no DB call. Format: "{userId}.{role}.{sessionVersion}.{hmac}". Mirrors
- * verifyApprovedSessionValue() in lib/approved-auth.ts (duplicated locally,
- * not imported, to keep middleware free of the supabase-admin/next-headers
- * dependency graph it would otherwise pull in).
- *
- * This only proves the cookie is validly signed and tells us its role — it
- * does NOT prove the account is still active or that session_version hasn't
- * been bumped since (that DB-backed check happens in getSessionUser(), used
- * by every page/route this middleware lets through). A revoked or suspended
- * session still passes this format check, but is then rejected downstream.
- */
-function verifySessionRole(cookieValue: string | undefined): "partner" | "catalog_contributor" | null {
-  if (!cookieValue) return null;
-  const parts = cookieValue.split(".");
-  if (parts.length !== 4) return null;
-  const [userId, role, versionStr, sig] = parts;
-  if (role !== "partner" && role !== "catalog_contributor") return null;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(userId)) return null;
-  if (!/^\d+$/.test(versionStr)) return null;
-  const secret = process.env.ADMIN_PASSWORD ?? "dev-fallback-do-not-use-in-prod";
-  const expected = createHmac("sha256", secret).update(`${userId}.${role}.${versionStr}`).digest("hex");
-  return sig === expected ? role : null;
-}
-
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname, hostname } = request.nextUrl;
 
   // Block /studio outside localhost
@@ -126,7 +100,7 @@ export function middleware(request: NextRequest) {
 
   const withCommonHeaders = (res: NextResponse) => {
     res.headers.set("x-pathname", pathname);
-    if (isEmployeePath || isCustomerPrivatePath) res.headers.set("Cache-Control", "private, no-store");
+    if (isProtected || isCustomerPrivatePath) res.headers.set("Cache-Control", "private, no-store");
     return res;
   };
 
@@ -134,15 +108,17 @@ export function middleware(request: NextRequest) {
     return withCommonHeaders(NextResponse.next());
   }
 
-  const password = process.env.ADMIN_PASSWORD;
-  const session = request.cookies.get("admin_session")?.value;
+  // Server-side session check (revocation, expiry, active status, current
+  // credentials). The legacy admin_session / approved_session cookies are
+  // ignored. Pages and API routes re-check through getSessionUser().
+  const principal = await verifyStaffToken(request.cookies.get(STAFF_SESSION_COOKIE)?.value);
 
   // Admin passes every protected path, including /employee.
-  if (password && session === password) {
+  if (principal?.type === "admin") {
     return withCommonHeaders(NextResponse.next());
   }
 
-  const role = verifySessionRole(request.cookies.get("approved_session")?.value);
+  const role = principal?.type === "approved" ? principal.user.role : null;
 
   // /employee is catalog-contributor-only; the legacy partner-protected
   // paths are partner-only. A validly-signed cookie for the wrong role must

@@ -13,7 +13,7 @@
  * This is an OPTIONAL, ISOLATED feature. It does not affect any existing
  * upload, product creation, or database logic. If it fails, nothing breaks.
  *
- * Auth: requires the admin_session cookie.
+ * Auth: requires a staff session (lib/staff-session.ts).
  *
  * Body (JSON):
  *   imageBase64?   — data URL or raw base64 of the image (for local files)

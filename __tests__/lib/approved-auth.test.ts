@@ -4,11 +4,12 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 // DB lookup) — stub it out so this file doesn't need real Supabase env vars.
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
+import { pbkdf2Sync } from "crypto";
 import {
   hashPassword,
   verifyPassword,
-  signApprovedUserId,
-  verifyApprovedSessionValue,
+  passwordNeedsRehash,
+  PASSWORD_ITERATIONS,
   isAdmin,
   isApproved,
   isCatalogContributor,
@@ -31,46 +32,26 @@ describe("password hashing", () => {
   });
 });
 
-describe("approved_session cookie signing", () => {
-  const OLD_ENV = process.env.ADMIN_PASSWORD;
-  beforeAll(() => { process.env.ADMIN_PASSWORD = "test-secret"; });
-  afterAll(() => { process.env.ADMIN_PASSWORD = OLD_ENV; });
-
-  const userId = "11111111-1111-1111-1111-111111111111";
-
-  it("round-trips a valid partner cookie", () => {
-    const cookie = signApprovedUserId(userId, "partner", 0);
-    const verified = verifyApprovedSessionValue(cookie);
-    expect(verified).toEqual({ userId, role: "partner", sessionVersion: 0 });
+describe("password hashing policy", () => {
+  it("new hashes use the versioned format with the current iteration count", () => {
+    const stored = hashPassword("pw-123456");
+    expect(stored.startsWith(`pbkdf2_sha256$${PASSWORD_ITERATIONS}$`)).toBe(true);
+    expect(PASSWORD_ITERATIONS).toBeGreaterThanOrEqual(600_000);
+    expect(passwordNeedsRehash(stored)).toBe(false);
   });
 
-  it("round-trips a valid catalog_contributor cookie", () => {
-    const cookie = signApprovedUserId(userId, "catalog_contributor", 3);
-    const verified = verifyApprovedSessionValue(cookie);
-    expect(verified).toEqual({ userId, role: "catalog_contributor", sessionVersion: 3 });
+  it("still verifies legacy salt:hash (100k) hashes and flags them for upgrade", () => {
+    const salt = "abcdef0123456789abcdef0123456789";
+    const legacy = `${salt}:${pbkdf2Sync("legacy-pass", salt, 100_000, 64, "sha256").toString("hex")}`;
+    expect(verifyPassword("legacy-pass", legacy)).toBe(true);
+    expect(verifyPassword("wrong", legacy)).toBe(false);
+    expect(passwordNeedsRehash(legacy)).toBe(true);
   });
 
-  it("rejects a tampered role (signature no longer matches)", () => {
-    const cookie = signApprovedUserId(userId, "catalog_contributor", 0);
-    const tampered = cookie.replace("catalog_contributor", "partner");
-    expect(verifyApprovedSessionValue(tampered)).toBeNull();
-  });
-
-  it("rejects a bumped session_version (simulates a revoked session)", () => {
-    const cookie = signApprovedUserId(userId, "catalog_contributor", 0);
-    const [id, role, , sig] = cookie.split(".");
-    // Attacker (or a stale browser tab) tries to replay with a newer version number
-    const forged = `${id}.${role}.99.${sig}`;
-    expect(verifyApprovedSessionValue(forged)).toBeNull();
-  });
-
-  it("rejects the legacy 2-part cookie format (pre-role-awareness)", () => {
-    expect(verifyApprovedSessionValue(`${userId}.deadbeef`)).toBeNull();
-  });
-
-  it("rejects garbage input", () => {
-    expect(verifyApprovedSessionValue("")).toBeNull();
-    expect(verifyApprovedSessionValue("not.even.close.to.valid")).toBeNull();
+  it("rejects tampered iteration counts and non-string input", () => {
+    const stored = hashPassword("pw-123456");
+    expect(verifyPassword("pw-123456", stored.replace(`$${PASSWORD_ITERATIONS}$`, "$1$"))).toBe(false);
+    expect(verifyPassword(undefined as unknown as string, stored)).toBe(false);
   });
 });
 

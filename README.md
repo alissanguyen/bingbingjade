@@ -787,7 +787,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_147.sql
+│   └── migration_001.sql → migration_150.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -1188,6 +1188,9 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 143 | Limits the public API key to the product columns the storefront uses, so supplier cost, vendor and notes can't be read with it. Run after deploying the app version that ships with it |
 | 146 | Customer accounts (Phase 1) — account columns on `customers` (`auth_user_id`, `account_status`, activation/login dates, profile name/phone), `orders.placed_by_customer_id`, purchase-time `order_items.product_snapshot` (trigger + labelled backfill), `customer_sessions`, `customer_auth_rate_events`, `customer_link_reviews`, `customer_saved_addresses`, `customer_account_requests`, `customer_invitations`, `customer_account_link()`, `customer_admin_overview` view. RLS on, service role only. Additive, changes no price, total or balance. See `docs/customer-platform-architecture.md` |
 | 147 | `engagement_events` (first-party, deduplicated, 90-day retention) + `purge_engagement_events()`. Additive |
+| 148 | **Security hardening of the public API key**: RLS on + public grants revoked for internal tables that were readable with the browser key (staff users, subscribers, coupons, shipments, sourcing, referrals, ledgers); public review columns limited; EXECUTE on every `SECURITY DEFINER` function restricted to the service role. Plus `coupon_campaigns.customer_id` (display only), purchase-snapshot images protected from image cleanup, `inventory_type` dropped from future snapshots. Privileges + additive only — rotate staff passwords after applying |
+| 149 | Lock `site_banners` to the server: it had no RLS, so the public key could rewrite the site banner. Privileges only |
+| 150 | **Security remediation** (`docs/security-remediation.md`): `staff_sessions` table for server-side, revocable admin/partner/employee sessions (replaces the `admin_session` / `approved_session` cookies); removes every storage write policy for the public/anon/authenticated roles (incl. migration 002's public upload policies) and anon reads of private buckets; future tables/functions no longer granted to anon/authenticated by default. Additive. Apply **before** deploying the matching code |
 ---
 
 ## Local Development

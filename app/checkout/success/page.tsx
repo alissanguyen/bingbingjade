@@ -1,6 +1,7 @@
 export const dynamic = "force-dynamic";
 
 import Link from "next/link";
+import { orderTrackUrl } from "@/lib/order-view-access";
 import Image from "next/image";
 import { ClearCartOnSuccess } from "./ClearCartOnSuccess";
 import { TrackPurchaseOnSuccess } from "./TrackPurchaseOnSuccess";
@@ -144,7 +145,7 @@ export default async function CheckoutSuccessPage({
           <div className="mt-8 flex flex-wrap justify-center gap-4">
             {orderNumber ? (
               <Link
-                href={`/orders/${orderNumber}`}
+                href={orderTrackUrl("", orderNumber)}
                 className="rounded-full bg-emerald-700 hover:bg-emerald-600 px-7 py-3 text-sm font-semibold text-white transition-colors shadow-lg"
               >
                 Track Order {orderNumber}

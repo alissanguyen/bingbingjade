@@ -1,13 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { requireAdminSession } from "@/lib/approved-auth";
 import { sendReferralInviteEmail } from "@/lib/discount-emails";
 
-async function isAdmin(): Promise<boolean> {
-  const cookieStore = await cookies();
-  const session = cookieStore.get("admin_session")?.value;
-  return !!session && session === process.env.ADMIN_PASSWORD;
-}
+const isAdmin = requireAdminSession;
 
 // POST /api/admin/customers/[id]/send-referral-invite
 // Manually sends (or re-sends) the referral invite email to a customer.

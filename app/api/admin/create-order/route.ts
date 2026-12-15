@@ -4,7 +4,7 @@
  * Manually create an order for non-Stripe purchases:
  * WhatsApp orders, cash sales, custom/bespoke commissions, admin-entered orders.
  *
- * Auth: requires admin_session cookie.
+ * Auth: requires an admin staff session (lib/staff-session.ts).
  *
  * Body (JSON):
  *   // Customer — provide customerId OR (customerName + customerEmail)

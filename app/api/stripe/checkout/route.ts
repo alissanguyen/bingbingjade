@@ -1,3 +1,4 @@
+import { adminPasswordMatches } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -22,7 +23,7 @@ export async function POST(req: NextRequest) {
   // In beta mode, checkout is admin-only
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
     const adminPassword = req.headers.get("x-admin-password");
-    if (adminPassword !== process.env.ADMIN_PASSWORD) {
+    if (!adminPasswordMatches(adminPassword)) {
       return NextResponse.json({ error: "Checkout is currently unavailable." }, { status: 403 });
     }
   }
@@ -382,6 +383,7 @@ export async function POST(req: NextRequest) {
       customerEmail: email,
       discountCode: body.discountCode ?? null,
       subtotalCents: itemsSubtotalCents,
+      verifiedCustomerId: await signedInCustomerIdForCheckout(),
     });
 
     if (discountResult.valid) {

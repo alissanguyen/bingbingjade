@@ -1,3 +1,4 @@
+import { ALL_STAFF_COOKIE_NAMES } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import { engagementTrackingEnabled } from "@/lib/customer-platform/flags";
 import { isLikelyBot, isValidSessionId, validateClientEvents } from "@/lib/engagement/events";
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
   if (!isSameOrigin(req)) return DONE();
   if (isLikelyBot(req.headers.get("user-agent"))) return DONE();
   // Staff browsing must not contaminate storefront metrics.
-  if (req.cookies.get("admin_session") || req.cookies.get("approved_session")) return DONE();
+  if (ALL_STAFF_COOKIE_NAMES.some((n) => req.cookies.get(n))) return DONE();
   // Respect browser privacy signals server-side too.
   if (req.headers.get("sec-gpc") === "1" || req.headers.get("dnt") === "1") return DONE();
 

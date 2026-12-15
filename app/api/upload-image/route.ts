@@ -8,7 +8,7 @@
  * The frontend stores this path (not a URL) in the database. The product
  * page resolves it to a signed URL at render time.
  *
- * Auth: requires the admin_session cookie (same session used by /add and /edit).
+ * Auth: requires a staff session (lib/staff-session.ts) (same session used by /add and /edit).
  *
  * Body: multipart/form-data with:
  *   file — the image file
