@@ -25,7 +25,7 @@ const TABS: { id: Tab; label: string; view: HealthView }[] = [
 ];
 const tabOf = (v: HealthView): Tab => (v.startsWith("delisted") ? "delisted" : v.startsWith("refresh") ? "refresh" : "review");
 const TAB_VIEWS: Record<Tab, HealthView[]> = {
-  review: ["due", "overdue", "d60", "d90", "d120", "d180", "over90", "over120", "snoozed", "exempt", "protected", "confirmed_month", "conflict", "listed", "available", "sourced", "ship_now"],
+  review: ["due", "overdue", "d60", "d90", "d120", "d180", "over30", "over90", "over120", "snoozed", "exempt", "protected", "confirmed_month", "conflict", "listed", "available", "sourced", "ship_now"],
   delisted: ["delisted", "delisted_month"],
   refresh: ["refresh", "refresh_snoozed"],
 };
@@ -193,6 +193,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
   const cards: { label: string; value: number | string; view: HealthView; tone?: string }[] = [
     { label: "Needs review", value: metrics.due, view: "due", tone: metrics.due ? "text-amber-600 dark:text-amber-400" : undefined },
     { label: "30+ days past due", value: metrics.overdue, view: "overdue", tone: metrics.overdue ? "text-red-600 dark:text-red-400" : undefined },
+    { label: "Over 30 days unconfirmed", value: metrics.over_30 ?? "—", view: "over30" },
     { label: "Over 90 days unconfirmed", value: metrics.over_90, view: "over90" },
     { label: "Over 120 days unconfirmed", value: metrics.over_120, view: "over120" },
     { label: "Share of sourced due", value: `${metrics.due_pct}%`, view: "due" },
@@ -210,7 +211,7 @@ export function ListingHealthClient({ initialMetrics, initialSettings, initialFi
 
   return (
     <div>
-      <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+      <div className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         {cards.map((c) => (
           <button key={c.label} type="button" onClick={() => open(c.view)}
             className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-2.5 text-left hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors">

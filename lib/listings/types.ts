@@ -19,6 +19,7 @@ export const VIEWS = {
   d90: "90–119 days",
   d120: "120–179 days",
   d180: "180+ days",
+  over30: "30+ days unconfirmed",
   over90: "90+ days unconfirmed",
   over120: "120+ days unconfirmed",
   snoozed: "Snoozed",
@@ -111,7 +112,7 @@ export interface HealthRow {
 export interface HealthMetrics {
   total_products: number; listed: number; available: number; sourced: number; ship_now: number;
   due: number; overdue: number; due_premium: number; due_60_89: number; due_90_119: number; due_120_179: number; due_180_plus: number;
-  over_90: number; over_120: number; reviewable: number; snoozed: number; exempt: number; protected: number;
+  over_30?: number; over_90: number; over_120: number; reviewable: number; snoozed: number; exempt: number; protected: number;
   delisted: number; sold: number; draft: number; archived: number; refresh_due: number;
   confirmed_month: number; delisted_month: number; fulfillment_conflict: number;
   due_pct: number; due_by_category: Record<string, number>;
