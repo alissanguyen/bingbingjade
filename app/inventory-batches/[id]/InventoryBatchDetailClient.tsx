@@ -108,6 +108,25 @@ function fmtDate(iso: string | null) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+/**
+ * Display order for the batch inventory list: certificate number ascending
+ * (numeric-aware, so 998 comes before 1106), units without a certificate last,
+ * then by when they were added.
+ */
+function sortByCertificate<T extends { certificate_id: string | null; created_at: string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const ca = a.certificate_id?.trim() || null;
+    const cb = b.certificate_id?.trim() || null;
+    if (ca && cb) {
+      const c = ca.localeCompare(cb, undefined, { numeric: true, sensitivity: "base" });
+      if (c !== 0) return c;
+    } else if (ca || cb) {
+      return ca ? -1 : 1;
+    }
+    return a.created_at.localeCompare(b.created_at);
+  });
+}
+
 const ALLOC_LABELS: Record<string, string> = {
   manual: "Manual", proportional: "Proportional", equal: "Equal", legacy: "Legacy",
 };
@@ -1027,7 +1046,7 @@ export function InventoryBatchDetailClient({
             </div>
           ) : (
             <div className="divide-y divide-gray-50 dark:divide-gray-800">
-              {items.map((item) => (
+              {sortByCertificate(items).map((item) => (
                 <div key={item.id} className="flex flex-wrap sm:flex-nowrap items-start sm:items-center gap-x-2.5 sm:gap-x-3 gap-y-1.5 sm:gap-y-2 px-3 sm:px-5 py-2.5 sm:py-3">
                   <input type="checkbox" aria-label="Select item" checked={selected.has(item.id)} onChange={() => toggleSelected(item.id)} className="order-0 mt-1 sm:mt-0 shrink-0" />
                   {(() => {
