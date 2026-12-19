@@ -41,6 +41,12 @@ interface BatchItem {
   listPriceUsd: number | null;
   salePriceUsd: number | null;
   isSold: boolean;
+  /** Sold units: merchandise actually collected (after discounts and refunds). */
+  soldMerchandiseUsd?: number | null;
+  /** Sold units: customer-paid fees minus actual processing fees (negative = cost). */
+  soldFeeAdjustmentUsd?: number | null;
+  /** Sold units: collected merchandise net of processing fees. */
+  soldNetProceedsUsd?: number | null;
 }
 
 interface Batch {
@@ -110,6 +116,7 @@ export function InventoryBatchDetailClient({
   batch: initialBatch,
   items: initialItems,
   revenue,
+  sales,
   soldCount,
   totalCount,
   performance,
@@ -121,7 +128,9 @@ export function InventoryBatchDetailClient({
   defaultItemExpenseUsd?: number;
   batch: Batch;
   items: BatchItem[];
+  /** Net proceeds of sales (after discounts and processing fees). */
   revenue: number;
+  sales?: { merchandiseUsd: number; feeAdjustmentUsd: number; netProceedsUsd: number };
   soldCount: number;
   totalCount: number;
   /** Inventory Investments engine output (capital recovery + realized profitability). */
@@ -716,9 +725,15 @@ export function InventoryBatchDetailClient({
 
           <div className="space-y-1.5">
             <div className="flex justify-between text-sm">
-              <span className="text-gray-500 dark:text-gray-400">Revenue from Sales</span>
-              <span className="font-medium text-emerald-700 dark:text-emerald-400">{fmtUSD(revenue)}</span>
+              <span className="text-gray-500 dark:text-gray-400" title="Merchandise actually collected: after coupons, welcome and campaign discounts, and refunds. Excludes tax and shipping.">Revenue from Sales <span className="text-xs text-gray-400">(after discounts)</span></span>
+              <span className="font-medium text-emerald-700 dark:text-emerald-400">{fmtUSD(sales?.merchandiseUsd ?? revenue)}</span>
             </div>
+            {sales && Math.abs(sales.feeAdjustmentUsd) >= 0.005 && (
+              <div className="flex justify-between text-sm">
+                <span className="text-gray-500 dark:text-gray-400" title="Actual Stripe / Affirm / Klarna processing fees, less any fees the customer paid.">Processing Fees</span>
+                <span className="font-medium text-gray-800 dark:text-gray-200">{sales.feeAdjustmentUsd < 0 ? "−" : "+"} {fmtUSD(Math.abs(sales.feeAdjustmentUsd))}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm">
               <span className="text-gray-500 dark:text-gray-400">Total Batch Cost</span>
               <span className="font-medium text-gray-800 dark:text-gray-200">− {fmtUSD(totalCost)}</span>
@@ -736,7 +751,7 @@ export function InventoryBatchDetailClient({
               </div>
             )}
             <div className="flex justify-between text-sm border-t border-gray-100 dark:border-gray-800 pt-1.5 mt-1.5">
-              <span className="text-gray-600 dark:text-gray-300 font-medium" title="Sales revenue minus the ENTIRE batch cost (sold and unsold items). This is a capital-recovery view, not profit on what has sold. See Capital Recovery & Realized Profitability below.">Revenue vs. Total Batch Cost</span>
+              <span className="text-gray-600 dark:text-gray-300 font-medium" title="Net sales proceeds (after discounts and processing fees) minus the ENTIRE batch cost (sold and unsold items). This is a capital-recovery view, not profit on what has sold. See Capital Recovery & Realized Profitability below.">Revenue vs. Total Batch Cost</span>
               <span className={`font-semibold ${grossProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"}`}>{fmtUSD(grossProfit)}</span>
             </div>
 
@@ -1088,6 +1103,18 @@ export function InventoryBatchDetailClient({
                           <p className="text-xs sm:text-sm font-semibold text-gray-500 dark:text-gray-400">{fmtUSD(item.planned_retail_price_usd ?? null)}</p>
                           <p className="text-[10px] text-gray-400">{item.planned_retail_price_usd != null ? "planned" : "no price yet"}</p>
                         </>
+                      ) : item.isSold && item.soldNetProceedsUsd != null ? (
+                        <>
+                          <p
+                            className="text-xs sm:text-sm font-semibold text-emerald-600 dark:text-emerald-400"
+                            title={`Collected ${fmtUSD(item.soldMerchandiseUsd ?? 0)} after discounts${Math.abs(item.soldFeeAdjustmentUsd ?? 0) >= 0.005 ? `, ${(item.soldFeeAdjustmentUsd ?? 0) < 0 ? "−" : "+"}${fmtUSD(Math.abs(item.soldFeeAdjustmentUsd ?? 0))} processing fees` : ""}. Listed at ${fmtUSD(item.salePriceUsd ?? item.listPriceUsd)}.`}
+                          >
+                            {fmtUSD(item.soldNetProceedsUsd)}
+                          </p>
+                          {(item.salePriceUsd ?? item.listPriceUsd) != null && Math.abs((item.salePriceUsd ?? item.listPriceUsd)! - item.soldNetProceedsUsd) >= 0.005 && (
+                            <p className="text-[11px] text-gray-400 line-through">{fmtUSD(item.salePriceUsd ?? item.listPriceUsd)}</p>
+                          )}
+                        </>
                       ) : item.salePriceUsd != null ? (
                         <>
                           <p className="text-xs sm:text-sm font-semibold text-emerald-600 dark:text-emerald-400">{fmtUSD(item.salePriceUsd)}</p>
@@ -1098,7 +1125,7 @@ export function InventoryBatchDetailClient({
                       ) : (
                         <p className="text-xs sm:text-sm font-semibold text-gray-700 dark:text-gray-300">{fmtUSD(item.listPriceUsd)}</p>
                       )}
-                      {item.product_id && <p className="text-[10px] text-gray-400 dark:text-gray-500">{item.salePriceUsd != null ? "sale price" : "list price"}</p>}
+                      {item.product_id && <p className="text-[10px] text-gray-400 dark:text-gray-500">{item.isSold && item.soldNetProceedsUsd != null ? "net sold" : item.salePriceUsd != null ? "sale price" : "list price"}</p>}
                     </div>
                     <div className="flex flex-col items-end gap-0.5 shrink-0">
                       {isCostPending(item) ? (

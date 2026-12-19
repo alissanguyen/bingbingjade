@@ -83,14 +83,36 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
     }
   }
 
-  const finalItems = resolvedItems.map((item) => ({
-    ...item,
-    isSold: item.product_id ? soldProductIds.has(item.product_id) : false,
-  }));
-
   // Capital recovery + realized profitability from the shared engine.
   const ds = await loadInvestmentDataset();
   const inv = ds.investments.find((i) => i.key === `batch:${id}`) ?? null;
+
+  // What each sold unit actually brought in (Sales & Tax engine): merchandise
+  // after discounts and refunds, then net of processing fees. The listed price
+  // includes the embedded pricing buffer, so it overstates the sale.
+  const engineById = new Map(ds.items.filter((i) => i.batchId === id).map((i) => [i.id, i]));
+
+  const finalItems = resolvedItems.map((item) => {
+    const isSold = item.product_id ? soldProductIds.has(item.product_id) : false;
+    const c = engineById.get(item.id);
+    const hasSale = isSold && !!c && (c.saleCount > 0 || c.realizedMerchandiseCents !== 0);
+    return {
+      ...item,
+      isSold,
+      soldMerchandiseUsd: hasSale ? c!.realizedMerchandiseCents / 100 : null,
+      soldFeeAdjustmentUsd: hasSale ? c!.feeAdjustmentCents / 100 : null,
+      soldNetProceedsUsd: hasSale ? (c!.netProceedsCents - c!.dispositionRecoveryCents) / 100 : null,
+    };
+  });
+
+  // Prefer engine figures; keep the list-price sum only as a fallback.
+  const sales = inv
+    ? {
+        merchandiseUsd: [...engineById.values()].reduce((s, i) => s + i.realizedMerchandiseCents, 0) / 100,
+        feeAdjustmentUsd: [...engineById.values()].reduce((s, i) => s + i.feeAdjustmentCents, 0) / 100,
+        netProceedsUsd: [...engineById.values()].reduce((s, i) => s + i.netProceedsCents - i.dispositionRecoveryCents, 0) / 100,
+      }
+    : { merchandiseUsd: revenue, feeAdjustmentUsd: 0, netProceedsUsd: revenue };
   const performance = inv ? { inv, reconciliation: reconcileCosts(inv, ds.items.filter((i) => i.batchId === id)) } : null;
 
   return (
@@ -102,7 +124,8 @@ export default async function InventoryBatchDetailPage({ params }: { params: Pro
         items={finalItems}
         defaultItemExpenseUsd={ds.settings.fixedSellingUsd}
         ai={{ enabled: aiConfig().enabled, reason: aiConfig().reason }}
-        revenue={revenue}
+        revenue={sales.netProceedsUsd}
+        sales={sales}
         soldCount={soldCount}
         totalCount={productIds.length}
       />
