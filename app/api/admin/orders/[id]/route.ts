@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendOrderStatusEmail, sendDeliveryDateEmail, fetchEmailItems } from "@/lib/orders";
 import { processReferralRewardOnDelivery, ensureReferralCode } from "@/lib/discount";
 import { sendReferralInviteEmail, sendReferralRewardEmail } from "@/lib/discount-emails";
-import { getSessionUser, isAdmin, isApproved, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
+import { getSessionUser, isAdmin, isApproved, isCatalogContributor, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
 import type { OrderStatus } from "@/types/orders";
 import { computeOrderRevenue, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow } from "@/lib/revenue";
 import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
@@ -28,7 +28,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getSessionUser();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || isCatalogContributor(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
 

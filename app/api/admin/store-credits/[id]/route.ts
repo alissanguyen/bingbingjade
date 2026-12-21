@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getSessionUser, isAdmin, approvedCreatedBy } from "@/lib/approved-auth";
+import { getSessionUser, isAdmin, isCatalogContributor, approvedCreatedBy } from "@/lib/approved-auth";
 import { adjustStoreCreditBalance, normalizeEmail, getStoreCreditDisplayConditions } from "@/lib/store-credit";
 import type { StoreCreditUsageMode } from "@/lib/store-credit";
 import type { FulfillmentType } from "@/types/cart";
@@ -15,7 +15,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await getSessionUser();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || isCatalogContributor(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await params;
 
