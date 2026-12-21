@@ -7,6 +7,7 @@ import { EditForm } from "./EditForm";
 import { getSessionUser, isApproved } from "@/lib/approved-auth";
 import { generateSku } from "@/lib/slug";
 import { loadPricingSettings } from "@/lib/pricing/settings";
+import { isStandingSale } from "@/lib/order-review";
 import type { OptionStatus } from "@/types/product";
 
 interface InitialOptionRaw {
@@ -59,12 +60,20 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const initialOptions: InitialOption[] = optionsData;
 
   const approvedUser = isApproved(session);
-  const [pricingSettings, { count: salesCount }] = approvedUser
-    ? [undefined, { count: 0 }]
+  const [pricingSettings, { data: saleLines }] = approvedUser
+    ? [undefined, { data: [] }]
     : await Promise.all([
         loadPricingSettings(),
-        supabaseAdmin.from("order_items").select("id", { count: "exact", head: true }).eq("product_id", id),
+        supabaseAdmin.from("order_items").select("orders(status, order_status, capture_status)").eq("product_id", id),
       ]);
+  // Only orders that still stand count as a sale: a cancelled or refunded
+  // order returned the piece to stock.
+  type SaleOrder = { status: string | null; order_status: string | null; capture_status: string | null };
+  const hasStandingSale = (saleLines ?? []).some((line) => {
+    const o = (line as { orders: SaleOrder | SaleOrder[] | null }).orders;
+    const order = Array.isArray(o) ? o[0] : o;
+    return !!order && isStandingSale(order);
+  });
 
   const productWithUrls = {
     ...product,
@@ -94,7 +103,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
         hasPendingApproval={product.pending_approval ?? false}
         sku={product.sku ?? null}
         pricingSettings={pricingSettings}
-        hasSales={(salesCount ?? 0) > 0 || product.status === "sold"}
+        hasSales={hasStandingSale || product.status === "sold"}
       />
     </div>
   );

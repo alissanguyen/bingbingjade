@@ -9,7 +9,7 @@
  * Auth: requires admin or approved user session.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { getSessionUser } from "@/lib/approved-auth";
+import { getSessionUser, isCatalogContributor } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getRedemptionCounts } from "@/lib/coupon-lifecycle";
 import { isCouponRedeemable } from "@/lib/coupon-status";
@@ -17,7 +17,7 @@ import { normalizeEmail } from "@/lib/discount";
 
 export async function GET(req: NextRequest) {
   const session = await getSessionUser();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || isCatalogContributor(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const rawEmail = req.nextUrl.searchParams.get("email")?.trim();
   if (!rawEmail) return NextResponse.json({ coupons: [] });

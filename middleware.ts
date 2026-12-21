@@ -56,6 +56,34 @@ const MAINTENANCE_ALLOWED = [
   "/employee"
 ];
 
+const STRICT_BOUNCE_COOKIE = "bbj_strict_bounce";
+
+/**
+ * A minimal page that re-requests `target` from this origin. The follow-up is
+ * same-site, so SameSite=Strict cookies are attached. The marker cookie stops a
+ * second bounce if the session really is missing: that request goes to login.
+ */
+function strictCookieBounce(target: string) {
+  const json = JSON.stringify(target).replace(/</g, "\\u003c");
+  const html =
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>Loading…</title></head>` +
+    `<body><script>location.replace(${json})</script>` +
+    `<noscript><a href="${target.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">Continue</a></noscript></body></html>`;
+  const res = new NextResponse(html, {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" },
+  });
+  res.cookies.set(STRICT_BOUNCE_COOKIE, "1", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 10,
+  });
+  return res;
+}
+
 function isLocalhost(hostname: string) {
   return (
     hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1"
@@ -112,6 +140,7 @@ export async function middleware(request: NextRequest) {
   const withCommonHeaders = (res: NextResponse) => {
     res.headers.set("x-pathname", pathname);
     if (isProtected || isCustomerPrivatePath) res.headers.set("Cache-Control", "private, no-store");
+    if (isProtected && request.cookies.has(STRICT_BOUNCE_COOKIE)) res.cookies.delete(STRICT_BOUNCE_COOKIE);
     return res;
   };
 
@@ -141,6 +170,23 @@ export async function middleware(request: NextRequest) {
 
   if (roleAllowed) {
     return withCommonHeaders(NextResponse.next());
+  }
+
+  // The staff cookie is SameSite=Strict, so the browser withholds it from a
+  // navigation that does not count as same-site: a page opened from another
+  // app (Messages, Mail, a chat link), and, on iOS especially, every reload of
+  // a tab whose first load was such a navigation. Those requests arrive with no
+  // cookie even though the session is live. Re-navigating from a same-origin
+  // page makes the request same-site, so the cookie is sent. Bounce once
+  // (marker cookie, Lax, a few seconds) before sending anyone to the login page.
+  const hasStaffCookie = request.cookies.has(STAFF_SESSION_COOKIE);
+  const isDocumentGet =
+    request.method === "GET" &&
+    (request.headers.get("sec-fetch-dest") === "document" ||
+      (request.headers.get("accept") ?? "").includes("text/html"));
+  const alreadyBounced = request.cookies.has(STRICT_BOUNCE_COOKIE);
+  if (!hasStaffCookie && isDocumentGet && !alreadyBounced && request.headers.get("sec-fetch-site") !== "same-origin") {
+    return strictCookieBounce(request.nextUrl.pathname + request.nextUrl.search);
   }
 
   const loginUrl = new URL(isEmployeePath ? "/approved-login" : "/admin-login", request.url);

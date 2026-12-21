@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getSessionUser, isAdmin, approvedCreatedBy } from "@/lib/approved-auth";
+import { getSessionUser, isAdmin, isCatalogContributor, approvedCreatedBy } from "@/lib/approved-auth";
 import { issueStoreCredit, getStoreCreditDisplayConditions } from "@/lib/store-credit";
 import { sendStoreCreditIssuedEmail } from "@/lib/discount-emails";
 import type { StoreCreditReason, StoreCreditUsageMode } from "@/lib/store-credit";
@@ -13,7 +13,7 @@ function actorId(session: NonNullable<Awaited<ReturnType<typeof getSessionUser>>
 // GET — list/search/filter store credits (admin + approved users, read-only)
 export async function GET(req: NextRequest) {
   const session = await getSessionUser();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session || isCatalogContributor(session)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(req.url);
   const page = Math.max(1, parseInt(searchParams.get("page") ?? "1"));

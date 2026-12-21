@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getSessionUser, isApproved, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
+import { getSessionUser, isApproved, isCatalogContributor, approvedCreatedBy, SessionUser } from "@/lib/approved-auth";
 import {
   computeOrderRevenue,
   groupPaymentsByOrder,
@@ -11,7 +11,7 @@ import {
 
 export async function GET(req: NextRequest) {
   const session = await getSessionUser();
-  if (!session) {
+  if (!session || isCatalogContributor(session)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
