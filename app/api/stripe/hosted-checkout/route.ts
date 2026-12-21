@@ -39,7 +39,7 @@ import crypto from "crypto";
 import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { encodeCheckoutItems, encodeDiscountMeta } from "@/lib/stripe-metadata";
+import { encodeCheckoutItems, encodeDiscountMeta, decodeDiscountMeta } from "@/lib/stripe-metadata";
 import { validateDiscount, normalizeEmail } from "@/lib/discount";
 import { validateStoreCredit, reserveStoreCredit, releaseStoreCreditReservation } from "@/lib/store-credit";
 import { requiresTaxId, encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
@@ -112,13 +112,11 @@ export async function POST(req: NextRequest) {
   let discountAmountCents = 0;
   let discountMetadata: Record<string, string> = {};
   let discountSource: string | null = null;
-  let discountCampaignId: string | undefined;
   if (email || body.discountCode?.trim()) {
     const d = await validateDiscount({ customerEmail: email, discountCode: body.discountCode ?? null, subtotalCents: itemsSubtotalCents, verifiedCustomerId: await signedInCustomerIdForCheckout() });
     if (d.valid) {
       discountAmountCents = d.discountAmountCents;
       discountSource = d.source;
-      discountCampaignId = d.campaignId;
       discountMetadata = encodeDiscountMeta({
         source: d.source,
         amountCents: d.discountAmountCents,
@@ -268,9 +266,9 @@ export async function POST(req: NextRequest) {
         productNameMap: new Map(validatedItems.map((i) => [i.productId, i.productName])),
         optionLabelMap: new Map(validatedItems.filter((i) => i.optionId).map((i) => [i.optionId as string, i.optionLabel ?? null])),
         feeBreakdown: Object.keys(fees).length ? fees : null,
-        discountMeta: discountAmountCents > 0 && discountSource
-          ? { source: discountSource, amountCents: discountAmountCents, subtotalBeforeCents: itemsSubtotalCents, campaignId: discountCampaignId }
-          : null,
+        // The same discount record a paid session carries to the webhook, so a
+        // referral or coupon is recorded the same way when credit covers the order.
+        discountMeta: discountAmountCents > 0 && discountSource ? decodeDiscountMeta(discountMetadata) : null,
         shippingInsuranceAccepted: false,
         shippingInsuranceDeclinedAcknowledged: false,
         merchandiseSubtotalCents: itemsSubtotalCents,
