@@ -257,17 +257,27 @@ export function CheckoutClient() {
   const subtotalForFeeCents = shipping != null
     ? Math.round((discountedSubtotal + insuranceFee + shipping + taxAmount) * 100)
     : null;
-  const txFeeCents = subtotalForFeeCents != null && zone != null
-    ? (paymentMethod === "bnpl" ? calculateBnplFee(subtotalForFeeCents) : calculateStripeFee(subtotalForFeeCents, zone))
-    : null;
-  const txFee = txFeeCents != null ? txFeeCents / 100 : null;
-  const grandTotal = shipping != null && txFee != null
-    ? Math.round((discountedSubtotal - reservationDepositTotal + insuranceFee + shipping + taxAmount + txFee) * 100) / 100
+  // Everything owed except the processing fee: the store-credit cap (store
+  // credit never pays a processing fee). Mirrors app/api/stripe/checkout.
+  const totalExFeeCents = shipping != null
+    ? Math.max(0, Math.round((discountedSubtotal - reservationDepositTotal + insuranceFee + shipping + taxAmount) * 100))
     : null;
 
-  // Store credit reduces only the final amount due — never recomputes tax,
-  // shipping, insurance, or the processing fee above.
-  const storeCreditDollars = appliedStoreCredit ? appliedStoreCredit.eligibleAmountCents / 100 : 0;
+  // Store credit never recomputes tax, shipping or insurance. It does lower the
+  // processing fee: the part it covers is never charged through Stripe, so the
+  // fee is grossed up on the fee base less the credit (none if it covers all).
+  const storeCreditCents = appliedStoreCredit ? appliedStoreCredit.eligibleAmountCents : 0;
+  const storeCreditDollars = storeCreditCents / 100;
+  const feeFor = (baseCents: number) => paymentMethod === "bnpl" ? calculateBnplFee(baseCents) : calculateStripeFee(baseCents, zone!);
+  const txFeeCents = subtotalForFeeCents != null && zone != null && totalExFeeCents != null
+    ? (storeCreditCents <= 0
+        ? feeFor(subtotalForFeeCents)
+        : storeCreditCents >= totalExFeeCents ? 0 : feeFor(subtotalForFeeCents - storeCreditCents))
+    : null;
+  const txFee = txFeeCents != null ? txFeeCents / 100 : null;
+  const grandTotal = totalExFeeCents != null && txFeeCents != null
+    ? (totalExFeeCents + txFeeCents) / 100
+    : null;
   const finalGrandTotal = grandTotal != null ? Math.max(0, Math.round((grandTotal - storeCreditDollars) * 100) / 100) : null;
 
   const addressComplete = addressValue !== null;
@@ -400,7 +410,7 @@ export function CheckoutClient() {
       setStoreCreditError("Enter your email above before applying a store credit code.");
       return;
     }
-    if (grandTotal == null) {
+    if (totalExFeeCents == null) {
       setStoreCreditError("Enter your shipping address first so we can calculate your order total.");
       return;
     }
@@ -415,7 +425,7 @@ export function CheckoutClient() {
           code: storeCreditCode.trim(),
           customerEmail: customerEmail.trim(),
           merchandiseSubtotalCents: Math.round(discountedSubtotal * 100),
-          orderTotalCents: Math.round(grandTotal * 100),
+          orderTotalCents: totalExFeeCents,
           items: availableItems.map((i) => ({ productId: i.productId, fulfillmentType: getItemFulfillmentType(i) })),
           discountCodeApplied: appliedDiscount !== null,
           otherStoreCreditApplied: false,

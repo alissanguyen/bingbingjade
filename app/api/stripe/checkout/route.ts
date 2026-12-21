@@ -594,19 +594,12 @@ export async function POST(req: NextRequest) {
 
   // Fee base excludes the deposit — deposit reduces payment but not the fee.
   const subtotalForFeeCents = discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents;
-  const transactionFeeAmount = paymentMethod === "bnpl"
-    ? calculateBnplFee(subtotalForFeeCents)
-    : calculateStripeFee(subtotalForFeeCents, zone);
-  const feeLabel = paymentMethod === "bnpl" ? "Installment Fee" : "Transaction Fee";
-  lineItems.push({
-    price_data: {
-      currency: "usd",
-      product_data: { name: feeLabel },
-      unit_amount: transactionFeeAmount,
-      tax_behavior: "exclusive",
-    },
-    quantity: 1,
-  });
+  const feeFor = (baseCents: number) => paymentMethod === "bnpl"
+    ? calculateBnplFee(baseCents)
+    : calculateStripeFee(baseCents, zone);
+  // Fee before any store credit. Sourcing credit's cap is computed from it, as
+  // before; the fee actually charged is settled once store credit is known.
+  const baseTransactionFeeCents = feeFor(subtotalForFeeCents);
 
   // ── Apply sourcing credit (Option B) ─────────────────────────────────────────
   // Credit is applied as a direct reduction — Stripe receives the adjusted amount.
@@ -654,7 +647,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Grand total before credit (items after coupon discount + shipping + tx fee)
-    const totalBeforeCredit = discountedItemsCents + transactionFeeAmount + shippingFee * 100;
+    const totalBeforeCredit = discountedItemsCents + baseTransactionFeeCents + shippingFee * 100;
     sourcingCreditApplied = Math.min(available, totalBeforeCredit);
 
     if (sourcingCreditApplied <= 0) {
@@ -688,22 +681,24 @@ export async function POST(req: NextRequest) {
   let storeCreditRowId: string | null = null;
   let storeCreditReservationRef: string | null = null;
 
+  // Everything owed except the processing fee. Store credit is capped to this:
+  // it never pays a processing fee, because the part it covers never goes
+  // through Stripe and so incurs no fee.
+  // (A sourcing credit can exceed this, eating into the fee: hence raw + clamp.)
+  const rawTotalExFeeCents = discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents
+    - sourcingCreditApplied - reservationDepositCents;
+  const totalBeforeStoreCreditExFeeCents = Math.max(0, rawTotalExFeeCents);
+
   if (body.storeCreditCode) {
     if (!body.customerEmail) {
       return NextResponse.json({ error: "Enter your email before applying a store credit code." }, { status: 400 });
     }
 
-    const grandTotalBeforeStoreCreditCents = Math.max(
-      0,
-      discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents + transactionFeeAmount
-        - sourcingCreditApplied - reservationDepositCents
-    );
-
     const validation = await validateStoreCredit({
       code: body.storeCreditCode,
       email: body.customerEmail,
       merchandiseSubtotalCents: discountedItemsCents,
-      orderTotalCents: grandTotalBeforeStoreCreditCents,
+      orderTotalCents: totalBeforeStoreCreditExFeeCents,
       items: validatedItems.map((i) => ({
         productId: i.productId,
         fulfillmentType: i.fulfillmentType ?? "sourced_for_you",
@@ -734,15 +729,32 @@ export async function POST(req: NextRequest) {
     storeCreditRowId = validation.storeCredit.id;
   }
 
+  // ── Processing fee, on what Stripe actually charges ──────────────────────────
+  // Store credit is a payment method that never reaches Stripe, so the fee is
+  // grossed up on the fee base less the credit (none when credit covers it all).
+  // Without store credit this is exactly the pre-credit fee.
+  const transactionFeeAmount = storeCreditAppliedCents <= 0
+    ? baseTransactionFeeCents
+    : storeCreditAppliedCents >= totalBeforeStoreCreditExFeeCents
+      ? 0
+      : feeFor(subtotalForFeeCents - storeCreditAppliedCents);
+  if (transactionFeeAmount > 0) {
+    lineItems.push({
+      price_data: {
+        currency: "usd",
+        product_data: { name: paymentMethod === "bnpl" ? "Installment Fee" : "Transaction Fee" },
+        unit_amount: transactionFeeAmount,
+        tax_behavior: "exclusive",
+      },
+      quantity: 1,
+    });
+  }
+
   // ── Zero-balance order: store credit covers the full remaining amount ────────
   // No Stripe Checkout Session is created — order creation runs synchronously
   // through the same shared logic the webhook uses (finalizeProductOrder),
   // including inventory reservation, shipments, and the confirmation email.
-  const grandTotalBeforeStoreCreditCents = Math.max(
-    0,
-    discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents + transactionFeeAmount
-      - sourcingCreditApplied - reservationDepositCents
-  );
+  const grandTotalBeforeStoreCreditCents = Math.max(0, rawTotalExFeeCents + transactionFeeAmount);
   const remainingAfterStoreCreditCents = grandTotalBeforeStoreCreditCents - storeCreditAppliedCents;
 
   if (storeCreditAppliedCents > 0 && remainingAfterStoreCreditCents <= 0) {
