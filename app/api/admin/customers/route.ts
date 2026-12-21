@@ -50,7 +50,14 @@ export async function GET(req: NextRequest) {
     ordersByCustomer[o.customer_id].push({ id: o.id, order_number: o.order_number });
   }
 
-  const customers = rows.map((c) => ({ ...c, orders: ordersByCustomer[c.id] ?? [] }));
+  // Test Account badge (migration_153). A separate query so the list still
+  // loads if the column is missing; errors simply show no badge.
+  const { data: testRows } = customerIds.length
+    ? await supabaseAdmin.from("customers").select("id").in("id", customerIds).eq("is_test_account", true)
+    : { data: [] };
+  const testIds = new Set((testRows ?? []).map((r) => r.id as string));
+
+  const customers = rows.map((c) => ({ ...c, is_test_account: testIds.has(c.id), orders: ordersByCustomer[c.id] ?? [] }));
 
   return NextResponse.json({ customers });
 }

@@ -1,7 +1,7 @@
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 
 function getResend() {
-  return process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
+  return process.env.RESEND_API_KEY ? createResend(process.env.RESEND_API_KEY) : null;
 }
 
 function getSiteUrl() {

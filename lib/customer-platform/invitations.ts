@@ -10,6 +10,7 @@
 
 import { randomUUID } from "crypto";
 import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 import { supabaseAdmin } from "../supabase-admin";
 import { customerAccountsEnabled, customerInvitationsEnabled } from "./flags";
 import { normalizeEmail, parseEmail } from "./validation";
@@ -200,7 +201,7 @@ function resendClient(): { resend: Resend; from: string } | null {
   const from = process.env.RESEND_FROM_EMAIL_GENERIC
     ? (process.env.RESEND_FROM_EMAIL_GENERIC.includes("<") ? process.env.RESEND_FROM_EMAIL_GENERIC : `BingBing Jade <${process.env.RESEND_FROM_EMAIL_GENERIC}>`)
     : "BingBing Jade <hello@bingbingjade.com>";
-  return { resend: new Resend(key), from };
+  return { resend: createResend(key), from };
 }
 
 export function invitationsOperational(): { ok: true } | { ok: false; reason: string } {

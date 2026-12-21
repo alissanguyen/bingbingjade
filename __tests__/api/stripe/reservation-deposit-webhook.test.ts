@@ -14,7 +14,10 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: (...args: unknow
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: vi.fn() }, checkout: { sessions: { retrieve: vi.fn(), listLineItems: vi.fn() } }, paymentIntents: { retrieve: vi.fn() } },
   webhookSecret: "whsec_test",
+  stripeLiveMode: false,
 }));
+// Handler tests: the cross-mode guard has its own suite (stripe-mode-guard.test.ts).
+vi.mock("@/lib/stripe-mode-guard", () => ({ rejectCrossModeEvent: async () => null }));
 
 vi.mock("@/lib/orders", () => ({
   upsertCustomer: vi.fn(),

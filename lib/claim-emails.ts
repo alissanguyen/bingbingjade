@@ -7,7 +7,7 @@
 // there's a durable record of what the customer was told and when.
 
 import { orderTrackUrl } from "./order-view-access";
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 import { supabaseAdmin } from "./supabase-admin";
 
 export async function notifyCustomer(params: {
@@ -61,7 +61,7 @@ export async function notifyCustomer(params: {
 </body></html>`;
 
   try {
-    const resend = new Resend(apiKey);
+    const resend = createResend(apiKey);
     await resend.emails.send({ from, to: recipient, subject: params.subject, html });
     await logCommunication(params, recipient, "sent", null);
   } catch (err) {

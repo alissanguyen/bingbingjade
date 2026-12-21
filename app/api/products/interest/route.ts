@@ -7,6 +7,7 @@ import { isUuid } from "@/lib/customer-platform/saved";
 import { isValidSessionId, shopperKey } from "@/lib/engagement/events";
 import { engagementConfig } from "@/lib/engagement/config";
 import { isFresh, lastSuccessfulRunMs, refreshIfStale } from "@/lib/engagement/aggregate";
+import { engagementScope, engagementTables } from "@/lib/engagement/scope";
 import { selectIndicators, type Indicator } from "@/lib/engagement/social-proof";
 import { isPubliclyPurchasable, type PublicProductRow } from "@/lib/catalog/public-cards";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -41,15 +42,18 @@ export async function POST(req: NextRequest) {
     const visitorId = isValidSessionId(body.visitor_id) ? body.visitor_id : null;
     const since = new Date(Date.now() - cfg.cart_active_hours * 3600_000).toISOString();
     const dayAgo = new Date(Date.now() - 24 * 3600_000).toISOString();
+    // Public deployments count only genuine activity; a test deployment
+    // (Preview) only test activity — never a mix (lib/engagement/scope.ts).
+    const scope = engagementScope();
     const [lastRun, statsRes, productRes, cartRes, session] = await Promise.all([
       lastSuccessfulRunMs(),
-      supabaseAdmin.from("product_engagement_stats").select("views_24h, active_saves").eq("product_id", productId).maybeSingle(),
+      supabaseAdmin.from(engagementTables(scope).stats).select("views_24h, active_saves").eq("product_id", productId).maybeSingle(),
       supabaseAdmin.from("products").select("is_published, status, reserved_until").eq("id", productId).maybeSingle(),
       // Live, not aggregated: a removal, a cleared cart (incl. after purchase)
       // or an expired add is reflected on the very next request. Uses the
       // partial index cart_interest_product_active_idx; bounded.
       supabaseAdmin.from("cart_interest").select("shopper_key, customer_id")
-        .eq("product_id", productId).is("removed_at", null).gte("last_activity_at", since).limit(200),
+        .eq("product_id", productId).eq("is_test", scope === "test").is("removed_at", null).gte("last_activity_at", since).limit(200),
       getCustomerSession(),
     ]);
     if (!productRes.data) return EMPTY();

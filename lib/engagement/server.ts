@@ -5,6 +5,7 @@
 import { supabaseAdmin } from "../supabase-admin";
 import { engagementTrackingEnabled } from "../customer-platform/flags";
 import { dedupKey, shopperKey, type ServerEventType, type ValidEvent } from "./events";
+import { activityIsTest } from "./scope";
 
 export async function insertClientEvents(params: {
   events: ValidEvent[];
@@ -28,6 +29,10 @@ export async function insertClientEvents(params: {
   }
 
   const valid = params.events.filter((e) => !e.productId || known.has(e.productId));
+  // Test activity (test deployment or designated test account) is stored
+  // flagged and never reaches public statistics. Undecidable → not recorded.
+  const isTest = await activityIsTest(params.customerId);
+  if (isTest === null) return 0;
   const rows = valid.map((e) => ({
     event_type: e.eventType,
     product_id: e.productId,
@@ -37,6 +42,7 @@ export async function insertClientEvents(params: {
     source: "web",
     metadata: e.metadata,
     dedup_key: dedupKey(e, identity, nowMs),
+    is_test: isTest,
   }));
   if (rows.length === 0) return 0;
 
@@ -48,7 +54,7 @@ export async function insertClientEvents(params: {
     return 0;
   }
 
-  await applyCartInterest(valid, params.customerId, visitorId, nowMs).catch(() => undefined);
+  await applyCartInterest(valid, params.customerId, visitorId, nowMs, isTest).catch(() => undefined);
   return rows.length;
 }
 
@@ -56,7 +62,7 @@ export async function insertClientEvents(params: {
  * Current cart presence for social proof. Only explicit cart actions change
  * it; nothing passive refreshes last_activity_at. This is NOT a reservation.
  */
-export async function applyCartInterest(events: ValidEvent[], customerId: string | null, visitorId: string | null, nowMs: number): Promise<void> {
+export async function applyCartInterest(events: ValidEvent[], customerId: string | null, visitorId: string | null, nowMs: number, isTest = false): Promise<void> {
   const key = shopperKey(customerId, visitorId);
   if (!key) return;
   // When signed in, removals also close any presence recorded under this
@@ -67,7 +73,7 @@ export async function applyCartInterest(events: ValidEvent[], customerId: string
   for (const e of events) {
     if (e.eventType === "cart_add" && e.productId) {
       await supabaseAdmin.from("cart_interest").upsert(
-        [{ shopper_key: key, product_id: e.productId, customer_id: customerId, last_activity_at: now, removed_at: null }],
+        [{ shopper_key: key, product_id: e.productId, customer_id: customerId, last_activity_at: now, removed_at: null, is_test: isTest }],
         { onConflict: "shopper_key,product_id" },
       );
       // Signed in: an add recorded earlier from this browser as a guest is the
@@ -98,6 +104,8 @@ export async function recordServerEngagementEvent(params: {
 }): Promise<void> {
   if (!engagementTrackingEnabled()) return;
   try {
+    const isTest = await activityIsTest(params.customerId);
+    if (isTest === null) return;
     const { error } = await supabaseAdmin.from("engagement_events").upsert(
       [
         {
@@ -106,6 +114,7 @@ export async function recordServerEngagementEvent(params: {
           product_id: params.productId ?? null,
           source: "server",
           dedup_key: params.dedupKey,
+          is_test: isTest,
         },
       ],
       { onConflict: "dedup_key", ignoreDuplicates: true },

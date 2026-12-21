@@ -13,6 +13,7 @@ import { SaveButton } from "@/app/components/saved/SaveButton";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { phase2Enabled } from "@/lib/customer-platform/flags";
 import { getTrendingIds, popularSortAvailable } from "@/lib/discovery/server";
+import { engagementTables } from "@/lib/engagement/scope";
 
 /** Format a card price; $25k+ items show "Inquire for Pricing". */
 function fmtCardPrice(price: number): string {
@@ -154,8 +155,10 @@ export async function ProductListing({
   // Query B — paginated product display with all filters pushed to the DB.
   // The popular sort orders by the server-only aggregate table, so it runs
   // with the service client and the SAME public column list + filters.
+  // Test deployments sort by the test aggregate (lib/engagement/scope.ts).
+  const statsTable = engagementTables().stats;
   let q: any = sortPopular
-    ? supabaseAdmin.from("products").select(`${PRODUCT_CARD_SELECT}, product_engagement_stats(popularity_score)`, { count: "exact" })
+    ? supabaseAdmin.from("products").select(`${PRODUCT_CARD_SELECT}, ${statsTable}(popularity_score)`, { count: "exact" })
     : supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
 
   // Published filter
@@ -230,7 +233,7 @@ export async function ProductListing({
 
   // Sort
   if (sortPopular) {
-    q = q.order("product_engagement_stats(popularity_score)", { ascending: false, nullsFirst: false });
+    q = q.order(`${statsTable}(popularity_score)`, { ascending: false, nullsFirst: false });
     q = q.order("effective_date", { ascending: false });
   } else if (sort === "price_asc") {
     q = q.order("price_display_usd", { ascending: true, nullsFirst: false });
@@ -254,9 +257,10 @@ export async function ProductListing({
 
   const { data: rawData, count: rawCount, error } = await q;
   // Never pass engagement aggregates on to the page.
-  const pageProducts = ((rawData ?? []) as (ProductCard & { product_engagement_stats?: unknown })[]).map((row) => {
+  const pageProducts = ((rawData ?? []) as (ProductCard & Record<string, unknown>)[]).map((row) => {
     const p = { ...row };
     delete p.product_engagement_stats;
+    delete p.product_engagement_stats_test;
     return p as ProductCard;
   });
   const totalCount = rawCount ?? 0;

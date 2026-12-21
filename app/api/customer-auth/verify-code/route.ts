@@ -6,11 +6,21 @@ import { OTP_VERIFY_RULES, clientIp, consumeRate, hashIdentifier } from "@/lib/c
 import { verifyEmailOtp } from "@/lib/customer-platform/otp";
 import { linkCustomerAccount } from "@/lib/customer-platform/link";
 import { createCustomerSession } from "@/lib/customer-platform/session";
+import { isSharedDataTestDeployment } from "@/lib/test-environment";
+import { isTestAccountEmail, isTestCustomer } from "@/lib/customer-platform/test-accounts";
 import { recordServerEngagementEvent } from "@/lib/engagement/server";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
+
+// On a restricted test deployment (Preview, shared production database)
+// only designated test accounts may sign in, so no genuine customer is
+// emailed, linked or changed from there.
+const TEST_ACCOUNTS_ONLY = {
+  error: "This is a test deployment. Only designated test accounts can sign in here.",
+  reason: "test_accounts_only",
+};
 
 const NEEDS_SUPPORT =
   "We couldn't open your account automatically. Please contact us and we'll sort it out for you personally.";
@@ -24,6 +34,11 @@ export async function POST(req: NextRequest) {
   const code = parseOtp(body?.code);
   if (!email) return NextResponse.json({ error: "Please enter a valid email address." }, { status: 400, headers: NO_STORE });
   if (!code) return NextResponse.json({ error: "Please enter the 6-digit code from your email." }, { status: 400, headers: NO_STORE });
+
+  const restricted = isSharedDataTestDeployment();
+  if (restricted && !(await isTestAccountEmail(email))) {
+    return NextResponse.json(TEST_ACCOUNTS_ONLY, { status: 403, headers: NO_STORE });
+  }
 
   for (const [rule, key] of [
     [OTP_VERIFY_RULES.perIp, hashIdentifier("ip", clientIp(req.headers))],
@@ -60,6 +75,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Something went wrong opening your account. Please try again." }, { status: 500, headers: NO_STORE });
     }
     return NextResponse.json({ error: NEEDS_SUPPORT, reason: "needs_support" }, { status: 403, headers: NO_STORE });
+  }
+
+  // Belt and braces: the record sign-in resolved to must itself be a test account.
+  if (restricted && (await isTestCustomer(link.customerId)) !== true) {
+    return NextResponse.json(TEST_ACCOUNTS_ONLY, { status: 403, headers: NO_STORE });
   }
 
   await createCustomerSession({

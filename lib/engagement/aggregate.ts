@@ -9,18 +9,24 @@
  *     (after the response). A DB advisory lock makes concurrent calls no-ops,
  *     and an in-process guard avoids even asking more than once a minute.
  * Failures never reach shoppers; they are recorded for the admin health view.
+ *
+ * Scope (lib/engagement/scope.ts): a restricted test deployment runs ONLY
+ * refresh_product_engagement_stats_test (test activity → …_test tables,
+ * migration_153) and never the public aggregation.
  */
 import { supabaseAdmin } from "../supabase-admin";
 import { aggregationConfig, engagementConfig } from "./config";
+import { engagementTables } from "./scope";
 
 export type AggregationTrigger = "cron" | "lazy" | "admin" | "manual";
 
 export async function runAggregation(trigger: AggregationTrigger): Promise<{ ok: boolean; skipped?: boolean; products?: number; pairs?: number; error?: string }> {
   const startedAt = new Date().toISOString();
-  const { data, error } = await supabaseAdmin.rpc("refresh_product_engagement_stats", { p_trigger: trigger, p_config: aggregationConfig() });
+  const t = engagementTables();
+  const { data, error } = await supabaseAdmin.rpc(t.refresh, { p_trigger: trigger, p_config: aggregationConfig() });
   if (error) {
     // The function's own run row rolled back with it — record the failure.
-    await supabaseAdmin.from("engagement_aggregation_runs").insert({
+    await supabaseAdmin.from(t.runs).insert({
       trigger, status: "failed", started_at: startedAt, finished_at: new Date().toISOString(), error_code: String(error.code ?? "unknown").slice(0, 80),
     }).then(() => undefined, () => undefined);
     console.error("[engagement] aggregation failed", { trigger, code: error.code });
@@ -37,7 +43,7 @@ export async function lastSuccessfulRunMs(): Promise<number | null> {
   const now = Date.now();
   if (lastSuccessCache && now - lastSuccessCache.checkedMs < 60_000) return lastSuccessCache.at;
   const { data } = await supabaseAdmin
-    .from("engagement_aggregation_runs")
+    .from(engagementTables().runs)
     .select("finished_at")
     .eq("status", "ok")
     .order("started_at", { ascending: false })

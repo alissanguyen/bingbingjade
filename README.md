@@ -787,7 +787,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_151.sql
+│   └── migration_001.sql → migration_153.sql
 │
 ├── middleware.ts
 └── next.config.ts

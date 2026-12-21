@@ -10,7 +10,10 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: (...a: unknown[]
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: vi.fn() }, checkout: { sessions: { retrieve: vi.fn(), listLineItems: vi.fn() } }, paymentIntents: { retrieve: (...a: unknown[]) => piRetrieve(...a) } },
   webhookSecret: "whsec_test",
+  stripeLiveMode: false,
 }));
+// Handler tests: the cross-mode guard has its own suite (stripe-mode-guard.test.ts).
+vi.mock("@/lib/stripe-mode-guard", () => ({ rejectCrossModeEvent: async () => null }));
 vi.mock("@/lib/orders", () => ({ upsertCustomer: vi.fn(), saveShippingAddress: vi.fn(), generateOrderNumber: vi.fn(), createShipmentsForOrder: vi.fn(), recordOrderPayment: vi.fn(), finalizeProductOrder: vi.fn() }));
 vi.mock("@/lib/discount", () => ({ normalizeEmail: (e: string) => e }));
 vi.mock("@/lib/sourcing-classification", () => ({ CREDIT_VALIDITY_DAYS: 30 }));

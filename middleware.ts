@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { STAFF_SESSION_COOKIE, verifyStaffToken } from "./lib/staff-session";
+import { isSharedDataTestDeployment, testDeploymentAllows, TEST_DEPLOYMENT_REFUSAL } from "./lib/test-environment";
 
 // Runs on the Node.js runtime (not Edge) so it can verify the staff session
 // against public.staff_sessions (lib/staff-session.ts) on protected paths.
@@ -77,6 +78,16 @@ export async function middleware(request: NextRequest) {
     res.headers.set("x-pathname", pathname);
     res.headers.set("x-is-studio", "1");
     return res;
+  }
+
+  // Preview shares the production database: refuse every state-changing
+  // request except the allowlisted, individually guarded ones. Decided from
+  // VERCEL_ENV on the server, never from anything the client sends.
+  if (isSharedDataTestDeployment() && !testDeploymentAllows(request.method, pathname)) {
+    return NextResponse.json(
+      { error: TEST_DEPLOYMENT_REFUSAL },
+      { status: 403, headers: { "Cache-Control": "no-store", "x-test-deployment": "restricted" } },
+    );
   }
 
   if (MAINTENANCE_ENABLED && !matchesPrefix(pathname, MAINTENANCE_ALLOWED)) {

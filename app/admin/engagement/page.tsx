@@ -6,6 +6,7 @@ import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { engagementRetentionDays, engagementTrackingEnabled, phase2Features, PHASE2_FEATURES } from "@/lib/customer-platform/flags";
 import { engagementConfig } from "@/lib/engagement/config";
+import { engagementScope, engagementTables } from "@/lib/engagement/scope";
 import { productThumbUrl } from "@/lib/storage";
 import { productSlug } from "@/lib/slug";
 import { RefreshButton } from "./RefreshButton";
@@ -73,9 +74,15 @@ export default async function EngagementAdminPage({ searchParams }: { searchPara
   const now = requestTime();
   const since = (h: number) => new Date(now - h * 3600_000).toISOString();
 
+  // Public deployments show genuine activity only; a test deployment shows
+  // only test activity (lib/engagement/scope.ts, migration_153).
+  const scope = engagementScope();
+  const t = engagementTables(scope);
+  const testOnly = scope === "test";
+
   const sortCol = sortKey === "views" ? WINDOWS[win] : SORTS[sortKey].col;
   let tq = supabaseAdmin
-    .from("product_engagement_stats")
+    .from(t.stats)
     .select("*, products!inner(name, status, is_published, images, slug, public_id, price_display_usd, sale_price_usd, show_price, effective_date)", { count: "exact" })
     .order(sortCol, { ascending: false })
     .order("product_id")
@@ -84,18 +91,18 @@ export default async function EngagementAdminPage({ searchParams }: { searchPara
 
   const [table, runs, eventCounts, events24h, savedActive, savedCustomersRows, cartsActive, prefsCount, birthdays, consents, popularN, trendingN, pairs] = await Promise.all([
     tq,
-    supabaseAdmin.from("engagement_aggregation_runs").select("trigger, status, started_at, finished_at, products_updated, affinity_pairs, events_considered, identities_excluded, error_code").order("started_at", { ascending: false }).limit(8),
-    Promise.all(EVENT_TYPES.map(async (t) => [t, await count("engagement_events", (q) => q.eq("event_type", t).gte("occurred_at", since(24 * 30)))] as const)),
-    count("engagement_events", (q) => q.gte("occurred_at", since(24))),
+    supabaseAdmin.from(t.runs).select("trigger, status, started_at, finished_at, products_updated, affinity_pairs, events_considered, identities_excluded, error_code").order("started_at", { ascending: false }).limit(8),
+    Promise.all(EVENT_TYPES.map(async (et) => [et, await count("engagement_events", (q) => q.eq("event_type", et).eq("is_test", testOnly).gte("occurred_at", since(24 * 30)))] as const)),
+    count("engagement_events", (q) => q.eq("is_test", testOnly).gte("occurred_at", since(24))),
     count("customer_saved_products", (q) => q.is("removed_at", null)),
     supabaseAdmin.from("customer_saved_products").select("customer_id").is("removed_at", null).limit(10000),
-    count("cart_interest", (q) => q.is("removed_at", null).gte("last_activity_at", since(cfg.cart_active_hours))),
+    count("cart_interest", (q) => q.eq("is_test", testOnly).is("removed_at", null).gte("last_activity_at", since(cfg.cart_active_hours))),
     count("customer_jade_preferences"),
     count("customer_settings", (q) => q.not("birth_month", "is", null)),
     count("customer_settings", (q) => q.or("notify_new_arrivals.eq.true,notify_bangle_size.eq.true,notify_price_drops.eq.true,notify_availability.eq.true,notify_birthday.eq.true,notify_exclusive_offers.eq.true")),
-    count("product_engagement_stats", (q) => q.eq("is_popular", true)),
-    count("product_engagement_stats", (q) => q.eq("is_trending", true)),
-    count("product_affinity"),
+    count(t.stats, (q) => q.eq("is_popular", true)),
+    count(t.stats, (q) => q.eq("is_trending", true)),
+    count(t.affinity),
   ]);
 
   const rows = (table.data ?? []) as unknown as StatRow[];
@@ -114,7 +121,12 @@ export default async function EngagementAdminPage({ searchParams }: { searchPara
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">Admin</p>
           <h1 className="text-2xl font-semibold">Engagement & data health</h1>
-          <p className="mt-1 text-sm text-gray-500 max-w-2xl">Genuine, deduplicated activity only. Event counts are submissions after deduplication; “distinct” figures count pseudonymous browser ids or signed-in customers — not verified individual people.</p>
+          {testOnly && (
+            <p className="mt-2 inline-block rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">
+              Test deployment: test activity only (…_test aggregates). Genuine statistics are never shown or changed here.
+            </p>
+          )}
+          <p className="mt-1 text-sm text-gray-500 max-w-2xl">{testOnly ? "Test" : "Genuine"}, deduplicated activity only. Event counts are submissions after deduplication; “distinct” figures count pseudonymous browser ids or signed-in customers — not verified individual people.</p>
         </div>
         <RefreshButton />
       </div>

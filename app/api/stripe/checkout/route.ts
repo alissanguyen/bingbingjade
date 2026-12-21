@@ -16,10 +16,18 @@ import { finalizeProductOrder } from "@/lib/orders";
 import { accountMetadata, recordPlacedByCustomer, signedInCustomerIdForCheckout } from "@/lib/customer-platform/order-association";
 import { getDepositTotalCents } from "@/lib/reservations";
 import crypto from "crypto";
+import { isSharedDataTestDeployment, TEST_DEPLOYMENT_REFUSAL } from "@/lib/test-environment";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 
 export async function POST(req: NextRequest) {
+  // Preview shares the production database: checkout would create real
+  // orders, mark genuine pieces sold and consume real credits. Refused here
+  // as well as in middleware; test checkout locally instead.
+  if (isSharedDataTestDeployment()) {
+    return NextResponse.json({ error: TEST_DEPLOYMENT_REFUSAL }, { status: 403 });
+  }
+
   // In beta mode, checkout is admin-only
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
     const adminPassword = req.headers.get("x-admin-password");

@@ -18,6 +18,7 @@ import {
 } from "@/lib/catalog/public-cards";
 import { engagementConfig } from "@/lib/engagement/config";
 import { lastSuccessfulRunMs } from "@/lib/engagement/aggregate";
+import { engagementScope, engagementTables } from "@/lib/engagement/scope";
 import {
   hasPersonalSignals, inDeclaredBangleRange, isSimilarBangleSize, personalScore, rankSimilar,
   type DeclaredSignals, type ObservedSignals, type PersonalReason, type Rankable,
@@ -162,6 +163,10 @@ export async function getSizeSection(params: {
 }
 
 // ── Popular / Trending / Shoppers Also Viewed ───────────────────────────────
+// Tables and cache keys follow the deployment's engagement scope: public
+// deployments read only genuine aggregates, a test deployment only the test
+// aggregates; the scope in every cache key keeps the two apart.
+const SCOPE = engagementScope();
 
 /** Rankings are hidden entirely if aggregation hasn't succeeded in 24 h. */
 async function rankingsFresh(): Promise<boolean> {
@@ -172,12 +177,12 @@ async function rankingsFresh(): Promise<boolean> {
 async function rankedUncached(kind: "popular" | "trending"): Promise<PublicCard[]> {
   const col = kind === "popular" ? "popularity_score" : "trending_score";
   const flag = kind === "popular" ? "is_popular" : "is_trending";
-  const { data, error } = await supabaseAdmin.from("product_engagement_stats").select(`product_id, ${col}`).eq(flag, true).order(col, { ascending: false }).limit(40);
+  const { data, error } = await supabaseAdmin.from(engagementTables(SCOPE).stats).select(`product_id, ${col}`).eq(flag, true).order(col, { ascending: false }).limit(40);
   if (error || !data?.length) return [];
   const ids = data.map((r) => (r as { product_id: string }).product_id);
   return (await publicCardsForIds(ids, { purchasableOnly: true })).slice(0, engagementConfig().section_length);
 }
-const rankedCached = unstable_cache(rankedUncached, ["discovery-ranked-v1"], { revalidate: 300, tags: ["discovery"] });
+const rankedCached = unstable_cache(rankedUncached, ["discovery-ranked-v1", SCOPE], { revalidate: 300, tags: ["discovery"] });
 
 /** Genuine popular / trending pieces, or [] when data is insufficient or stale. */
 export async function getRanked(kind: "popular" | "trending"): Promise<PublicCard[]> {
@@ -194,10 +199,10 @@ export async function getRanked(kind: "popular" | "trending"): Promise<PublicCar
 
 const trendingIdsCached = unstable_cache(
   async () => {
-    const { data } = await supabaseAdmin.from("product_engagement_stats").select("product_id").eq("is_trending", true).limit(50);
+    const { data } = await supabaseAdmin.from(engagementTables(SCOPE).stats).select("product_id").eq("is_trending", true).limit(50);
     return (data ?? []).map((r) => r.product_id as string);
   },
-  ["discovery-trending-ids-v1"],
+  ["discovery-trending-ids-v1", SCOPE],
   { revalidate: 300, tags: ["discovery"] },
 );
 
@@ -220,7 +225,7 @@ export async function popularSortAvailable(): Promise<boolean> {
 export async function getShoppersAlsoViewed(productId: string, exclude: Set<string>): Promise<PublicCard[]> {
   try {
     if (!(await rankingsFresh())) return [];
-    const { data } = await supabaseAdmin.from("product_affinity").select("related_product_id").eq("product_id", productId).order("score", { ascending: false }).limit(16);
+    const { data } = await supabaseAdmin.from(engagementTables(SCOPE).affinity).select("related_product_id").eq("product_id", productId).order("score", { ascending: false }).limit(16);
     const ids = (data ?? []).map((r) => r.related_product_id as string).filter((id) => !exclude.has(id));
     const cards = (await publicCardsForIds(ids, { purchasableOnly: true })).slice(0, engagementConfig().section_length);
     return cards.length >= engagementConfig().affinity_min_display ? cards : [];
@@ -306,7 +311,7 @@ export async function getCurated(params: {
   }
   const candidates = await purchasableCards((await Promise.all(queries.map(rows))).flat());
   const exclude = new Set(params.savedIds);
-  const { data: pop } = await supabaseAdmin.from("product_engagement_stats").select("product_id, popularity_score").in("product_id", candidates.map((c) => c.id).slice(0, 300));
+  const { data: pop } = await supabaseAdmin.from(engagementTables(SCOPE).stats).select("product_id, popularity_score").in("product_id", candidates.map((c) => c.id).slice(0, 300));
   const popMap = new Map((pop ?? []).map((r) => [r.product_id as string, Number(r.popularity_score)]));
 
   const scored = candidates

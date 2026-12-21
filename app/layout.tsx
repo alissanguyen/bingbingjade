@@ -19,6 +19,7 @@ import { EngagementConfig } from "./components/EngagementConfig";
 import { customerAccountsEnabled, engagementTrackingEnabled, phase2Enabled } from "@/lib/customer-platform/flags";
 import { SavedProvider, type Phase2ClientFeatures } from "./components/saved/SavedProvider";
 import { ConsentAwareAnalytics } from "./components/analytics/ConsentAwareAnalytics";
+import { isSharedDataTestDeployment } from "@/lib/test-environment";
 import { Suspense } from "react";
 import "./globals.css";
 
@@ -72,6 +73,10 @@ export default async function RootLayout({
 }>) {
   const headersList = await headers();
   const pathname = headersList.get("x-pathname") ?? "";
+  // Preview / test deployments: no third-party analytics (keeps production
+  // Google Analytics and Vercel Analytics free of test traffic) and a
+  // visible notice that writes are restricted (lib/test-environment.ts).
+  const testDeployment = isSharedDataTestDeployment();
   const isAdmin = ADMIN_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isStudio = headersList.get("x-is-studio") === "1";
   const accountsEnabled = customerAccountsEnabled();
@@ -109,6 +114,11 @@ export default async function RootLayout({
               <header className="sticky top-0 z-40 bg-white dark:bg-gray-950">
                 {/* New drop / announcement banner */}
                 <BannerErrorBoundary><AnnouncementBanner /></BannerErrorBoundary>
+                {testDeployment && (
+                  <div className="bg-amber-100 border-b border-amber-300 px-4 py-1.5 text-center text-[12px] text-amber-900">
+                    <span className="font-semibold">Test deployment.</span> Shares production data: checkout, staff edits and emails are disabled; only designated test accounts can sign in.
+                  </div>
+                )}
                 {/* Beta banner — only shown in beta mode */}
                 {process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live" && (
                   <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 px-4 py-2 text-center text-[12px] sm:text-xs text-amber-800 dark:text-amber-300">
@@ -220,7 +230,7 @@ export default async function RootLayout({
         </ThemeProvider>
 
         {/* ── Analytics — loaded only when env vars are set ── */}
-        {GA_ID && (
+        {GA_ID && !testDeployment && (
           <>
             <Script
               src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`}
@@ -241,8 +251,8 @@ export default async function RootLayout({
             `}</Script>
           </>
         )}
-        <AnalyticsPageView />
-        <ConsentAwareAnalytics />
+        {!testDeployment && <AnalyticsPageView />}
+        {!testDeployment && <ConsentAwareAnalytics />}
       </body>
     </html>
   );

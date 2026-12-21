@@ -9,6 +9,7 @@
  */
 
 import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 import type { ServiceRequestRow, ServiceRow } from "./service-requests";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
@@ -18,7 +19,7 @@ const BANNER_IMAGE = "https://images.unsplash.com/photo-1705931396849-93822983c1
 function getResend(): Resend | null {
   const key = process.env.RESEND_API_KEY;
   if (!key) return null;
-  return new Resend(key);
+  return createResend(key);
 }
 
 function fromAddress(): string {

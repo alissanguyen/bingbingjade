@@ -13,6 +13,9 @@ const state = vi.hoisted(() => ({
   sessions: 0,
   engagement: [] as unknown[],
   sentTo: [] as string[],
+  restricted: false,
+  testEmails: new Set<string>(),
+  testCustomers: new Set<string>(),
 }));
 
 vi.mock("@/lib/customer-platform/flags", () => ({
@@ -34,6 +37,11 @@ vi.mock("@/lib/customer-platform/otp", () => ({
 }));
 vi.mock("@/lib/customer-platform/link", () => ({ linkCustomerAccount: async () => state.link }));
 vi.mock("@/lib/customer-platform/session", () => ({ createCustomerSession: async () => { state.sessions++; } }));
+vi.mock("@/lib/test-environment", () => ({ isSharedDataTestDeployment: () => state.restricted }));
+vi.mock("@/lib/customer-platform/test-accounts", () => ({
+  isTestAccountEmail: async (e: string) => state.testEmails.has(e),
+  isTestCustomer: async (id: string) => state.testCustomers.has(id),
+}));
 vi.mock("@/lib/engagement/server", () => ({ recordServerEngagementEvent: async (e: unknown) => { state.engagement.push(e); } }));
 
 import { POST as requestCode } from "@/app/api/customer-auth/request-code/route";
@@ -55,6 +63,45 @@ beforeEach(() => {
   state.sessions = 0;
   state.engagement = [];
   state.sentTo = [];
+  state.restricted = false;
+  state.testEmails = new Set();
+  state.testCustomers = new Set();
+});
+
+describe("test deployment (Preview, shared production data): designated test accounts only", () => {
+  it("does not email or sign in a genuine customer", async () => {
+    state.restricted = true;
+    const res = await requestCode(req("/api/customer-auth/request-code", { email: "real@example.com" }));
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe("test_accounts_only");
+    expect(state.sentTo).toEqual([]);
+    const v = await verifyCode(req("/api/customer-auth/verify-code", { email: "real@example.com", code: "123456" }));
+    expect(v.status).toBe(403);
+    expect(state.sessions).toBe(0);
+  });
+
+  it("allows a designated test account end to end", async () => {
+    state.restricted = true;
+    state.testEmails.add("mai@example.com");
+    state.testCustomers.add("c-1");
+    expect((await requestCode(req("/api/customer-auth/request-code", { email: "mai@example.com" }))).status).toBe(200);
+    expect(state.sentTo).toEqual(["mai@example.com"]);
+    expect((await verifyCode(req("/api/customer-auth/verify-code", { email: "mai@example.com", code: "123456" }))).status).toBe(200);
+    expect(state.sessions).toBe(1);
+  });
+
+  it("refuses a session when the linked record is not itself a test account", async () => {
+    state.restricted = true;
+    state.testEmails.add("mai@example.com"); // address check passes…
+    // …but linking resolved to c-1, which is not designated
+    const v = await verifyCode(req("/api/customer-auth/verify-code", { email: "mai@example.com", code: "123456" }));
+    expect(v.status).toBe(403);
+    expect(state.sessions).toBe(0);
+  });
+
+  it("production is unchanged: any address may request a code", async () => {
+    expect((await requestCode(req("/api/customer-auth/request-code", { email: "real@example.com" }))).status).toBe(200);
+  });
 });
 
 describe("POST /api/customer-auth/request-code", () => {

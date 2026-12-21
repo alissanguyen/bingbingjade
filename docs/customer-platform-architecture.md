@@ -895,12 +895,7 @@ The owner applied migration 151 and ran `migration_151_test.sql`. The test outpu
 
 ## P14. Acceptance testing (Preview)
 
-**Use an isolated database for Preview.** Preview deployments may point at the production Supabase project. If they do, saving pieces, preferences, events and test orders would write to production. Options:
-- a Supabase branch;
-- a separate staging project, with Preview env vars pointing at it;
-- or limit Preview to read-only checks, plus actions by a dedicated test account that you delete afterwards. Never generate engagement events in production.
-
-Stripe: use test keys in Preview only.
+**Preview shares the production database (owner decision, 2026-12-15).** It is made safe by the safeguards in **§P17**. Run on Preview only the items §P17.2 marks "Preview". Checkout, webhook, coupon/credit and staff-upload items are **local-only** (§P17.8): they are refused on Preview.
 
 Check each item on desktop and on a phone (≤ 390 px wide).
 
@@ -956,12 +951,12 @@ Done already: migrations 146–151 applied, Phase 1 deployed with flags off, adm
 
 1. ~~Read-only check~~: done, 12/12 PASS.
 2. **Commit** the Phase 2 branch (after your authorization), open a PR, and let Vercel build the Preview.
-3. **Preview.**
-   - Point Preview at an isolated database (§P14).
-   - Set the Preview variables (§P2).
-   - Redeploy the Preview.
-   - Run the §P14 checklist.
-   - Fix blockers.
+3. **Preview** (shared database, §P17):
+   - Apply migration 153.
+   - Designate the two test profiles.
+   - Set the Preview variables (§P17.5) and redeploy the Preview.
+   - Run the Preview items of §P14.
+   - Run the local-only items locally (§P17.8).
 4. **Merge and deploy to production with Phase 2 off.** Leave `CUSTOMER_PHASE2_FEATURES` unset. The only visible change is the improved "You Might Also Like". Spot-check: the home page, a product page, the shop page, and checkout in beta/live mode as configured.
 5. **Customer accounts (Phase 1)** must be on for the account features. Production currently has `CUSTOMER_ACCOUNTS_ENABLED` off.
    - First, run the deferred Phase 1 checks on Preview: real OTP email, sign-in, a Stripe test order linked to the customer.
@@ -990,3 +985,155 @@ Done already: migrations 146–151 applied, Phase 1 deployed with flags off, adm
 | Supabase log export | Not confirmed. The Vercel export exists in `~/Documents/bbj-incident-evidence/` | **Time-sensitive** evidence preservation (Supabase log retention is short). Not a launch blocker |
 | Staff smoke test (admin login, `/add` photo+video, partner/employee login) | Not confirmed | Operational. Do it with step 4 of §P15 |
 | Legacy $50 referral credit | Implemented: never auto-applied at checkout, balance intact (read-only: one balance of $50). Redeemable only via staff-issued code credit to the verified email (security-remediation §6.3) | Non-blocking: decide when the customer next buys |
+
+## P17. Testing on the shared production database (migration 153)
+
+**Decision (owner, 2026-12-15):** no separate Supabase project. Preview uses the production database, the existing Stripe test keys and two designated test customer profiles. This is the reusable way to test customer-platform features, Phase 3 included.
+
+**Finding that limits scope:** 62 files read `orders`; only the sales report excludes test orders. Finalizing an order:
+- upserts the customer record and its counters;
+- marks pieces sold;
+- writes shipments and order payments;
+- writes the sourcing, credit and coupon ledgers.
+
+Making test checkout safe in the shared database would mean changing accounting, inventory, payouts, referrals and rewards. As instructed, shared-database testing is therefore limited to the **customer-account features and read-only checks**. Financial and inventory workflows are refused on Preview and tested locally (§P17.8).
+
+### P17.1 How a deployment is classified (`lib/test-environment.ts`)
+
+| `VERCEL_ENV` (set by Vercel on the server) | Kind | Behaviour |
+|---|---|---|
+| `production` | production | Unchanged |
+| `preview`, `development`, or missing on a production build | **test (restricted)** | Everything in §P17.2 |
+| missing, with `next dev` / vitest | local | Unchanged (owner's machine) |
+
+`SHARED_DB_TEST_GUARD=on` forces the restrictions. No `NEXT_PUBLIC_*` value or client input is ever trusted. The project exposes system variables (`autoExposeSystemEnvs: true`, verified 2026-12-15). **If that setting is ever turned off, production would fail closed and refuse checkout**, so keep it on.
+
+### P17.2 What a restricted deployment allows
+
+`middleware.ts` refuses every non-GET request except this allowlist, with 403 before any route runs. A few state-changing GETs are also refused.
+
+| Area | Preview | Guard |
+|---|---|---|
+| Browsing, product pages, discovery, privacy page | ✅ | Read-only |
+| Customer sign-in (OTP) | ✅ test accounts only | `request-code` / `verify-code` refuse any address whose customer records are not **all** designated. The linked record is re-checked. `getCustomerSession` returns null for a non-test customer |
+| `/api/account/*` (Saved Pieces, preferences, birthday, notifications, recently viewed, addresses, profile, requests) | ✅ test accounts only | Needs a session, which only a test account can hold |
+| Engagement events | ✅ recorded as test activity | `is_test = true`; read back only from the `…_test` aggregates |
+| Staff sign-in / sign-out | ✅ | For read-only smoke tests. It creates a revocable `staff_sessions` row |
+| Checkout (all payment routes), Stripe webhooks, `verify-admin` | ❌ | Middleware, plus an in-route guard in `/api/stripe/checkout` |
+| Admin/staff mutations, `/add`, `/edit`, uploads, employee portal actions | ❌ | Middleware |
+| Coupon/credit validation, subscribe, unlock-reservation | ❌ | Middleware |
+| Crons, unsubscribe links, rewards verify links, revalidate | ❌ (any method) | Middleware. Vercel also runs crons only on production |
+
+**Second layer, independent of route matching (`lib/supabase-write-guard.ts`).** On a restricted deployment the service client (`supabaseAdmin`) is wrapped. Reads are unrestricted. Writes (insert / update / upsert / delete) reach the database only for the customer-account, engagement and staff-session tables listed in `TEST_DEPLOYMENT_WRITABLE_TABLES`; RPCs only for `TEST_DEPLOYMENT_CALLABLE_FUNCTIONS` (sign-in linking, rate limit, recently viewed, the **test** aggregation, and three read-only functions); storage uploads and removals never. Anything else resolves to an error without contacting the database. This catches what middleware cannot: pages that write while rendering (campaign auto-expiry, SKU backfill on edit pages), server actions, GET side effects. No order, payment, product, inventory, credit, coupon, campaign or public-aggregate table is writable.
+
+Also:
+- Sign-in on a restricted deployment calls `customer_account_link` with `p_backfill = false`: it never attaches orders or store credits by email. It only sets the test customer's own `auth_user_id`, activation and `last_login_at` (not order counters).
+- `/api/stripe/webhook` and `/api/stripe/checkout` refuse inside the route as well as in middleware.
+- Staff sign-in is allowed, but every staff mutation is refused by middleware and by the write guard.
+
+### P17.3 Test customer accounts
+
+`customers.is_test_account` (migration 153), keyed by the permanent customer id, is the only authority. There is no hard-coded email list.
+
+**Effect:**
+- On Preview, only these accounts can sign in or receive email.
+- Everywhere, their engagement is test activity: excluded from public statistics, popularity, trending, affinity and (Phase 3) customer analytics.
+
+**No effect on:** orders, rewards, credits, balances, referral codes or any other field. Past orders keep the classification they were created with: payment mode comes from the Stripe session id Stripe assigned (`cs_live_` / `cs_test_`), never from the customer's test status. A test account can still make genuine purchases in production.
+
+**Who can change it:**
+- an admin, at `/customers-admin/[id]` → "Mark as test account": admin-only, same-origin, audited in `audit_logs`. Partners and employees can't. The badge appears on the customer list and detail pages, never on the storefront;
+- or the SQL below.
+
+The owner's two existing test profiles were checked read-only on 2026-12-15 (their ids and emails are kept out of the repository; they were given to the owner directly). One has a single historical live order (`cs_live_`, cancelled): it stays a real order, because order classification comes from the Stripe session, never from the customer's test flag. Neither profile has store credits or a linked sign-in, and the two records stay separate. Designation changes no order, counter, credit or reward.
+
+Designation SQL (SQL editor, after migration 153). Fill in the two customer ids and emails; it changes exactly those two rows, or nothing:
+```sql
+BEGIN;
+UPDATE public.customers
+   SET is_test_account = true, test_account_changed_at = now(), test_account_changed_by = 'owner (SQL)'
+ WHERE id IN ('<customer id 1>', '<customer id 2>')
+   AND lower(btrim(customer_email)) IN ('<email 1>', '<email 2>');
+-- Expect exactly 2. If not, run ROLLBACK instead of COMMIT.
+SELECT id, customer_email, is_test_account FROM public.customers WHERE is_test_account;
+COMMIT;
+```
+To undo: the same statement with `is_test_account = false`, or the admin button.
+
+### P17.4 Migration 153
+
+It is additive and changes no existing row:
+- `customers.is_test_account` (+ changed-at/by);
+- `engagement_events.is_test`, `cart_interest.is_test`;
+- the `product_engagement_stats_test`, `product_affinity_test` and `engagement_aggregation_runs_test` tables;
+- `refresh_product_engagement_stats()` replaced by migration 151's function **plus exclusion filters only** (a test proves the rest is identical);
+- a new `refresh_product_engagement_stats_test()` that reads only test activity and writes only test tables.
+
+Locally, it applies twice cleanly; `migration_151_test.sql` and `migration_153_test.sql` pass.
+
+Apply it in the SQL editor by pasting `supabase/migration_153.sql`. Its final SELECT must return one row with every column `t`. Then rerun `supabase/tests/production_security_summary.sql`: all rows must still be PASS.
+
+**Apply it before Phase 2 reaches production.** Without it, engagement writes fail safely (nothing is recorded) and Preview sign-in refuses everyone.
+
+### P17.5 Preview environment variables
+
+Unchanged and shared: the Supabase URL and keys, `CUSTOMER_AUTH_SECRET`, `RESEND_*`, `CUSTOMER_INVITATIONS_ENABLED=false`.
+
+Checked 2026-12-15 by key prefix only (values never displayed):
+- `STRIPE_SECRET_KEY` = `sk_test_…`
+- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` = `pk_test_…`
+
+Preview now uses these whatever `NEXT_PUBLIC_CHECKOUT_MODE` says, and disables Stripe if that key were ever live.
+
+To change (Vercel → Settings → Environment Variables):
+1. `CUSTOMER_ACCOUNTS_ENABLED` and `ENGAGEMENT_TRACKING_ENABLED` are each one variable for "Preview, Production" (value `false`). Edit each so it is **Production only, value unchanged**. Then add a Preview value `true` (optionally limited to the branch).
+2. Add, Preview only:
+   - `CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications,recently_viewed,personalized,social_proof,popular,trending,affinity`
+   - `ENGAGEMENT_CONFIG={"cart_min_display":1,"views_min_generic_display":2,"views_min_count_display":2,"saves_min_display":2,"popular_min_identities":2,"popular_min_score":2,"popular_min_products":1,"trending_min_identities":2,"trending_min_score":2,"trending_min_products":1,"affinity_min_coviewers":2,"affinity_min_display":1,"refresh_interval_minutes":2}`. Lower thresholds, so two testers can see social proof and rankings. They apply only to test aggregates.
+3. Optional, Preview only:
+   - `NEXT_PUBLIC_CHECKOUT_MODE=beta`, so the storefront honestly says checkout is off.
+   - `NEXT_PUBLIC_SITE_URL=<the branch's Preview URL>`. This requires splitting that all-environment variable the same way.
+   - `TEST_EMAIL_RECIPIENTS=<comma list>`, only if a staff inbox should also get Preview mail.
+4. Redeploy the Preview.
+
+Not needed: a Preview webhook endpoint or secret (webhooks are refused on Preview), a new `CUSTOMER_AUTH_SECRET`, or any paid service.
+
+### P17.6 Isolation summary
+
+- **Payments:** Preview cannot reach live Stripe (key-prefix check). It cannot create checkouts at all, and refuses webhooks.
+- **Webhooks, all deployments:** a valid signature is required except under local `next dev` (no `VERCEL_ENV` and `NODE_ENV` development/test; every Vercel deployment sets `VERCEL_ENV`, and a deployed build has `NODE_ENV=production`, so the exception cannot activate there). A missing secret or invalid signature returns 400. Redeliveries stay idempotent (`stripe_webhook_events`).
+  - The unsigned path existed before this change only when `NEXT_PUBLIC_CHECKOUT_MODE` was not `live`. Production runs in live mode (every recent order has a `cs_live_` session), where signatures were already required, so production was not exposed and no separate hotfix is needed. The fix ships with Phase 2. Before the handlers run, `rejectCrossModeEvent` rejects an event whose `livemode` differs from the deployment's, or that refers to an order of the other mode. Orders with no session count as real. Each rejection is written to `audit_logs` as `stripe_webhook_rejected_cross_mode`.
+- **Financial reports:** no test order can be created from Preview. The sales report keeps excluding `cs_test_` orders. Production has **0** `cs_test_` orders (read-only, 2026-12-15).
+- **Engagement:**
+  - Public aggregates exclude `is_test` events and carts, and test accounts' events and saves.
+  - Preview writes only test activity and reads only the `…_test` tables. Its cache keys carry the scope, so test results never reach a public cache.
+  - `/admin/engagement` on Preview is labelled "Test deployment: test activity only".
+- **Email:** every Resend client comes from `lib/email/guarded-resend.ts`. On Preview it drops all recipients except designated test accounts and `TEST_EMAIL_RECIPIENTS`, and refuses broadcasts. OTP mail (Supabase Auth) is gated in `request-code`.
+- **Analytics:** Preview loads no Google Analytics, Vercel Analytics or Speed Insights, and shows a "Test deployment" notice.
+
+### P17.7 Phase 3 rule
+
+Every new analytics, AI or marketing reader must:
+- exclude `customers.is_test_account` and `is_test` activity by default;
+- read aggregates through `engagementTables()`;
+- send email only through `createResend()`.
+
+`__tests__/security/shared-db-testing.test.ts` enforces the last two.
+
+### P17.8 Local-only tests (refused on Preview)
+
+These need a database that is not production:
+- guest and signed-in checkout;
+- Stripe test webhooks;
+- coupons, store credit and referral redemption;
+- reservation purchase;
+- `/add`, `/edit` and media uploads;
+- cron jobs.
+
+Free option: a local Supabase stack. Docker is installed.
+1. `npx supabase init && npx supabase start`.
+2. Load the schema only: `supabase db dump --schema-only --db-url <production connection string>`. The dump only reads production.
+3. Run `next dev` with the local Supabase URL and keys plus the existing Stripe test keys.
+4. Run `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
+
+Never point `next dev` at production while testing these flows.
