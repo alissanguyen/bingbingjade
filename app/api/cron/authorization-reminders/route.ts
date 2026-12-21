@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Resend } from "resend";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { buildReminderDigest, buildReminderEmail, type AuthorizedOrderRow } from "@/lib/authorization-reminders";
+import { buildReminderDigest, buildReminderEmail, type AuthorizedOrderRow, type HeldSourcingDeposit } from "@/lib/authorization-reminders";
 
 // GET /api/cron/authorization-reminders
 // Called by Vercel Cron once a day. Emails the shop a digest of payments that
@@ -27,14 +27,24 @@ export async function GET(req: NextRequest) {
   }
 
   const digest = buildReminderDigest((data ?? []) as AuthorizedOrderRow[]);
+
+  // Custom sourcing deposits held on the card (no order). Non-fatal: before
+  // migration_154 the columns don't exist and this list is simply empty.
+  const { data: depositRows, error: depositErr } = await supabaseAdmin
+    .from("sourcing_requests")
+    .select("id, customer_name, deposit_amount_cents, deposit_authorization_expires_at")
+    .eq("payment_status", "authorized");
+  if (depositErr) console.error("[cron/authorization-reminders] deposit query failed (non-fatal):", depositErr.message);
+  const deposits = (depositRows ?? []) as HeldSourcingDeposit[];
   const counts = {
     authorized: data?.length ?? 0,
     readyToCapture: digest.readyToCapture.length,
     awaitingVendor: digest.awaitingVendor.length,
     inWindow: digest.inWindow.length,
     expiringSoon: digest.expiringSoon.length,
+    sourcingDeposits: deposits.length,
   };
-  if (!digest.actionable) return NextResponse.json({ sent: false, ...counts });
+  if (!digest.actionable && deposits.length === 0) return NextResponse.json({ sent: false, ...counts });
 
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -43,7 +53,7 @@ export async function GET(req: NextRequest) {
   }
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
-  const { subject, html } = buildReminderEmail(digest, siteUrl);
+  const { subject, html } = buildReminderEmail(digest, siteUrl, deposits);
   const { error: sendErr } = await new Resend(apiKey).emails.send({
     from: "BingBing Jade <notification@bingbingjade.com>",
     to: process.env.ADMIN_REMINDER_EMAIL ?? "contact@bingbingjade.com",

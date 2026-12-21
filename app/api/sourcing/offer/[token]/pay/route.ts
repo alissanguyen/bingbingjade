@@ -189,6 +189,9 @@ export async function POST(
       mode: "payment",
       currency: "usd",
       payment_method_types: paymentMethod === "bnpl" ? ACTIVE_BNPL_METHODS : ["card"],
+      // Authorization hold, like Sourced for You: the card is only charged when
+      // an admin confirms the piece with the vendor and captures the order.
+      payment_intent_data: { capture_method: "manual" },
       line_items: lineItems,
       customer_email: offer.customer_email as string,
       success_url: `${SITE_URL}/custom-sourcing/${sourcingToken}?purchased=1`,
@@ -202,6 +205,9 @@ export async function POST(
       ...(stripeCouponId ? { discounts: [{ coupon: stripeCouponId }] } : {}),
       metadata: {
         type: "sourcing_checkout",
+        // The webhook routes on this flag (and the session-expired handler too).
+        is_sourcing_offer_checkout: "true",
+        capture_mode: "manual",
         sourcing_checkout_offer_id: offer.id as string,
         sourcing_request_id: offer.sourcing_request_id as string,
         sourcing_attempt_option_id: offer.sourcing_attempt_option_id as string,
@@ -223,11 +229,19 @@ export async function POST(
     return NextResponse.json({ error: `Payment error: ${message}` }, { status: 500 });
   }
 
-  // Store session ID on offer
-  await supabaseAdmin
+  // Store the session and the amounts it was created with on the offer.
+  const { error: offerUpdateErr } = await supabaseAdmin
     .from("sourcing_checkout_offers")
-    .update({ stripe_session_id: session.id, updated_at: new Date().toISOString() })
+    .update({
+      stripe_checkout_session_id: session.id,
+      sourcing_credit_applied_cents: effectiveCredit,
+      shipping_cents: shippingCents,
+      tx_fee_cents: txFeeCents,
+      final_amount_cents: priceCents + shippingCents + taxAmountCents + txFeeCents - effectiveCredit,
+      updated_at: new Date().toISOString(),
+    })
     .eq("id", offer.id);
+  if (offerUpdateErr) console.error("[sourcing/pay] Failed to record session on offer:", offerUpdateErr.message);
 
   return NextResponse.json({ url: session.url });
 }

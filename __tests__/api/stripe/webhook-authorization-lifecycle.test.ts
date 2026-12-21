@@ -21,6 +21,10 @@ vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn
 vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
 vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: (...a: unknown[]) => releaseHolds(...a) }));
 vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: (...a: unknown[]) => releaseResources(...a) }));
+// Not a held sourcing deposit: these tests cover order authorizations.
+vi.mock("@/lib/sourcing-deposits", () => ({ recordDepositAuthorization: vi.fn(), reconcileDepositPaymentIntent: vi.fn(async () => false) }));
+vi.mock("@/lib/sourcing-orders", () => ({ createSourcingOrder: vi.fn() }));
+vi.mock("@/lib/sourcing-order-status", () => ({ onSourcingOrderCaptured: vi.fn(async () => {}) }));
 
 const { POST } = await import("@/app/api/stripe/webhook/route");
 

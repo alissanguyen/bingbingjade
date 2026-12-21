@@ -4,7 +4,7 @@ import { useState } from "react";
 
 type SourcingStatus =
   | "queued" | "in_progress" | "awaiting_response" | "responded"
-  | "accepted_pending_checkout" | "fulfilled" | "cancelled" | "closed";
+  | "accepted_pending_checkout" | "purchase_authorized" | "fulfilled" | "cancelled" | "closed";
 
 interface AttemptOption {
   id: string;
@@ -97,6 +97,11 @@ const STATUS_INFO: Record<SourcingStatus, { label: string; color: string; descri
     label: "Checkout Ready",
     color: "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300",
     description: "You've selected a piece — congratulations! Complete your checkout below, or change your mind and explore other options.",
+  },
+  purchase_authorized: {
+    label: "Confirming With Vendor",
+    color: "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300",
+    description: "Thank you for your purchase! Your card has been authorized but not yet charged. We're confirming your piece with our vendor and will charge your card once it's confirmed. If it's no longer available, we'll release the hold and keep sourcing for you.",
   },
   fulfilled: {
     label: "Complete",
@@ -250,9 +255,9 @@ export function SourcingTracker({ token, data, purchaseSuccess }: Props) {
             <polyline points="20 6 9 17 4 12" />
           </svg>
           <div>
-            <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">Payment complete — congratulations!</p>
+            <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">Payment authorized — congratulations!</p>
             <p className="text-sm text-emerald-700 dark:text-emerald-400 mt-0.5">
-              Your purchase is confirmed. We&apos;ll prepare your piece and reach out with shipping details soon.
+              Your card has been authorized but not yet charged. We&apos;ll confirm your piece with our vendor, charge your card once it&apos;s confirmed, and reach out with shipping details.
             </p>
           </div>
         </div>
@@ -292,6 +297,11 @@ export function SourcingTracker({ token, data, purchaseSuccess }: Props) {
         <div className="px-5 py-4 text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
           {statusInfo.description}
         </div>
+        {data.payment_status === "authorized" && (
+          <div className="px-5 py-3 bg-sky-50 dark:bg-sky-950/20 border-t border-sky-100 dark:border-sky-900 text-xs text-sky-700 dark:text-sky-300">
+            Your ${(data.deposit_amount_cents / 100).toFixed(0)} deposit is authorized on your card but not yet charged. We&apos;ll charge it when we begin sourcing.
+          </div>
+        )}
         {data.sourcing_status === "accepted_pending_checkout" && data.availableCreditCents > 0 && (
           <div className="px-5 py-3 bg-emerald-50 dark:bg-emerald-950/20 border-t border-emerald-100 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
             Your ${(data.deposit_amount_cents / 100).toFixed(0)} sourcing deposit has been applied as a discount on your checkout.
