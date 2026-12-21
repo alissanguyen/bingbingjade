@@ -35,6 +35,12 @@ const AVAIL_LABEL: Record<PublicCard["availability"], string> = {
 
 export function SavedPiecesView({ items: initial, mode, variant = "saved" }: { items: SavedViewItem[]; mode: "account" | "guest"; variant?: "saved" | "history" }) {
   const [items, setItems] = useState(initial);
+  // A server refresh (e.g. after merging guest saves) brings a new list: show it.
+  const [shownInitial, setShownInitial] = useState(initial);
+  if (initial !== shownInitial) {
+    setShownInitial(initial);
+    setItems(initial);
+  }
   const [error, setError] = useState<string | null>(null);
   const { setSaved } = usePhase2();
   const { addToCart, items: cartItems } = useCart();

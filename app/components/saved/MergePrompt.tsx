@@ -36,7 +36,7 @@ export function MergePrompt() {
           }}
           className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50"
         >
-          {busy ? "Adding…" : "Add them"}
+          {busy ? "Adding…" : mergeable.length === 1 ? "Add it" : "Add them"}
         </button>
         <button type="button" onClick={dismissMerge} className="text-gray-500 hover:underline">Not now</button>
       </div>
