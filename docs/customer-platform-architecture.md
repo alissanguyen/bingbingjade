@@ -1075,6 +1075,14 @@ Apply it in the SQL editor by pasting `supabase/migration_153.sql`. Its final SE
 
 **Apply it before Phase 2 reaches production.** Without it, engagement writes fail safely (nothing is recorded) and Preview sign-in refuses everyone.
 
+### P17.4a Migration 154
+
+Found in Preview acceptance: every aggregation run from the app failed with 21000 "DELETE requires a WHERE clause" (visible as `failed` rows in `engagement_aggregation_runs_test`). Supabase's `pg_safeupdate` refuses a bare `DELETE FROM t;` on API connections, and both aggregation functions cleared the affinity table that way, so no popularity, trending, affinity or social-proof statistics were ever written, public or test. The SQL editor does not load `pg_safeupdate`, which hid it.
+
+Migration 154 replaces both functions with migration 153's bodies, changing only that statement to `DELETE ... WHERE true` (a test proves the rest is identical). It changes no row.
+
+Apply it in the SQL editor by pasting `supabase/migration_154.sql`. Its final SELECT must return one row with every column `t`. **Apply it before Phase 2 reaches production**, and before testing social proof, popular, trending or affinity on Preview.
+
 ### P17.5 Preview environment variables
 
 Unchanged and shared: the Supabase URL and keys, `CUSTOMER_AUTH_SECRET`, `RESEND_*`, `CUSTOMER_INVITATIONS_ENABLED=false`.
