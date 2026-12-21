@@ -589,18 +589,23 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
     for (const li of lineItems.data) {
       // Always trim — Stripe description whitespace is inconsistent
       const name = (li.description ?? "").trim();
+      // Pre-coupon amount, as Stripe's line item records it. The one checkout
+      // coupon carries discount, sourcing credit, deposit AND store credit, and
+      // Stripe spreads it over every line; amount_total would shrink the fee,
+      // insurance and tax by credits recorded separately on the order. Same
+      // convention as the sales report (lib/sales-report/stripe-parse.ts).
+      const amount = li.amount_subtotal ?? li.amount_total ?? 0;
       // Check insurance BEFORE generic shipping (both start with "Shipping")
       if (name.startsWith("Shipping Insurance")) {
-        insuranceCents += li.amount_total ?? 0;
+        insuranceCents += amount;
       } else if (name.startsWith("Shipping") || name.startsWith("Priority Sourcing")) {
-        shippingCents += li.amount_total ?? 0;
+        shippingCents += amount;
       } else if (name.toLowerCase().includes("sales tax") || name === "Tax") {
         // Includes "Washington State Sales Tax" — previously missed by an
         // exact "Sales Tax" match (see lib/sales-report/stripe-parse.ts).
-        // Custom tax line items (not Stripe Tax) — amount_total is what was charged
-        taxLineCents += li.amount_total ?? 0;
+        taxLineCents += amount;
       } else if (name.startsWith("Transaction Fee") || name.startsWith("Installment Fee")) {
-        txFeeCents += li.amount_total ?? 0;
+        txFeeCents += amount;
       }
     }
 
