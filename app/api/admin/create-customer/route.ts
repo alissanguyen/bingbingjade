@@ -17,10 +17,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { upsertCustomer } from "@/lib/orders";
-import { getSessionUser } from "@/lib/approved-auth";
+import { getSessionUser, isCatalogContributor } from "@/lib/approved-auth";
 
 export async function POST(req: NextRequest) {
-  if (!(await getSessionUser())) {
+  const session = await getSessionUser();
+  if (!session || isCatalogContributor(session)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { getSessionUser, isAdmin, isCatalogContributor } from "@/lib/approved-auth";
 
 // GET /api/admin/customers — list all customers with their order numbers
 export async function GET(req: NextRequest) {
-  if (!(await getSessionUser())) {
+  const session = await getSessionUser();
+  if (!session || isCatalogContributor(session)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
