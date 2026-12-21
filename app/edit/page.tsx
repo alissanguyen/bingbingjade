@@ -11,7 +11,11 @@ export default async function EditPage() {
     supabaseAdmin
       .from("products")
       .select("id, name, category, status, is_published, images")
-      .order("created_at", { ascending: false })
+      // Same order as the products page: newest listing date first, where
+      // Renew moves a piece to the front (effective_date = renewed_at ?? created_at).
+      // id breaks ties so the batched pages never skip or repeat a row.
+      .order("effective_date", { ascending: false })
+      .order("id")
       .range(from, to)
   );
   const firstImages = raw.map((p) => p.images?.[0] ?? "");
