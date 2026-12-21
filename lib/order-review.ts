@@ -236,6 +236,16 @@ export function isCompletedOrder(o: Pick<HistoricalOrderRow, "status" | "order_s
   return o.status === "paid" || o.status === "refunded" || o.capture_status === "captured" || o.order_status === "order_refunded";
 }
 
+/**
+ * An order whose sale still stands: completed, and not cancelled or refunded.
+ * A cancelled or refunded order put the piece back in stock, so it does not
+ * make the piece "sold" (e.g. the cost-change warning on the edit page).
+ */
+export function isStandingSale(o: Pick<HistoricalOrderRow, "status" | "order_status" | "capture_status">): boolean {
+  if (!isCompletedOrder(o)) return false;
+  return o.status !== "refunded" && o.order_status !== "order_refunded";
+}
+
 const FIRST_ORDER_SOURCES = new Set(["welcome", "referral"]);
 
 export function matchPreviousOrders(subject: ReviewSubject, history: HistoricalOrderRow[], excludeOrderId?: string): PreviousOrderRef[] {

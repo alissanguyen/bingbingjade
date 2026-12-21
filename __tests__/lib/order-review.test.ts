@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 
 const {
-  buildReviewFlags, householdKey, isCompletedOrder, matchPreviousOrders, matchRestrictions, splitStreetAndUnit,
+  buildReviewFlags, householdKey, isCompletedOrder, isStandingSale, matchPreviousOrders, matchRestrictions, splitStreetAndUnit,
 } = await import("@/lib/order-review");
 
 describe("household address normalization", () => {
@@ -85,6 +85,15 @@ describe("first-order discount abuse", () => {
     expect(isCompletedOrder({ status: "unpaid", order_status: "order_cancelled", capture_status: "authorization_canceled" })).toBe(false);
     expect(isCompletedOrder({ status: "unpaid", order_status: "order_confirmed", capture_status: "authorized" })).toBe(false);
     expect(isCompletedOrder({ status: "paid", order_status: "order_confirmed", capture_status: "captured" })).toBe(true);
+  });
+
+  it("counts only standing sales as sold: cancelled or refunded orders returned the piece", () => {
+    // BBJ-1386 shape: cancelled, then refunded; the piece is back to available.
+    expect(isStandingSale({ status: "refunded", order_status: "order_cancelled", capture_status: null })).toBe(false);
+    expect(isStandingSale({ status: "paid", order_status: "order_refunded", capture_status: "captured" })).toBe(false);
+    expect(isStandingSale({ status: "unpaid", order_status: "order_confirmed", capture_status: "authorized" })).toBe(false);
+    expect(isStandingSale({ status: "paid", order_status: "order_confirmed", capture_status: "captured" })).toBe(true);
+    expect(isStandingSale({ status: "paid", order_status: null, capture_status: null })).toBe(true);
   });
 
   it("raises an amber flag only when a first-order discount was used", () => {
