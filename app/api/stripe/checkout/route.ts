@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { unavailableReason } from "@/lib/listings/visibility";
-import { encodeCheckoutItems, encodeDiscountMeta } from "@/lib/stripe-metadata";
+import { encodeCheckoutItems, encodeDiscountMeta, decodeDiscountMeta } from "@/lib/stripe-metadata";
 import { validateDiscount, normalizeEmail } from "@/lib/discount";
 import { computeAvailableCredit } from "@/lib/sourcing-classification";
 import type { LedgerRow } from "@/lib/sourcing-classification";
@@ -798,11 +798,11 @@ export async function POST(req: NextRequest) {
         productNameMap,
         optionLabelMap,
         feeBreakdown: Object.keys(fees).length > 0 ? fees : null,
-        discountMeta: discountAmountCents > 0 ? {
-          source: (discountMetadata.disc ? JSON.parse(discountMetadata.disc).source : "campaign") as string,
-          amountCents: discountAmountCents,
-          subtotalBeforeCents: itemsSubtotalCents,
-        } : null,
+        // The same discount record a paid session carries to the webhook, so a
+        // referral or coupon is recorded the same way when credit covers the order.
+        discountMeta: discountAmountCents > 0
+          ? (decodeDiscountMeta(discountMetadata) ?? { source: "campaign", amountCents: discountAmountCents, subtotalBeforeCents: itemsSubtotalCents })
+          : null,
         shippingInsuranceAccepted: !!body.shippingInsurance,
         shippingInsuranceDeclinedAcknowledged: !!body.shippingInsuranceDeclinedAcknowledged,
         merchandiseSubtotalCents: itemsSubtotalCents,
