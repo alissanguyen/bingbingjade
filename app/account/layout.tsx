@@ -1,7 +1,8 @@
 import { headers } from "next/headers";
 import type { Metadata } from "next";
 import { requireCustomer } from "@/lib/customer-platform/session";
-import { AccountNav, buildAccountNav, PHASE2_NAV } from "./AccountNav";
+import { AccountNav } from "./AccountNav";
+import { buildAccountNav, PHASE2_NAV } from "./account-nav";
 import { phase2Enabled } from "@/lib/customer-platform/flags";
 
 export const dynamic = "force-dynamic";
