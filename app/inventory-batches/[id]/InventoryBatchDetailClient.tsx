@@ -1187,7 +1187,17 @@ export function InventoryBatchDetailClient({
                       )}
                     </div>
                   </div>
-                  <button onClick={() => openEdit(item)} className="order-3 sm:order-4 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-600 shrink-0 ml-1 mt-0.5 sm:mt-0">Edit</button>
+                  {item.product_id && (
+                    <Link
+                      href={`/edit/${item.product_id}`}
+                      prefetch={false}
+                      className="order-3 sm:order-4 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-600 shrink-0 ml-1 mt-0.5 sm:mt-0 whitespace-nowrap"
+                      title="Edit the product listing (price, photos, description)"
+                    >
+                      Edit listing
+                    </Link>
+                  )}
+                  <button onClick={() => openEdit(item)} className="order-3 sm:order-4 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-600 shrink-0 ml-1 mt-0.5 sm:mt-0" title="Edit this inventory item (cost, expense, certificate, linked product)">Edit</button>
                   <button onClick={() => handleRemoveItem(item.id)} className="order-3 sm:order-4 text-xs text-gray-300 dark:text-gray-600 hover:text-red-400 dark:hover:text-red-400 shrink-0 ml-1 mt-0.5 sm:mt-0" title="Remove from batch">✕</button>
                 </div>
               ))}
