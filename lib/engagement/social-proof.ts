@@ -48,7 +48,7 @@ export function selectIndicators(
   // Priority 1 — genuine active cart interest (never implies a reservation).
   const carts = others(stats.active_carts, self.inCart);
   if (opts.enabled.cart !== false && (opts.liveCarts || opts.fresh) && carts >= cfg.cart_min_display) {
-    out.push({ kind: "cart", text: `In ${carts} other shoppers’ carts` });
+    out.push({ kind: "cart", text: carts === 1 ? "In 1 other shopper’s cart" : `In ${carts} other shoppers’ carts` });
   }
   // Priority 2 — distinct other viewers in the past 24 hours (not "right now").
   // Views and saves come from the aggregate: never shown when it is stale.

@@ -229,6 +229,11 @@ describe("selectIndicators", () => {
       { kind: "views", text: "7 other shoppers viewed this in the past 24 hours" },
     ]);
   });
+  it("words the cart line for one shopper and for several", () => {
+    const one = { ...cfg, cart_min_display: 1 };
+    expect(selectIndicators({ views_24h: 0, active_carts: 1, active_saves: 0 }, none, one, ok)).toEqual([{ kind: "cart", text: "In 1 other shopper’s cart" }]);
+    expect(selectIndicators({ views_24h: 0, active_carts: 2, active_saves: 0 }, none, one, ok)).toEqual([{ kind: "cart", text: "In 2 other shoppers’ carts" }]);
+  });
   it("live cart counts show even when the aggregate is stale; views/saves never do", () => {
     const busy = { views_24h: 50, active_carts: 3, active_saves: 9 };
     expect(selectIndicators(busy, none, cfg, { ...ok, fresh: false, liveCarts: true })).toEqual([{ kind: "cart", text: "In 3 other shoppers’ carts" }]);
