@@ -145,12 +145,53 @@ function section(title: string, hint: string, rows: AuthorizationReminder[], sit
     <table width="100%" cellpadding="0" cellspacing="0">${items}</table>`;
 }
 
-export function buildReminderEmail(digest: ReminderDigest, siteUrl: string): { subject: string; html: string } {
+/** A custom sourcing deposit held on the card, awaiting take-on / decline. */
+export interface HeldSourcingDeposit {
+  id: string;
+  customer_name: string | null;
+  deposit_amount_cents: number | null;
+  deposit_authorization_expires_at: string | null;
+}
+
+function depositSection(deposits: HeldSourcingDeposit[], siteUrl: string, now: number): string {
+  if (deposits.length === 0) return "";
+  const rows = [...deposits]
+    .sort((a, b) => (a.deposit_authorization_expires_at ?? "9999").localeCompare(b.deposit_authorization_expires_at ?? "9999"))
+    .map((d) => {
+      const { urgency } = urgencyOf(d.deposit_authorization_expires_at, now);
+      const when = d.deposit_authorization_expires_at ? fmtWhen(d.deposit_authorization_expires_at) : null;
+      const deadline = !when ? "no deadline recorded"
+        : urgency === "expired" ? `<strong style="color:#b91c1c;">past deadline (${when}) — check Stripe</strong>`
+        : urgency === "urgent" ? `<strong style="color:#b91c1c;">expires ${when} (&lt;24h)</strong>`
+        : urgency === "warning" ? `<strong style="color:#b45309;">expires ${when} (&lt;48h)</strong>`
+        : `expires ${when}`;
+      return `
+      <tr>
+        <td style="padding:10px 0;border-top:1px solid #f3f4f6;font-size:14px;color:#111827;">
+          <a href="${siteUrl}/sourcing-admin/${d.id}" style="color:#065f46;font-weight:600;text-decoration:none;">${esc(d.customer_name ?? "Unknown customer")}</a>
+          <span style="color:#6b7280;"> · Custom sourcing deposit</span><br>
+          <span style="font-size:13px;color:#374151;">${money(d.deposit_amount_cents)} authorized · ${deadline}</span>
+        </td>
+      </tr>`;
+    }).join("");
+  return `
+    <h2 style="margin:28px 0 4px;font-size:15px;color:#111827;">Sourcing deposits on hold (${deposits.length})</h2>
+    <p style="margin:0 0 6px;font-size:12px;color:#6b7280;">Capture to take the request on, or release to decline. Sourcing can't start until the deposit is captured.</p>
+    <table width="100%" cellpadding="0" cellspacing="0">${rows}</table>`;
+}
+
+export function buildReminderEmail(
+  digest: ReminderDigest,
+  siteUrl: string,
+  deposits: HeldSourcingDeposit[] = [],
+  now: number = Date.now()
+): { subject: string; html: string } {
   const parts: string[] = [];
   if (digest.readyToCapture.length) parts.push(`${digest.readyToCapture.length} ready to capture`);
   if (digest.awaitingVendor.length) parts.push(`${digest.awaitingVendor.length} awaiting vendor`);
   const expiring = digest.expiringSoon.length;
   if (expiring) parts.push(`${expiring} expiring soon`);
+  if (deposits.length) parts.push(`${deposits.length} sourcing deposit${deposits.length === 1 ? "" : "s"} on hold`);
   const subject = `[Admin] Authorized payments: ${parts.join(", ")}`;
 
   const html = `<!DOCTYPE html>
@@ -165,6 +206,7 @@ export function buildReminderEmail(digest: ReminderDigest, siteUrl: string): { s
         ${section("Expiring soon", "Capture or release before the hold lapses — an expired hold cannot be collected.", digest.expiringSoon, siteUrl, urgencyText)}
         ${section("Ready to capture", "Ship Now / livestream orders past the 24-hour change-of-mind window.", digest.readyToCapture.filter((r) => r.urgency === "normal"), siteUrl, urgencyText)}
         ${section("Awaiting vendor confirmation", "Sourced for You — capture once the vendor confirms, or release if unavailable.", digest.awaitingVendor.filter((r) => r.urgency === "normal"), siteUrl, urgencyText)}
+        ${depositSection(deposits, siteUrl, now)}
         ${section("Still in the 24-hour window", "No action yet — the customer can still cancel.", digest.inWindow.filter((r) => r.urgency === "normal"), siteUrl, (r) => `ready ${fmtWhen(r.readyAt!)}`)}
         <p style="margin:28px 0 0;font-size:13px;"><a href="${siteUrl}/admin" style="color:#065f46;">Open admin dashboard &rarr;</a></p>
       </td></tr>

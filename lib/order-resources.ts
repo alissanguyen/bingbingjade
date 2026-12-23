@@ -8,6 +8,9 @@
  *   - store credit used on the order (restored to the credit's balance)
  *   - the coupon redemption (status → cancelled, so the code's limits free up)
  *   - a pending referral (status → cancelled; no reward will be issued)
+ *   - sourcing credit consumed by the order (credit_refunded ledger entry)
+ *   - a custom-sourcing purchase: the sourcing request goes back to sourcing
+ *     (lib/sourcing-orders.ts)
  *
  * Guarded by orders.resources_released_at (migration_139): a conditional
  * update claims the release, so a webhook and an admin click racing each
@@ -16,6 +19,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { restoreStoreCredit } from "@/lib/store-credit";
+import { onSourcingOrderReleased } from "@/lib/sourcing-order-status";
 
 function isMissingColumn(err: { code?: string; message?: string } | null): boolean {
   return !!err && (err.code === "42703" || err.code === "PGRST204" || /resources_released_at/.test(err.message ?? ""));
@@ -81,6 +85,36 @@ export async function releaseOrderResources(
   if (productIds.length > 0) {
     // Only pieces this order marked sold — never un-archive or override another state.
     await supabaseAdmin.from("products").update({ status: "available" }).in("id", productIds).eq("status", "sold");
+  }
+
+  // Sourcing credit spent on this order is returned to its request. Runs once
+  // per order (claimed above), so the credit can never be refunded twice.
+  try {
+    const { data: consumed } = await supabaseAdmin
+      .from("sourcing_credit_ledger")
+      .select("sourcing_request_id, customer_email, user_id, amount_cents, checkout_session_id, sourcing_checkout_offer_id")
+      .eq("order_id", orderId)
+      .eq("event_type", "credit_consumed");
+    for (const c of consumed ?? []) {
+      await supabaseAdmin.from("sourcing_credit_ledger").insert({
+        sourcing_request_id: c.sourcing_request_id,
+        customer_email: c.customer_email,
+        user_id: c.user_id ?? null,
+        event_type: "credit_refunded",
+        amount_cents: c.amount_cents,
+        currency: "usd",
+        order_id: orderId,
+        sourcing_checkout_offer_id: c.sourcing_checkout_offer_id ?? null,
+        notes: `${opts.reason}: sourcing credit returned`,
+      });
+    }
+  } catch (err) {
+    console.error("[order-resources] Sourcing credit refund failed for order", orderId, err);
+  }
+  try {
+    await onSourcingOrderReleased(orderId);
+  } catch (err) {
+    console.error("[order-resources] Sourcing request reset failed for order", orderId, err);
   }
 
   await supabaseAdmin.from("coupon_redemptions").update({ status: "cancelled" }).eq("order_id", orderId).neq("status", "cancelled");

@@ -235,13 +235,17 @@ export async function POST(req: NextRequest) {
   try {
     stripeSession = await stripe.checkout.sessions.create({
       mode: "payment",
+      // Authorization hold: the deposit is captured when an admin takes the
+      // request on, or released (never charged) if we decline it.
+      payment_method_types: ["card"],
+      payment_intent_data: { capture_method: "manual" },
       line_items: [
         {
           price_data: {
             currency: "usd",
             product_data: {
               name: productLabel,
-              description: `${categoryLabel} · ${tierLabel} sourcing request. Budget: $${budgetMin}${budgetMax ? `–$${budgetMax}` : "+"}. Deposit is applied as credit toward your final order.`,
+              description: `${categoryLabel} · ${tierLabel} sourcing request. Budget: $${budgetMin}${budgetMax ? `–$${budgetMax}` : "+"}. Your card is authorized now and charged only when we begin sourcing. The deposit is applied as credit toward your final order.`,
             },
             unit_amount: depositCents,
           },
@@ -253,6 +257,7 @@ export async function POST(req: NextRequest) {
       cancel_url:   `${SITE_URL}/custom-sourcing?cancelled=1`,
       metadata: {
         is_sourcing_deposit:    "true",
+        capture_mode:           "manual",
         sourcing_request_id:    sourcing.id,
         request_type:           requestType,
         customer_email:         email,

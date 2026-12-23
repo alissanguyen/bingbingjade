@@ -92,6 +92,10 @@ export async function POST(
 
   const stripeSession = await stripe.checkout.sessions.create({
     mode: "payment",
+    // Authorization hold, like Sourced for You: captured from Orders admin
+    // once the piece is confirmed (card only: every card supports manual capture).
+    payment_method_types: ["card"],
+    payment_intent_data: { capture_method: "manual" },
     line_items: [
       {
         price_data: { currency: "usd", product_data: { name: itemName }, unit_amount: priceCents },
@@ -126,6 +130,7 @@ export async function POST(
     ...(stripeCouponId ? { discounts: [{ coupon: stripeCouponId }] } : {}),
     metadata: {
       is_sourcing_private_checkout:  "true",
+      capture_mode:                  "manual",
       sourcing_request_id:           id,
       sourcing_credit_applied_cents: String(creditApplied),
       item_name:                     itemName,

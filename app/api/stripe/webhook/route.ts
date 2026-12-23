@@ -24,6 +24,9 @@ import { releaseStoreCreditReservation } from "@/lib/store-credit";
 import { handleServiceCheckoutCompleted } from "@/lib/service-requests";
 import { releaseHoldsForSession } from "@/lib/checkout/holds";
 import { releaseOrderResources } from "@/lib/order-resources";
+import { createSourcingOrder } from "@/lib/sourcing-orders";
+import { onSourcingOrderCaptured } from "@/lib/sourcing-order-status";
+import { recordDepositAuthorization, reconcileDepositPaymentIntent } from "@/lib/sourcing-deposits";
 import { authorizationFacts } from "@/lib/stripe-authorization";
 import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-events";
 import type Stripe from "stripe";
@@ -230,6 +233,8 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
   // authorization window expiring: cancellation_reason = "automatic").
   if (event.type === "payment_intent.canceled") {
     const pi = event.data.object as Stripe.PaymentIntent;
+    // A held custom-sourcing deposit (no order): released on Stripe's side.
+    if (await reconcileDepositPaymentIntent(pi)) return NextResponse.json({ received: true });
     const { data: existingOrder } = await supabase
       .from("orders")
       .select("id, order_number, capture_status")
@@ -313,6 +318,8 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
   // the order is already marked captured.
   if (event.type === "payment_intent.succeeded") {
     const pi = event.data.object as Stripe.PaymentIntent;
+    // A held custom-sourcing deposit (no order): captured outside the admin route.
+    if (await reconcileDepositPaymentIntent(pi)) return NextResponse.json({ received: true });
     const { data: existingOrder } = await supabase
       .from("orders")
       .select("id, order_number, capture_status")
@@ -337,6 +344,9 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
 
       if (updated) {
         await createShipmentsForOrder(existingOrder.id, existingOrder.order_number ?? null);
+        await onSourcingOrderCaptured(existingOrder.id).catch((err) =>
+          console.error("[webhook] Sourcing request update failed (non-fatal):", err)
+        );
         await recordOrderPayment({
           orderId: existingOrder.id,
           orderNumber: existingOrder.order_number ?? null,
@@ -1062,7 +1072,7 @@ async function handleSourcingOfferCheckout(
   // Idempotency: check if offer already paid
   const { data: offer } = await supabase
     .from("sourcing_checkout_offers")
-    .select("id, status, sourcing_request_id, sourcing_attempt_id, sourcing_attempt_option_id, sourcing_credit_applied_cents, customer_email, title_snapshot")
+    .select("id, status, sourcing_request_id, sourcing_attempt_id, sourcing_attempt_option_id, sourcing_credit_applied_cents, customer_email, title_snapshot, price_cents")
     .eq("id", offerId)
     .maybeSingle();
 
@@ -1072,6 +1082,28 @@ async function handleSourcingOfferCheckout(
   }
   if (offer.status === "paid") {
     return NextResponse.json({ received: true }); // idempotent
+  }
+
+  // Authorization hold: record a held order; the sourcing records settle when
+  // the admin captures or releases it (lib/sourcing-orders.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    try {
+      const { orderNumber } = await createSourcingOrder({
+        kind: "offer",
+        session,
+        sourcingRequestId: offer.sourcing_request_id,
+        offerId: offer.id,
+        itemName: offer.title_snapshot,
+        itemPriceCents: offer.price_cents,
+        sourcingCreditAppliedCents: parseInt(session.metadata?.sourcing_credit_applied_cents ?? "0", 10) || 0,
+        fallbackEmail: offer.customer_email,
+      });
+      console.info("[webhook/offer] Offer", offerId, "authorized as order", orderNumber);
+    } catch (err) {
+      console.error("[webhook/offer] Failed to create held order for offer", offerId, err);
+      return NextResponse.json({ error: "Failed to record sourcing order." }, { status: 500 });
+    }
+    return NextResponse.json({ received: true });
   }
 
   const now = new Date().toISOString();
@@ -1152,6 +1184,25 @@ async function handleSourcingPrivateCheckout(
   if (!sourcingRequestId) {
     console.error("[webhook/sourcing-private] Missing sourcing_request_id", session.id);
     return NextResponse.json({ error: "Missing sourcing_request_id." }, { status: 400 });
+  }
+
+  // Authorization hold: record a held order (lib/sourcing-orders.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    try {
+      const { orderNumber } = await createSourcingOrder({
+        kind: "private_link",
+        session,
+        sourcingRequestId,
+        itemName: session.metadata?.item_name ?? "Custom sourced piece",
+        itemPriceCents: parseInt(session.metadata?.item_price_cents ?? "0", 10) || 0,
+        sourcingCreditAppliedCents: appliedCentsStr ? parseInt(appliedCentsStr, 10) || 0 : 0,
+      });
+      console.info("[webhook/sourcing-private] Request", sourcingRequestId, "authorized as order", orderNumber);
+    } catch (err) {
+      console.error("[webhook/sourcing-private] Failed to create held order for request", sourcingRequestId, err);
+      return NextResponse.json({ error: "Failed to record sourcing order." }, { status: 500 });
+    }
+    return NextResponse.json({ received: true });
   }
 
   // Idempotency: check existing ledger row for this session
@@ -1294,6 +1345,13 @@ async function handleSourcingDeposit(
 
   if (existing.payment_status === "paid") {
     // Already processed — idempotent no-op
+    return NextResponse.json({ received: true });
+  }
+
+  // Authorization hold: the deposit is captured (and the credit created) when
+  // an admin takes the request on (lib/sourcing-deposits.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    await recordDepositAuthorization(session, sourcingRequestId);
     return NextResponse.json({ received: true });
   }
 

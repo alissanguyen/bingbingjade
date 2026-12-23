@@ -5,6 +5,7 @@ import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { createShipmentsForOrder, recordOrderPayment, sendOrderConfirmationEmail, fetchEmailItems, getOrderShippingAddress, isShipNowOrder } from "@/lib/orders";
 import { checkBlacklist, type OrderReviewFlags } from "@/lib/order-review";
+import { onSourcingOrderCaptured } from "@/lib/sourcing-order-status";
 
 type OrderRow = {
   id: string;
@@ -171,6 +172,9 @@ async function finalizeCapture(order: OrderRow, pi: Stripe.PaymentIntent) {
     .single();
 
   await createShipmentsForOrder(order.id, order.order_number ?? null);
+  await onSourcingOrderCaptured(order.id).catch((err) =>
+    console.error("[capture-payment] Sourcing request update failed (non-fatal):", err)
+  );
   await recordOrderPayment({
     orderId: order.id,
     orderNumber: order.order_number ?? null,
