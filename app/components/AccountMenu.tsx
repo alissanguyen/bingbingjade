@@ -3,24 +3,75 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { CUSTOMER_AVATAR_COOKIE, parseAvatarIndex } from "@/lib/customer-platform/avatar";
+import { JadeAvatar } from "./JadeAvatar";
 
 /**
- * Reads the non-httpOnly display hint (bbj_signed_in) set at sign-in. It only
- * decides which links to SHOW; every account page and API verifies the real
- * httpOnly session server-side. Costs the public storefront zero requests.
+ * Reads the non-httpOnly display hints set at sign-in: bbj_signed_in (which
+ * links to SHOW) and bbj_avatar (which default avatar to draw). Every account
+ * page and API verifies the real httpOnly session server-side. Costs the
+ * public storefront zero requests.
+ *
+ * The hints are re-read whenever sign-in or sign-out happens in this tab
+ * (AUTH_CHANGE_EVENT) and when the tab regains focus, so the navbar updates
+ * without a reload.
  */
-const noSubscribe = () => () => {};
+export const AUTH_CHANGE_EVENT = "bbj:auth-change";
+
+export function notifyAuthChange() {
+  window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+}
+
+function subscribe(onChange: () => void) {
+  window.addEventListener(AUTH_CHANGE_EVENT, onChange);
+  window.addEventListener("focus", onChange);
+  return () => {
+    window.removeEventListener(AUTH_CHANGE_EVENT, onChange);
+    window.removeEventListener("focus", onChange);
+  };
+}
 const readHint = () => /(?:^|;\s*)bbj_signed_in=1(?:;|$)/.test(document.cookie);
+const avatarRe = new RegExp(`(?:^|;\\s*)${CUSTOMER_AVATAR_COOKIE}=(\\d{1,2})(?:;|$)`);
+const readAvatar = () => parseAvatarIndex(document.cookie.match(avatarRe)?.[1]);
 
 export function useSignedInHint(): boolean {
   // Server render and hydration see "signed out"; the client then reads the cookie.
-  return useSyncExternalStore(noSubscribe, readHint, () => false);
+  return useSyncExternalStore(subscribe, readHint, () => false);
+}
+
+// Sessions from before avatars existed have no bbj_avatar cookie yet: ask the
+// server once per tab (read-only; it sets the cookie from the verified session).
+let avatarRequest: Promise<void> | null = null;
+function ensureAvatarCookie() {
+  if (avatarRequest) return;
+  try { if (sessionStorage.getItem("bbj_avatar_checked")) return; } catch { /* private mode */ }
+  avatarRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
+    .then(() => { try { sessionStorage.setItem("bbj_avatar_checked", "1"); } catch { /* ignore */ } notifyAuthChange(); })
+    .catch(() => undefined);
+}
+
+export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null } {
+  const signedIn = useSignedInHint();
+  const avatar = useSyncExternalStore(subscribe, readAvatar, () => null);
+  useEffect(() => {
+    if (signedIn && avatar === null) ensureAvatarCookie();
+  }, [signedIn, avatar]);
+  return { signedIn, avatar };
+}
+
+/** The signed-in mark: the customer's jade avatar, or a neutral jade ring while it loads. */
+export function SignedInAvatar({ avatar, size = 26 }: { avatar: number | null; size?: number }) {
+  if (avatar === null) {
+    return <span aria-hidden="true" style={{ width: size, height: size }} className="inline-block rounded-full bg-emerald-50 dark:bg-emerald-950 ring-2 ring-emerald-200 dark:ring-emerald-800" />;
+  }
+  return <JadeAvatar index={avatar} size={size} className="rounded-full" />;
 }
 
 async function signOut() {
   try {
     await fetch("/api/customer-auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   } finally {
+    notifyAuthChange();
     window.location.assign("/");
   }
 }
@@ -37,7 +88,7 @@ const ICON = (
 );
 
 export function AccountMenuDesktop() {
-  const signedIn = useSignedInHint();
+  const { signedIn, avatar } = useCustomerAvatar();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -75,12 +126,20 @@ export function AccountMenuDesktop() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="My account"
-        className={`p-1.5 inline-flex transition-colors ${pathname.startsWith("/account") ? "text-emerald-700 dark:text-emerald-400" : "text-gray-600 dark:text-gray-300 hover:text-emerald-700 dark:hover:text-emerald-400"}`}
+        title="My account"
+        className={`p-0.5 inline-flex rounded-full transition-shadow ring-offset-2 ring-offset-white dark:ring-offset-gray-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${pathname.startsWith("/account") || open ? "ring-2 ring-emerald-600/70 dark:ring-emerald-400/70" : "ring-1 ring-emerald-700/20 dark:ring-emerald-300/25 hover:ring-2 hover:ring-emerald-600/50"}`}
       >
-        {ICON}
+        <SignedInAvatar avatar={avatar} size={26} />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 top-full mt-2 w-52 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg py-2 z-50">
+        <div role="menu" className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg py-2 z-50">
+          <div className="flex items-center gap-3 px-4 pt-1 pb-3 mb-1 border-b border-gray-100 dark:border-gray-800">
+            <SignedInAvatar avatar={avatar} size={34} />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">You&rsquo;re signed in</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Your jade journey ♡</p>
+            </div>
+          </div>
           <Link role="menuitem" href="/account" className={item}>My Account</Link>
           <Link role="menuitem" href="/account/orders" className={item}>My Orders</Link>
           <Link role="menuitem" href="/account/collection" className={item}>My Jade Collection</Link>
@@ -94,7 +153,7 @@ export function AccountMenuDesktop() {
 }
 
 export function AccountMenuMobile({ onNavigate }: { onNavigate: () => void }) {
-  const signedIn = useSignedInHint();
+  const { signedIn, avatar } = useCustomerAvatar();
   const pathname = usePathname();
   const link = "block py-2 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors";
   if (!signedIn) {
@@ -106,10 +165,35 @@ export function AccountMenuMobile({ onNavigate }: { onNavigate: () => void }) {
   }
   return (
     <>
-      <li><Link href="/account" onClick={onNavigate} className={`${link} ${pathname === "/account" ? "text-emerald-700 dark:text-emerald-400 font-semibold" : ""}`}>My Account</Link></li>
+      <li>
+        <Link href="/account" onClick={onNavigate} className={`${link} flex items-center gap-2.5 ${pathname === "/account" ? "text-emerald-700 dark:text-emerald-400 font-semibold" : ""}`}>
+          <SignedInAvatar avatar={avatar} size={24} />
+          My Account
+        </Link>
+      </li>
       <li><Link href="/account/orders" onClick={onNavigate} className={link}>My Orders</Link></li>
       <li><Link href="/account/rewards" onClick={onNavigate} className={link}>Rewards &amp; Offers</Link></li>
       <li><button type="button" onClick={signOut} className={`${link} text-left w-full`}>Sign out</button></li>
     </>
+  );
+}
+
+/**
+ * Mobile top bar: shown only when signed in (visitors keep the existing bar).
+ * Tapping it opens the menu, where the account links live.
+ */
+export function AccountAvatarMobile({ onOpenMenu, menuOpen }: { onOpenMenu: () => void; menuOpen: boolean }) {
+  const { signedIn, avatar } = useCustomerAvatar();
+  if (!signedIn) return null;
+  return (
+    <button
+      type="button"
+      onClick={onOpenMenu}
+      aria-label="My account"
+      aria-expanded={menuOpen}
+      className={`inline-flex rounded-full p-px ${menuOpen ? "ring-2 ring-emerald-600/70" : "ring-1 ring-emerald-700/20 dark:ring-emerald-300/25"}`}
+    >
+      <SignedInAvatar avatar={avatar} size={22} />
+    </button>
   );
 }

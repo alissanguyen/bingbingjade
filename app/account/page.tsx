@@ -1,6 +1,11 @@
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import { JadeAvatar } from "@/app/components/JadeAvatar";
+import { avatarIndexFor } from "@/lib/customer-platform/avatar";
+import { PROFILE_PROMPT_DISMISSED_COOKIE } from "@/lib/customer-platform/profile-prompt";
+import { ProfilePrompt } from "./ProfilePrompt";
 import { customerGreetingName, requireCustomer } from "@/lib/customer-platform/session";
 import { getCustomerCollection, getCustomerCoupons, getCustomerRewards, listCustomerOrders, collectionThumb } from "@/lib/customer-platform/account-data";
 import { customerOrderStatus, formatUsd } from "@/lib/customer-platform/order-view";
@@ -27,18 +32,22 @@ export default async function AccountDashboard({ searchParams }: { searchParams:
   const activeCreditCents = activeCredits.reduce((s, x) => s + x.remainingCents, 0);
   const activeOffers = offers.coupons.filter((x) => x.status === "active").length + (offers.welcome?.status === "active" ? 1 : 0);
   const profileIncomplete = !c.first_name && !c.last_name;
+  const promptDismissed = (await cookies()).get(PROFILE_PROMPT_DISMISSED_COOKIE)?.value === "1";
 
   return (
     <div className="space-y-6">
-      <header>
-        <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-2">My Account</p>
-        <h1 className="text-3xl sm:text-4xl font-light tracking-tight text-gray-900 dark:text-gray-100">
-          {name ? `Welcome back, ${name}` : "Welcome back"} <span className="text-emerald-600 dark:text-emerald-400">♡</span>
-        </h1>
-        <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-          Member since {fmtDate(c.account_activated_at)}
-          {clientRow.data?.first_paid_order_at ? ` · Client since ${fmtDate(clientRow.data.first_paid_order_at)}` : ""}
-        </p>
+      <header className="flex items-center gap-4 sm:gap-5">
+        <JadeAvatar index={avatarIndexFor(c.id)} size={64} className="shrink-0 rounded-full ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
+        <div className="min-w-0">
+          <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-2">My Account</p>
+          <h1 className="text-3xl sm:text-4xl font-light tracking-tight text-gray-900 dark:text-gray-100">
+            {name ? `Welcome back, ${name}` : "Welcome back"} <span className="text-emerald-600 dark:text-emerald-400">♡</span>
+          </h1>
+          <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
+            Member since {fmtDate(c.account_activated_at)}
+            {clientRow.data?.first_paid_order_at ? ` · Client since ${fmtDate(clientRow.data.first_paid_order_at)}` : ""}
+          </p>
+        </div>
       </header>
 
       {welcome === "1" && (
@@ -47,12 +56,7 @@ export default async function AccountDashboard({ searchParams }: { searchParams:
         </div>
       )}
 
-      {profileIncomplete && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-gray-100 dark:border-gray-800 px-5 py-4">
-          <p className="text-sm text-gray-600 dark:text-gray-300">Add your name so we can greet you properly. It&rsquo;s optional.</p>
-          <Link href="/account/settings" className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2 shrink-0">Complete profile &rarr;</Link>
-        </div>
-      )}
+      {profileIncomplete && !promptDismissed && <ProfilePrompt />}
 
       <Card className="bg-gradient-to-br from-emerald-900 to-emerald-950 dark:from-emerald-950 dark:to-gray-950 border-emerald-900 text-white">
         <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-200/80">Your Jade Rewards</p>

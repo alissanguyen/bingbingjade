@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "./ThemeToggle";
 import { useCart } from "./CartContext";
-import { AccountMenuDesktop, AccountMenuMobile } from "./AccountMenu";
+import { AccountAvatarMobile, AccountMenuDesktop, AccountMenuMobile } from "./AccountMenu";
 import Image from "next/image";
 import { productMicroUrl } from "@/lib/storage";
 import { COLLECTION_FILTERS, SIZE_FILTERS } from "@/lib/curated-routes";
@@ -480,6 +480,9 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
             <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
         </button>
+        {accountsEnabled && (
+          <AccountAvatarMobile menuOpen={open} onOpenMenu={() => { setSearchOpen(false); setOpen((o) => { if (!o) closeDrawer(); return !o; }); }} />
+        )}
         <button
           onClick={() => { setOpen(false); setMobileProductsOpen(false); openDrawer(); }}
           aria-label={`Open cart (${count} items)`}
