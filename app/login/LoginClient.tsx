@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { notifyAuthChange } from "@/app/components/AccountMenu";
+import { clearGreetingCache } from "@/app/components/AccountMenu";
 
 type Step = "email" | "code" | "success";
 
@@ -100,7 +100,7 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
       // full navigation so every server-rendered part picks up the session.
       setIsNewCustomer(!!data.firstVisit);
       setStep("success");
-      notifyAuthChange();
+      clearGreetingCache(); // also notifies the navbar
       const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       window.setTimeout(() => window.location.assign(url), reduced ? SUCCESS_HOLD_REDUCED_MS : SUCCESS_HOLD_MS);
     } catch {

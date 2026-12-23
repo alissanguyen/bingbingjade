@@ -38,13 +38,14 @@ describe("default avatars", () => {
 });
 
 // ── GET /api/customer-auth/avatar: backfills the display cookie for old sessions ──
-const state = vi.hoisted(() => ({ enabled: true, session: null as null | { customer: { id: string } }, set: [] as Array<[string, string]> }));
+const state = vi.hoisted(() => ({ enabled: true, session: null as null | { customer: { id: string; first_name: string | null; customer_name: string } }, set: [] as Array<[string, string]> }));
 vi.mock("@/lib/customer-platform/flags", () => ({ customerAccountsEnabled: () => state.enabled }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: (k: string, v: string) => { state.set.push([k, v]); } }) }));
 vi.mock("@/lib/customer-platform/session", async () => {
   const { avatarIndexFor: idx, CUSTOMER_AVATAR_COOKIE } = await import("@/lib/customer-platform/avatar");
   return {
     getCustomerSession: async () => state.session,
+    customerGreetingName: (c: { first_name: string | null; customer_name: string }) => c.first_name ?? (c.customer_name.split(" ")[0] || null),
     setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, id: string) => { const n = idx(id); jar.set(CUSTOMER_AVATAR_COOKIE, String(n)); return n; },
   };
 });
@@ -54,14 +55,19 @@ import { GET } from "@/app/api/customer-auth/avatar/route";
 describe("avatar endpoint", () => {
   beforeEach(() => { state.enabled = true; state.session = null; state.set = []; });
 
-  it("sets the avatar cookie from the verified session's customer id", async () => {
-    state.session = { customer: { id: "c-42" } };
+  it("returns the greeting name and sets the avatar cookie from the verified session", async () => {
+    state.session = { customer: { id: "c-42", first_name: "Tam", customer_name: "Tam Nguyen" } };
     const res = await GET();
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toEqual({ signedIn: true, avatar: avatarIndexFor("c-42") });
+    expect(body).toEqual({ signedIn: true, avatar: avatarIndexFor("c-42"), name: "Tam" });
     expect(state.set).toEqual([["bbj_avatar", String(avatarIndexFor("c-42"))]]);
     expect(res.headers.get("cache-control")).toContain("no-store");
+  });
+
+  it("has no name for a customer who never gave one (menu says \"Hi there\")", async () => {
+    state.session = { customer: { id: "c-7", first_name: null, customer_name: "" } };
+    expect((await (await GET()).json()).name).toBeNull();
   });
 
   it("does nothing without a session", async () => {

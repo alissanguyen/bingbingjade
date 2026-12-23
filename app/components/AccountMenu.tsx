@@ -39,24 +39,46 @@ export function useSignedInHint(): boolean {
   return useSyncExternalStore(subscribe, readHint, () => false);
 }
 
-// Sessions from before avatars existed have no bbj_avatar cookie yet: ask the
-// server once per tab (read-only; it sets the cookie from the verified session).
-let avatarRequest: Promise<void> | null = null;
-function ensureAvatarCookie() {
-  if (avatarRequest) return;
-  try { if (sessionStorage.getItem("bbj_avatar_checked")) return; } catch { /* private mode */ }
-  avatarRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
-    .then(() => { try { sessionStorage.setItem("bbj_avatar_checked", "1"); } catch { /* ignore */ } notifyAuthChange(); })
-    .catch(() => undefined);
+// The greeting name and (for sessions from before avatars existed) the
+// bbj_avatar cookie come from the server once per tab, cached in
+// sessionStorage. Read-only on the server. Saving the profile clears the
+// cache (clearGreetingCache) so a new name shows at once.
+const GREETING_KEY = "bbj_greeting";
+type Greeting = { name: string | null };
+let greetingRequest: Promise<void> | null = null;
+
+// The raw JSON string is the useSyncExternalStore snapshot (strings compare by value).
+function readGreetingRaw(): string | null {
+  try { return sessionStorage.getItem(GREETING_KEY); } catch { return null; }
+}
+function ensureGreeting() {
+  if (greetingRequest || readGreetingRaw()) return;
+  greetingRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
+    .then(async (res) => {
+      if (!res.ok) return;
+      const data = (await res.json()) as { name?: string | null };
+      try { sessionStorage.setItem(GREETING_KEY, JSON.stringify({ name: data.name ?? null } satisfies Greeting)); } catch { /* private mode */ }
+    })
+    .catch(() => undefined)
+    .finally(() => { greetingRequest = null; notifyAuthChange(); });
 }
 
-export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null } {
+/** Call after the profile name changes, or on sign-in / sign-out. */
+export function clearGreetingCache() {
+  try { sessionStorage.removeItem(GREETING_KEY); } catch { /* ignore */ }
+  notifyAuthChange();
+}
+
+export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null; greeting: Greeting | null } {
   const signedIn = useSignedInHint();
   const avatar = useSyncExternalStore(subscribe, readAvatar, () => null);
+  const raw = useSyncExternalStore(subscribe, readGreetingRaw, () => null);
   useEffect(() => {
-    if (signedIn && avatar === null) ensureAvatarCookie();
-  }, [signedIn, avatar]);
-  return { signedIn, avatar };
+    if (signedIn && (avatar === null || raw === null)) ensureGreeting();
+  }, [signedIn, avatar, raw]);
+  let greeting: Greeting | null = null;
+  if (raw) { try { greeting = JSON.parse(raw) as Greeting; } catch { greeting = null; } }
+  return { signedIn, avatar, greeting };
 }
 
 /** The signed-in mark: the customer's default avatar, or a neutral jade ring while it loads. */
@@ -71,7 +93,7 @@ async function signOut() {
   try {
     await fetch("/api/customer-auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   } finally {
-    notifyAuthChange();
+    clearGreetingCache();
     window.location.assign("/");
   }
 }
@@ -88,7 +110,7 @@ const ICON = (
 );
 
 export function AccountMenuDesktop() {
-  const { signedIn, avatar } = useCustomerAvatar();
+  const { signedIn, avatar, greeting } = useCustomerAvatar();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -135,7 +157,13 @@ export function AccountMenuDesktop() {
         <div role="menu" className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg py-2 z-50">
           <div className="flex items-center gap-3 px-4 pt-1 pb-3 mb-1 border-b border-gray-100 dark:border-gray-800">
             <SignedInAvatar avatar={avatar} size={34} />
-            <p className="min-w-0 text-xs leading-snug text-gray-600 dark:text-gray-300">Welcome back to your jade journey <span className="text-emerald-600 dark:text-emerald-400">♡</span></p>
+            <div className="min-w-0">
+              {/* Blank until the name is known, so "Hi there" never flashes before "Hi Tam". */}
+              <p className={`text-sm font-medium text-gray-900 dark:text-gray-100 truncate ${greeting ? "" : "invisible"}`}>
+                {greeting?.name ? `Hi ${greeting.name},` : "Hi there,"}
+              </p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Glad you&rsquo;re back <span className="text-emerald-600 dark:text-emerald-400">♡</span></p>
+            </div>
           </div>
           <Link role="menuitem" href="/account" className={item}>My Account</Link>
           <Link role="menuitem" href="/account/orders" className={item}>My Orders</Link>
