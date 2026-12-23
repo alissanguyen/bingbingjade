@@ -94,7 +94,7 @@ Gross merchandise = Σ `order_items.price_usd × quantity`; net = gross − `dis
 
 1. `POST /request-code` — same-origin check, email validation, DB-backed rate limits (HMAC'd identifiers; per-IP 20/h, per-email 1/min and 5/h; **fails closed** if the limiter errors), then Supabase `signInWithOtp` (server-side, non-persisting client). The response is **identical** for new and existing emails.
 2. `POST /verify-code` — rate limits (per-email 10/15 min, per-IP 60/h), Supabase `verifyOtp` (type `email`); the provider session is **revoked immediately** (`admin.signOut(jwt, 'global')`) — the browser never receives a Supabase JWT. Then `customer_account_link()`; then our session.
-3. Session: random 32-byte token in httpOnly cookie `__Host-bbj_customer_session` in production (`bbj_customer_session` in development; Secure, host-only, Path=/, SameSite=Lax, 30-day absolute lifetime); only its sha256 is stored. A non-httpOnly `bbj_signed_in=1` cookie is a **display hint only** (navbar links); every page/API re-validates the real session server-side.
+3. Session: random 32-byte token in httpOnly cookie `__Host-bbj_customer_session` in production (`bbj_customer_session` in development; Secure, host-only, Path=/, SameSite=Lax, 30-day absolute lifetime); only its sha256 is stored. A non-httpOnly `bbj_signed_in=1` cookie is a **display hint only** (navbar links), as is `bbj_avatar` (which default avatar to draw, §P18); every page/API re-validates the real session server-side.
 4. Every authenticated request checks: session not revoked/expired, `customers.account_status = 'active'`, `auth_user_id` still matches.
 5. OTP codes, tokens and raw emails/IPs are never logged.
 
@@ -1173,3 +1173,64 @@ Free option: a local Supabase stack. Docker is installed.
 4. Run `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
 
 Never point `next dev` at production while testing these flows.
+
+## P18. Sign-in experience, default avatars and profile customization (migrations 156–157)
+
+> Numbering: written as migrations 155 and 156, renumbered to 156 and 157 at the merge because main had meanwhile taken 155 (custom sourcing authorization hold). Same SQL; both already applied, and both are safe to run again.
+
+Branches `feat/customer-auth-ux` and `feat/customer-profile-customization` (built on it). Not merged into `main` at the time of writing.
+
+### P18.1 Sign-in (`app/login/LoginClient.tsx`)
+
+- After a verified code: a brief success state (checkmark draws in; ~1.1 s, 0.8 s and static for `prefers-reduced-motion`). "You're signed in!" / "Welcome back to your jade journey ♡", or "Welcome to BingBing Jade!" / "Welcome to your personal jade journey ♡" when `verify-code` reports `firstVisit` (first activation). Then the existing redirect: `?next=`, checkout and protected-page flows are unchanged.
+- The navbar switches to the signed-in avatar as soon as the response sets the cookies (`bbj:auth-change` window event), before navigation.
+- Code step: full-code paste (digits are pulled from "123 456" or "Code: 123456"), `autocomplete="one-time-code"`, numeric keyboard; spinner while verifying; a wrong code turns the field red and keeps focus in it; an expired code offers "Send a new code" in the alert. A "Can't find your email?" reminder (spam, junk, promotions) sits by the resend row. Cooldowns and rate limits are unchanged. The OTP email template is unchanged.
+
+### P18.2 Default avatars
+
+- A person silhouette on one of eight muted jade tones (`lib/customer-platform/avatar.ts`, `app/components/JadeAvatar.tsx`, local SVG). Never derived from a name or email.
+- The colour is the customer's chosen one (`customers.avatar_color`), else FNV-1a of the customer id mod 8: the same on every session and device, with no write needed for existing customers.
+- Shown in the desktop navbar (opens the account menu), the menu header, the mobile top bar (opens the menu), the mobile menu and the account dashboard. Visitors keep the generic icon.
+- `bbj_avatar` (non-httpOnly, 30 days, cleared on sign-out) carries the index to the navbar. It is set at sign-in, by `GET /api/customer-auth/avatar` for older sessions, and by `PATCH /api/account/identity`. **Display only, never authorization.**
+- Account menu greeting: "Hi <first name>," (else "Hi there,"), the private `@username` if set, "Glad you're back ♡". The name and username come from `GET /api/customer-auth/avatar` once per tab (sessionStorage `bbj_greeting`); sign-in, sign-out and saving the profile or identity clear it.
+
+### P18.3 Optional profile prompt
+
+On the dashboard, "Make it yours ♡" links to Account Settings when the customer has no first or last name and no username. Dismissing sets `bbj_profile_prompt_dismissed` (cookie, Path=/account, one year), read server-side; no database write.
+
+### P18.4 Username and avatar colour (migration 156)
+
+- `customers.username`: private @handle, lowercase, 3–20 of `a–z 0–9 . _`, starting and ending with a letter or digit, no `..`/`__`; unique (`customers_username_unique`, NULLs excluded). Reserved names (admin, bingbingjade, support, …) are refused by the app.
+- `customers.avatar_color`: one of `jade, sage, rose, champagne, lavender, teal, honey, celadon`; NULL means id-derived.
+- Written only by `PATCH /api/account/identity` (service role; only these two columns; same-origin + verified session; 30 changes/hour per account; taken → 409). Allowed on Preview for test accounts (`/api/account` is in the test-deployment allowlist).
+- The username is **private**: shown only to the customer (menu, dashboard, Account Settings), never on reviews or elsewhere. Making it public later would need a moderation filter.
+- Read through `getCustomerIdentity()` (`lib/customer-platform/identity-server.ts`), outside `getCustomerSession`'s select, so a missing column fails soft. The Account Settings card is hidden until the columns exist.
+
+**Migration 156 (filed as `migration_155` until the merge) was applied in production on 2026-12-22** (owner, SQL editor). It adds the two columns, their checks and the unique index, and changed no existing row: afterwards no customer had a username or colour.
+
+### P18.5 Verification (2026-12-22)
+
+Local `next dev` with `SHARED_DB_TEST_GUARD=on` (Preview rules: only designated test accounts), opened on 127.0.0.1 so no other local session was involved.
+
+- Unit and route tests: 1,402 passing; typecheck clean. Production build verified on `feat/customer-auth-ux`.
+- A non-test address was refused at `request-code` before any email.
+- Real sign-in with test account `d5b9aab7…` from a protected page (`/account/orders`); the owner entered the code. Success state, immediate navbar avatar and redirect confirmed by the owner.
+- Dashboard and navbar showed the id-derived colour (jade green) before any choice.
+- Saved dusty rose and `Tam.Test` from Account Settings: stored as `tam.test` / `rose`, no other column changed; navbar, menu ("Hi Tam," / "@tam.test") and dashboard updated without a reload and after a full reload.
+- Sent directly to the endpoint and refused (400), nothing written: a username with a space, `BingBingJade`, a hex colour, and an attempt to change `customer_email`.
+- Database: a duplicate username on the second test account was refused (`23505`, unique index) and a malformed one by the check (`23514`); that account is unchanged.
+
+Not yet verified: the first-activation wording with a real new account, sign-out clearing `bbj_avatar` in a browser, light/dark and mobile on a real phone, and a Preview or production deployment. Test account `d5b9aab7…` keeps `@tam.test` and the rose colour.
+
+### P18.6 Portrait avatars (migration 157)
+
+- Six illustrated portraits a customer can choose (`PORTRAIT_AVATARS` in `lib/customer-platform/avatar.ts`): `public/avatars/<key>.webp` (256px, cropped round the face, 8–14 KB) for every avatar spot, and `public/avatars/full/<key>.webp` (512px, uncropped, 20–28 KB) for the large preview in Account Settings. Made from the owner's 1254px PNG originals, which are not in the repository. Portraits are never assigned automatically.
+- `customers.avatar_image` (migration_157): portrait key, NULL = colour avatar. The check allows any short lowercase key so adding a portrait needs only the image files and one line of code; the API accepts only shipped keys, and an unknown stored key falls back to the colour.
+- Precedence: chosen portrait, else chosen colour, else id-derived colour. Choosing a colour in settings clears the portrait; choosing a portrait keeps the stored colour.
+- Avatars are named by a stable key (colour or portrait) everywhere, including `bbj_avatar`. The navbar refetches when that cookie is missing or holds an unknown value, even if the greeting is cached.
+- `getCustomerIdentity()` degrades by migration: without 157 it reads username and colour and hides the portraits; without 156 it hides the whole card.
+
+**Migration 157 (filed as `migration_156` until the merge) was applied in production on 2026-12-22** (owner). It changed no existing row.
+
+Verified the same day (local, Preview rules, test account `d5b9aab7…`): portrait choices appear only after the migration; choosing and saving "Red hair" from the settings UI stored `avatar_image = redhair` and switched the navbar immediately; after a full reload the portrait showed in the navbar, the menu and the dashboard; the full portrait preview shows on desktop (right of the choices) and phone width (below them). Sent directly to the endpoint: an unknown key (`../../secret`) was refused; choosing a colour cleared the portrait; choosing the portrait again kept the colour; a username-only save kept the portrait. Test account left with `@tam.test`, colour `lavender`, portrait `redhair`; it is the only customer with a portrait.
+

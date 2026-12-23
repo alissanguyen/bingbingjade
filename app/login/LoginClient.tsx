@@ -2,8 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { clearGreetingCache } from "@/app/components/AccountMenu";
 
-type Step = "email" | "code";
+type Step = "email" | "code" | "success";
+
+/** How long the success confirmation shows before moving on (spec: 800–1200ms). */
+const SUCCESS_HOLD_MS = 1100;
+const SUCCESS_HOLD_REDUCED_MS = 800;
 
 const inputClass =
   "w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-4 py-3 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition";
@@ -18,6 +23,8 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [cooldown, setCooldown] = useState(0);
+  const [errorReason, setErrorReason] = useState<string | null>(null);
+  const [isNewCustomer, setIsNewCustomer] = useState(false);
   const codeRef = useRef<HTMLInputElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
 
@@ -32,12 +39,16 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
   }, [step]);
 
   useEffect(() => {
-    if (error) errorRef.current?.focus();
-  }, [error]);
+    if (!error) return;
+    // On the code step keep the keyboard up: the alert is still announced (role="alert").
+    if (step === "code") codeRef.current?.focus();
+    else errorRef.current?.focus();
+  }, [error, step]);
 
   async function requestCode(isResend: boolean) {
     setBusy(true);
     setError(null);
+    setErrorReason(null);
     setNotice(null);
     try {
       const res = await fetch("/api/customer-auth/request-code", {
@@ -66,27 +77,56 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
     if (busy) return;
     setBusy(true);
     setError(null);
+    setErrorReason(null);
+    let succeeded = false;
     try {
       const res = await fetch("/api/customer-auth/verify-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, code: submitted, next: nextPath }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; redirectTo?: string; firstVisit?: boolean };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; reason?: string; redirectTo?: string; firstVisit?: boolean };
       if (!res.ok) {
         setError(data.error ?? "That code didn't work. Please try again.");
+        setErrorReason(data.reason ?? null);
         setCode("");
         return;
       }
+      succeeded = true;
       const dest = data.redirectTo ?? "/account";
       const url = data.firstVisit && dest === "/account" ? "/account?welcome=1" : dest;
-      // Full navigation so the server-rendered header picks up the new session.
-      window.location.assign(url);
+      // The session cookies are already set by this response: let the navbar
+      // show the signed-in avatar now, confirm briefly, then move on with a
+      // full navigation so every server-rendered part picks up the session.
+      setIsNewCustomer(!!data.firstVisit);
+      setStep("success");
+      clearGreetingCache(); // also notifies the navbar
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      window.setTimeout(() => window.location.assign(url), reduced ? SUCCESS_HOLD_REDUCED_MS : SUCCESS_HOLD_MS);
     } catch {
       setError("We couldn't reach BingBing Jade. Please check your connection and try again.");
     } finally {
-      setBusy(false);
+      if (!succeeded) setBusy(false);
     }
+  }
+
+  if (step === "success") {
+    return (
+      <div role="status" aria-live="polite" className="flex flex-col items-center text-center py-16 sm:py-24">
+        <span className="bbj-success-pop flex items-center justify-center w-20 h-20 rounded-full bg-emerald-50 dark:bg-emerald-950/60 ring-1 ring-emerald-100 dark:ring-emerald-900">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.25" stroke="currentColor" strokeWidth="1.6" className="text-emerald-700 dark:text-emerald-400 bbj-success-ring" pathLength={1} />
+            <path d="M8 12.4l2.7 2.7L16.2 9.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="text-emerald-700 dark:text-emerald-400 bbj-success-check" pathLength={1} />
+          </svg>
+        </span>
+        <h1 className="bbj-success-fade mt-6 text-2xl sm:text-3xl font-light tracking-tight text-gray-900 dark:text-gray-100">
+          {isNewCustomer ? "Welcome to BingBing Jade!" : "You’re signed in!"}
+        </h1>
+        <p className="bbj-success-fade mt-3 text-sm text-gray-500 dark:text-gray-400">
+          {isNewCustomer ? "Welcome to your personal jade journey ♡" : "Welcome back to your jade journey ♡"}
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -103,6 +143,19 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
       {error && (
         <p ref={errorRef} tabIndex={-1} role="alert" className="mb-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-sm text-red-700 dark:text-red-300 focus:outline-none">
           {error}
+          {errorReason === "expired" && step === "code" && (
+            <>
+              {" "}
+              <button
+                type="button"
+                disabled={busy || cooldown > 0}
+                onClick={() => requestCode(true)}
+                className="font-semibold underline underline-offset-2 disabled:no-underline disabled:opacity-60"
+              >
+                {cooldown > 0 ? `Send a new code in ${cooldown}s` : "Send a new code"}
+              </button>
+            </>
+          )}
         </p>
       )}
       {notice && !error && (
@@ -173,29 +226,40 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
               inputMode="numeric"
               autoComplete="one-time-code"
               pattern="[0-9]*"
-              maxLength={6}
+              enterKeyHint="go"
               value={code}
+              disabled={busy}
               onChange={(e) => {
+                // Accepts a full pasted code ("123 456", "Code: 123456") and native autofill.
                 const v = e.target.value.replace(/\D/g, "").slice(0, 6);
                 setCode(v);
+                if (error && v.length > 0) { setError(null); setErrorReason(null); }
                 if (v.length === 6) verifyCode(v);
               }}
               placeholder="••••••"
               aria-describedby="login-code-help"
               aria-invalid={!!error}
-              className={`${inputClass} text-center text-2xl tracking-[0.6em] font-light`}
+              className={`${inputClass} text-center text-2xl tracking-[0.6em] font-light disabled:opacity-70 ${error ? "border-red-300 dark:border-red-800 focus:ring-red-400" : ""}`}
             />
             <p id="login-code-help" className="mt-2 text-xs text-gray-400 dark:text-gray-500 text-center">
-              The code expires in a few minutes and works once. Check your spam or promotions folder if you don&rsquo;t see it.
+              The code expires in a few minutes and works once.
             </p>
           </div>
           <button type="submit" disabled={busy || code.length !== 6} className={primaryButton}>
-            {busy ? "Verifying…" : "Sign in"}
+            {busy ? (
+              <span className="inline-flex items-center justify-center gap-2">
+                <svg className="motion-safe:animate-spin" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
+                  <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                </svg>
+                Verifying…
+              </span>
+            ) : "Sign in"}
           </button>
           <div className="flex items-center justify-between text-xs">
             <button
               type="button"
-              onClick={() => { setStep("email"); setError(null); setNotice(null); setCode(""); }}
+              onClick={() => { setStep("email"); setError(null); setErrorReason(null); setNotice(null); setCode(""); }}
               className="text-gray-500 dark:text-gray-400 hover:text-emerald-700 dark:hover:text-emerald-400 underline-offset-2 hover:underline"
             >
               Use a different email
@@ -208,6 +272,12 @@ export function LoginClient({ nextPath }: { nextPath: string }) {
             >
               {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend code"}
             </button>
+          </div>
+          <div className="rounded-xl bg-gray-50 dark:bg-gray-900/70 border border-gray-100 dark:border-gray-800 px-4 py-3 text-center">
+            <p className="text-xs font-semibold text-gray-600 dark:text-gray-300">Can&rsquo;t find your email?</p>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
+              Please check your spam, junk, or promotions folder before requesting a new code.
+            </p>
           </div>
         </form>
       )}

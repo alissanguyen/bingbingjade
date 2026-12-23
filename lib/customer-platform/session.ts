@@ -35,6 +35,8 @@ import { supabaseAdmin } from "../supabase-admin";
 import { customerAccountsEnabled } from "./flags";
 import { isSharedDataTestDeployment } from "../test-environment";
 import { isTestCustomer } from "./test-accounts";
+import { CUSTOMER_AVATAR_COOKIE } from "./avatar";
+import { getCustomerIdentity } from "./identity-server";
 
 const SECURE_COOKIES = process.env.NODE_ENV === "production";
 // __Host- (production): the browser only accepts it Secure, host-only, Path=/,
@@ -112,6 +114,15 @@ export async function createCustomerSession(params: {
   const maxAge = Math.floor(SESSION_TTL_MS / 1000);
   jar.set(CUSTOMER_SESSION_COOKIE, token, cookieOptions(maxAge));
   jar.set(CUSTOMER_HINT_COOKIE, "1", { ...cookieOptions(maxAge), httpOnly: false });
+  setCustomerAvatarCookie(jar, (await getCustomerIdentity(params.customerId)).avatarKey, maxAge);
+}
+
+type CookieJar = Awaited<ReturnType<typeof cookies>>;
+
+/** Display-only: which avatar the navbar draws (an avatar key; never authorization). */
+export function setCustomerAvatarCookie(jar: CookieJar, key: string, maxAgeSeconds = Math.floor(SESSION_TTL_MS / 1000)): string {
+  jar.set(CUSTOMER_AVATAR_COOKIE, key, { ...cookieOptions(maxAgeSeconds), httpOnly: false });
+  return key;
 }
 
 /** "Safari on iPhone"-level summary — never the raw header. */
@@ -203,6 +214,7 @@ export async function endCurrentCustomerSession(reason = "sign_out"): Promise<vo
   }
   jar.set(CUSTOMER_SESSION_COOKIE, "", cookieOptions(0));
   jar.set(CUSTOMER_HINT_COOKIE, "", { ...cookieOptions(0), httpOnly: false });
+  jar.set(CUSTOMER_AVATAR_COOKIE, "", { ...cookieOptions(0), httpOnly: false });
 }
 
 /** Revoke every session of a customer (sign out everywhere / admin action). */

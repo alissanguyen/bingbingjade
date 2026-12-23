@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { engagementOptedOut, optInToEngagement, optOutOfEngagement } from "@/lib/engagement/client";
+import { clearGreetingCache } from "@/app/components/AccountMenu";
 
 const field =
   "w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500";
@@ -31,6 +32,7 @@ export function ProfileForm({ initial }: { initial: { first_name: string; last_n
           const res = await fetch("/api/account/profile", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(v) });
           const data = (await res.json().catch(() => ({}))) as { error?: string };
           setMsg(res.ok ? { kind: "ok", text: "Saved." } : { kind: "err", text: data.error ?? "Something went wrong." });
+          if (res.ok) clearGreetingCache();
         } finally {
           setBusy(false);
         }
