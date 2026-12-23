@@ -2,15 +2,16 @@ import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
 import { requireCustomer } from "@/lib/customer-platform/session";
-import { collectionThumb, getCustomerCollection } from "@/lib/customer-platform/account-data";
+import { collectionCover, getCustomerCollection, type CollectionPiece } from "@/lib/customer-platform/account-data";
 import { EmptyState, JadePlaceholder, PageHeader, fmtShortDate } from "../ui";
 
 export const metadata: Metadata = { title: "My Jade Collection" };
 
-const CATEGORY_LABEL: Record<string, string> = {
-  bracelet: "Bracelet", bangle: "Bangle", ring: "Ring", pendant: "Pendant", necklace: "Necklace",
-  set: "Set", earring: "Earrings", raw_material: "Raw material", other: "Jadeite",
-};
+/**
+ * Listing photos are stored square, so the gallery gives the tiles a repeating
+ * mix of frames; columns then stagger like a masonry wall. Photos fill each frame.
+ */
+const TILE_SHAPES = ["aspect-[4/5]", "aspect-square", "aspect-[3/4]", "aspect-square", "aspect-[4/5]", "aspect-[3/4]"];
 
 export default async function CollectionPage() {
   const session = await requireCustomer("/account/collection");
@@ -37,35 +38,66 @@ export default async function CollectionPage() {
           cta={{ href: "/products", label: "Explore the collection" }}
         />
       ) : (
-        <ul className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-6">
-          {pieces.map((p) => (
-            <li key={p.orderItemId}>
-              <Link href={`/account/collection/${p.orderItemId}`} className="group block">
-                <div className="relative aspect-square rounded-2xl overflow-hidden bg-gray-50 dark:bg-gray-900">
-                  {p.images[0] ? (
-                    <Image src={collectionThumb(p.images[0])} alt={p.name} fill sizes="(min-width: 768px) 30vw, 50vw" unoptimized loading="lazy" className="object-cover group-hover:scale-[1.03] transition-transform duration-500" />
-                  ) : (
-                    <JadePlaceholder className="w-full h-full" />
-                  )}
-                  {!p.delivered && (
-                    <span className="absolute top-2 left-2 rounded-full bg-white/90 dark:bg-gray-950/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                      On its way
-                    </span>
-                  )}
-                </div>
-                <p className="mt-3 text-[10px] font-semibold uppercase tracking-widest text-gray-400 dark:text-gray-500">
-                  {p.category ? CATEGORY_LABEL[p.category] ?? p.category : "Jadeite"}
-                  {p.colors.length > 0 ? ` · ${p.colors.join(", ")}` : ""}
-                </p>
-                <p className="mt-1 text-sm font-medium text-gray-900 dark:text-gray-100 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 line-clamp-2">{p.name}</p>
-                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  Acquired {fmtShortDate(p.acquiredAt)}{p.size ? ` · Size ${p.size}` : ""}
-                </p>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <>
+          {/* Pieces are dealt into columns in order, so the newest read first, left to right. */}
+          <div className="flex gap-4 md:hidden">
+            {dealIntoColumns(pieces, 2).map((col, c) => (
+              <ul key={c} className="flex-1 min-w-0 flex flex-col gap-4">
+                {col.map(({ piece, index }) => <GalleryTile key={piece.orderItemId} piece={piece} index={index} />)}
+              </ul>
+            ))}
+          </div>
+          <div className="hidden md:flex gap-6">
+            {dealIntoColumns(pieces, 3).map((col, c) => (
+              <ul key={c} className="flex-1 min-w-0 flex flex-col gap-6">
+                {col.map(({ piece, index }) => <GalleryTile key={piece.orderItemId} piece={piece} index={index} />)}
+              </ul>
+            ))}
+          </div>
+        </>
       )}
     </div>
+  );
+}
+
+function dealIntoColumns<T>(items: T[], columns: number): { piece: T; index: number }[][] {
+  const out: { piece: T; index: number }[][] = Array.from({ length: columns }, () => []);
+  items.forEach((piece, index) => out[index % columns].push({ piece, index }));
+  return out.filter((col) => col.length > 0);
+}
+
+function GalleryTile({ piece, index }: { piece: CollectionPiece; index: number }) {
+  return (
+    <li>
+      <Link
+        href={`/account/collection/${piece.orderItemId}`}
+        className="group relative block overflow-hidden bg-gray-50 dark:bg-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+      >
+        <div className={`relative ${TILE_SHAPES[index % TILE_SHAPES.length]}`}>
+          {piece.images[0] ? (
+            <Image
+              src={collectionCover(piece.images[0])}
+              alt={piece.name}
+              fill
+              sizes="(min-width: 768px) 30vw, 50vw"
+              unoptimized
+              loading="lazy"
+              className="object-cover group-hover:scale-[1.03] transition-transform duration-500"
+            />
+          ) : (
+            <JadePlaceholder className="w-full h-full" />
+          )}
+        </div>
+        {!piece.delivered && (
+          <span className="absolute top-2 left-2 rounded-full bg-white/90 dark:bg-gray-950/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+            On its way
+          </span>
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-gray-950/85 via-gray-900/45 to-transparent px-3 sm:px-4 pt-12 pb-3 sm:pb-4">
+          <p className="text-sm font-medium leading-snug text-white line-clamp-2 [text-shadow:0_1px_2px_rgb(0_0_0/0.4)]">{piece.name}</p>
+          <p className="mt-1 text-[11px] text-white/75">Acquired {fmtShortDate(piece.acquiredAt)}</p>
+        </div>
+      </Link>
+    </li>
   );
 }

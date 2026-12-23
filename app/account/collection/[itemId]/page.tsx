@@ -28,7 +28,7 @@ export default async function CollectionPiecePage({ params }: { params: Promise<
 
   return (
     <div className="space-y-6">
-      <Link href="/account/collection" className="text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-700 dark:hover:text-emerald-400">&larr; My Jade Collection</Link>
+      <Link href="/account/collection" className="inline-block mb-5 text-xs text-gray-500 dark:text-gray-400 hover:text-emerald-700 dark:hover:text-emerald-400">&larr; My Jade Collection</Link>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-10">
         <div className="space-y-3">

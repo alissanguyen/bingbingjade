@@ -18,7 +18,7 @@
  */
 
 import { supabaseAdmin } from "../supabase-admin";
-import { productGalleryUrl, productThumbUrl } from "../storage";
+import { productGalleryUrl, productThumbUrl, supabaseImageUrl } from "../storage";
 import { couponDiscountLabel, getRedemptionCounts } from "../coupon-lifecycle";
 import { getStoreCreditDisplayConditions, type StoreCreditRow } from "../store-credit";
 import { collectionOwnership, type OrderStatusInput, type Ownership } from "./order-view";
@@ -349,6 +349,9 @@ export async function getCollectionPiece(customerId: string, orderItemId: string
 
 export const collectionThumb = (path: string) => productThumbUrl(path);
 export const collectionGallery = (path: string) => productGalleryUrl(path);
+/** Uncropped cover, 800 px wide, so the collection gallery keeps each photo's own shape. */
+export const collectionCover = (path: string) =>
+  supabaseImageUrl(path, { width: 800, quality: 78, format: "webp", resize: "contain" });
 
 // ── Rewards & offers ─────────────────────────────────────────────────────────
 
