@@ -29,7 +29,7 @@ export default async function SourcingSuccessPage({
             Deposit Authorized
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-gray-100">
-            {isBot ? "Request received." : "We&apos;ve received your sourcing request!"}
+            {isBot ? "Request received." : "We've received your sourcing request!"}
           </h1>
           {!isBot && (
             <p className="mt-3 text-sm text-gray-500 dark:text-gray-400 leading-relaxed">
