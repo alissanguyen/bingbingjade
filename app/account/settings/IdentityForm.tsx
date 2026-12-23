@@ -67,7 +67,7 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
             <div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Portraits</p>
               <div className="space-y-2.5">
-                {([1, 2] as const).map((row) => (
+                {([1, 2, 3] as const).map((row) => (
                   <div key={row} className="flex flex-wrap gap-2.5">
                     {PORTRAIT_AVATARS.filter((p) => p.row === row).map((p) => (
                       <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
