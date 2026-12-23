@@ -975,6 +975,34 @@ Done already: migrations 146–151 applied, Phase 1 deployed with flags off, adm
     - Vercel → Observability: latency of `/api/products/interest` and `/api/discovery`, and function duration of the lazy runs.
     - Rollback: drop the word and redeploy (§P2).
 
+## P15a. Production launch (completed 2026-12-22)
+
+Phase 2 is live in production, at **stage A** of §P15.
+
+- **Release:** `df09e04` merges `feat/customer-platform-phase2` into `main`. Its tree is identical to the validated Phase 2 head `a8632c5`.
+  - Validation: 1,361 tests (151 security), typecheck clean, `next build` 98/98.
+- **Fixes shipped first:** `578ab57` (contributor sessions refused on customer, order and store-credit admin APIs) and `7c4d8b2` (referral and coupon record kept on orders fully paid by store credit).
+  - Read-only audit: no historical order needed correcting.
+- **Migrations:** 146–154 applied. 154 lets the aggregation functions run through the API (§P17.4a).
+- **Deploy sequence:**
+  1. `df09e04` deployed with no Phase 2 features.
+  2. Smoke test passed: home, shop and filters, product pages, sign-in, every account page, Rewards and offers, analytics control, guest and signed-in checkout pages (no order placed), admin password gate.
+  3. Stage A set and production redeployed.
+- **Privacy policy:** published with effective date December 22, 2026.
+- **Production variables:**
+  - `CUSTOMER_ACCOUNTS_ENABLED=true`, `ENGAGEMENT_TRACKING_ENABLED=true`, `CUSTOMER_INVITATIONS_ENABLED=false` (unchanged).
+  - `CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications,recently_viewed,personalized`.
+  - `ENGAGEMENT_CONFIG` unset; the default thresholds (§P7) apply.
+- **Separate Preview and Production records:** `CUSTOMER_PHASE2_FEATURES` and `ENGAGEMENT_CONFIG` each have their own Preview record. Never give one record both environments: the Preview value turns on every feature with lowered thresholds.
+- **Verified after activation:**
+  - The six features are on: account menu, Saved Pieces, Recently Viewed, preferences, birthday, notifications, and the personalized home and product sections.
+  - The other four are off: no Trending or Popular sections, no badges, no Most Popular sort, no Shoppers Also Viewed, and no interest indicators.
+- **Engagement:**
+  - Genuine events are recorded (238 in the 24 h before launch), with 0 test events.
+  - The public stats tables were empty at launch.
+  - The first public aggregation is the 04:45 UTC cron after launch. Confirm an `ok` run on `/admin/engagement`.
+- **Next:** stage B (`,popular,trending,affinity`) once `/admin/engagement` shows enough real data, then stage C (`,social_proof`) once public statistics are fresh and accurate. Phase 3 has not started.
+
 ## P16. Phase 1 operational items (status 2026-12-15)
 
 | Item | Status | Class |
