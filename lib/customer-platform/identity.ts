@@ -6,7 +6,7 @@
  * dashboard, settings), never on reviews or anywhere public.
  */
 
-import { JADE_AVATARS, avatarIndexFor } from "./avatar";
+import { JADE_AVATARS, PORTRAIT_AVATARS, avatarKeyFor, type AvatarKey } from "./avatar";
 
 export const USERNAME_MIN = 3;
 export const USERNAME_MAX = 20;
@@ -50,8 +50,21 @@ export function parseAvatarColor(input: unknown): { ok: true; value: string | nu
   return { ok: false, error: "Please choose one of the colours shown." };
 }
 
-/** The avatar a customer sees: their chosen colour, else the one derived from their id. */
-export function avatarIndexForCustomer(customerId: string, avatarColor: string | null | undefined): number {
-  const chosen = avatarColor ? AVATAR_COLOR_KEYS.indexOf(avatarColor) : -1;
-  return chosen >= 0 ? chosen : avatarIndexFor(customerId);
+export const AVATAR_IMAGE_KEYS: readonly string[] = PORTRAIT_AVATARS.map((a) => a.key);
+
+export function parseAvatarImage(input: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (input === null || input === "") return { ok: true, value: null };
+  if (typeof input === "string" && AVATAR_IMAGE_KEYS.includes(input)) return { ok: true, value: input };
+  return { ok: false, error: "Please choose one of the avatars shown." };
+}
+
+/**
+ * The avatar a customer sees: their chosen portrait, else their chosen
+ * colour, else the colour derived from their id. Unknown stored keys
+ * (e.g. a removed portrait) fall through.
+ */
+export function avatarKeyForCustomer(customerId: string, avatarColor: string | null | undefined, avatarImage?: string | null): AvatarKey {
+  if (avatarImage && AVATAR_IMAGE_KEYS.includes(avatarImage)) return avatarImage;
+  if (avatarColor && AVATAR_COLOR_KEYS.includes(avatarColor)) return avatarColor;
+  return avatarKeyFor(customerId);
 }

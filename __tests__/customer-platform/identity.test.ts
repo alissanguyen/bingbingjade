@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { avatarIndexFor } from "@/lib/customer-platform/avatar";
-import { avatarIndexForCustomer, normalizeUsername, parseAvatarColor, parseUsername } from "@/lib/customer-platform/identity";
+import { avatarKeyFor } from "@/lib/customer-platform/avatar";
+import { avatarKeyForCustomer, normalizeUsername, parseAvatarColor, parseAvatarImage, parseUsername } from "@/lib/customer-platform/identity";
 
 describe("username rules (mirror customers_username_format)", () => {
   it("normalizes a leading @, case and spaces", () => {
@@ -46,11 +46,19 @@ describe("avatar colour", () => {
     expect(parseAvatarColor("red").ok).toBe(false);
   });
 
-  it("uses the chosen colour, else the id-derived one", () => {
-    expect(avatarIndexForCustomer("c-1", "jade")).toBe(0);
-    expect(avatarIndexForCustomer("c-1", "celadon")).toBe(7);
-    expect(avatarIndexForCustomer("c-1", null)).toBe(avatarIndexFor("c-1"));
-    expect(avatarIndexForCustomer("c-1", "unknown")).toBe(avatarIndexFor("c-1"));
+  it("uses the chosen portrait, else the chosen colour, else the id-derived one", () => {
+    expect(avatarKeyForCustomer("c-1", "jade", "blonde")).toBe("blonde");
+    expect(avatarKeyForCustomer("c-1", "celadon", null)).toBe("celadon");
+    expect(avatarKeyForCustomer("c-1", "celadon", "removed-portrait")).toBe("celadon");
+    expect(avatarKeyForCustomer("c-1", null, null)).toBe(avatarKeyFor("c-1"));
+    expect(avatarKeyForCustomer("c-1", "unknown", null)).toBe(avatarKeyFor("c-1"));
+  });
+
+  it("accepts only shipped portraits, or null to clear", () => {
+    expect(parseAvatarImage("curly")).toEqual({ ok: true, value: "curly" });
+    expect(parseAvatarImage(null)).toEqual({ ok: true, value: null });
+    expect(parseAvatarImage("../../etc").ok).toBe(false);
+    expect(parseAvatarImage("rose").ok).toBe(false); // a colour is not a portrait
   });
 });
 
@@ -61,6 +69,7 @@ const st = vi.hoisted(() => ({
   updates: [] as Record<string, unknown>[],
   result: { data: { username: "tam", avatar_color: "rose" }, error: null } as { data: Record<string, unknown> | null; error: { code: string } | null },
   cookies: [] as Array<[string, string]>,
+  storedImage: null as string | null,
 }));
 vi.mock("@/lib/customer-platform/api", () => ({
   NO_STORE: { "Cache-Control": "no-store" },
@@ -69,7 +78,7 @@ vi.mock("@/lib/customer-platform/api", () => ({
 }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: (k: string, v: string) => { st.cookies.push([k, v]); } }) }));
 vi.mock("@/lib/customer-platform/session", () => ({
-  setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, index: number) => { jar.set("bbj_avatar", String(index)); return index; },
+  setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, key: string) => { jar.set("bbj_avatar", key); return key; },
 }));
 vi.mock("@/lib/supabase-admin", () => ({
   supabaseAdmin: {
@@ -77,6 +86,10 @@ vi.mock("@/lib/supabase-admin", () => ({
       update: (u: Record<string, unknown>) => {
         st.updates.push(u);
         const chain = { eq: () => chain, select: () => chain, single: async () => st.result };
+        return chain;
+      },
+      select: () => {
+        const chain = { eq: () => chain, maybeSingle: async () => ({ data: { avatar_image: st.storedImage }, error: null }) };
         return chain;
       },
     }),
@@ -95,16 +108,37 @@ describe("identity endpoint", () => {
     st.updates = [];
     st.cookies = [];
     st.result = { data: { username: "tam", avatar_color: "rose" }, error: null };
+    st.storedImage = null;
+  });
+
+  it("saves a portrait and sets the cookie to it", async () => {
+    st.result = { data: { username: "tam", avatar_color: "rose", avatar_image: "pink" }, error: null };
+    const res = await patch({ avatar_image: "pink" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).avatar).toBe("pink");
+    expect(st.cookies).toEqual([["bbj_avatar", "pink"]]);
+    expect(st.updates[0]).toMatchObject({ avatar_image: "pink" });
+  });
+
+  it("rejects an unknown portrait without writing", async () => {
+    expect((await patch({ avatar_image: "someone-else.png" })).status).toBe(400);
+    expect(st.updates).toEqual([]);
+  });
+
+  it("keeps a stored portrait when only the username changes", async () => {
+    st.storedImage = "glamour";
+    const res = await patch({ username: "tam" });
+    expect((await res.json()).avatar).toBe("glamour");
   });
 
   it("saves only username and avatar_color, normalized, and updates the avatar cookie", async () => {
     const res = await patch({ username: "@Tam", avatar_color: "rose", first_name: "Hacker", customer_email: "x@y.z" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ username: "tam", avatar_color: "rose", avatar: 2 });
+    expect(await res.json()).toEqual({ username: "tam", avatar_color: "rose", avatar_image: null, avatar: "rose" });
     const { profile_updated_at, ...written } = st.updates[0];
     expect(written).toEqual({ username: "tam", avatar_color: "rose" });
     expect(typeof profile_updated_at).toBe("string");
-    expect(st.cookies).toEqual([["bbj_avatar", "2"]]);
+    expect(st.cookies).toEqual([["bbj_avatar", "rose"]]);
   });
 
   it("rejects an invalid username or colour without writing", async () => {

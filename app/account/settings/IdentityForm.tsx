@@ -1,18 +1,21 @@
 "use client";
 
+import Image from "next/image";
 import { useState } from "react";
-import { JadeAvatar } from "@/app/components/JadeAvatar";
+import { CustomerAvatar } from "@/app/components/JadeAvatar";
 import { clearGreetingCache } from "@/app/components/AccountMenu";
-import { JADE_AVATARS } from "@/lib/customer-platform/avatar";
+import { JADE_AVATARS, PORTRAIT_AVATARS, isPortraitKey } from "@/lib/customer-platform/avatar";
 import { USERNAME_MAX, normalizeUsername, parseUsername } from "@/lib/customer-platform/identity";
 
 const field =
   "w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 pl-7 pr-3 py-2 text-sm text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-emerald-500";
 const button = "rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold px-5 py-2 disabled:opacity-60";
+const optionRing = (on: boolean) =>
+  `rounded-full p-0.5 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${on ? "ring-2 ring-emerald-600 dark:ring-emerald-400" : "ring-1 ring-transparent hover:ring-gray-300 dark:hover:ring-gray-600"}`;
 
-/** Avatar colour + private @username (migration_155). */
-export function IdentityForm({ initial }: { initial: { username: string; avatarIndex: number } }) {
-  const [color, setColor] = useState(initial.avatarIndex);
+/** Avatar (colour silhouette or portrait) + private @username (migrations 155/156). */
+export function IdentityForm({ initial, portraitsAvailable }: { initial: { username: string; avatarKey: string }; portraitsAvailable: boolean }) {
+  const [choice, setChoice] = useState(initial.avatarKey);
   const [username, setUsername] = useState(initial.username);
   const [saved, setSaved] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -20,25 +23,30 @@ export function IdentityForm({ initial }: { initial: { username: string; avatarI
 
   const check = parseUsername(username);
   const localError = username.trim() && !check.ok ? check.error : null;
-  const dirty = color !== saved.avatarIndex || normalizeUsername(username) !== saved.username;
+  const dirty = choice !== saved.avatarKey || normalizeUsername(username) !== saved.username;
 
   async function save() {
     if (localError) return;
     setBusy(true);
     setMsg(null);
+    // A colour clears any portrait; a portrait keeps the colour for later.
+    const avatar = isPortraitKey(choice)
+      ? { avatar_image: choice }
+      : { avatar_color: choice, ...(portraitsAvailable ? { avatar_image: null } : {}) };
     try {
       const res = await fetch("/api/account/identity", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: normalizeUsername(username), avatar_color: JADE_AVATARS[color].key }),
+        body: JSON.stringify({ username: normalizeUsername(username), ...avatar }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; field?: string; username?: string | null; avatar?: number };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; field?: string; username?: string | null; avatar?: string };
       if (!res.ok) {
         setMsg({ kind: "err", text: data.error ?? "Something went wrong.", field: data.field });
         return;
       }
-      const next = { username: data.username ?? "", avatarIndex: data.avatar ?? color };
+      const next = { username: data.username ?? "", avatarKey: data.avatar ?? choice };
       setSaved(next);
+      setChoice(next.avatarKey);
       setUsername(next.username);
       setMsg({ kind: "ok", text: "Saved." });
       clearGreetingCache(); // navbar re-reads the new avatar cookie and @username
@@ -51,28 +59,33 @@ export function IdentityForm({ initial }: { initial: { username: string; avatarI
 
   return (
     <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-      <fieldset>
-        <legend className="text-xs text-gray-500 dark:text-gray-400 mb-3">Avatar colour</legend>
-        <div className="flex items-center gap-5 flex-wrap">
-          <JadeAvatar index={color} size={64} className="rounded-full ring-1 ring-emerald-900/10 dark:ring-emerald-200/10" />
-          <div role="radiogroup" aria-label="Avatar colour" className="flex flex-wrap gap-2.5">
-            {JADE_AVATARS.map((p, i) => (
-              <button
-                key={p.key}
-                type="button"
-                role="radio"
-                aria-checked={color === i}
-                aria-label={p.label}
-                title={p.label}
-                onClick={() => setColor(i)}
-                className={`rounded-full p-0.5 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${color === i ? "ring-2 ring-emerald-600 dark:ring-emerald-400" : "ring-1 ring-transparent hover:ring-gray-300 dark:hover:ring-gray-600"}`}
-              >
-                <span className="block w-7 h-7 rounded-full" style={{ background: `linear-gradient(${p.light}, ${p.bg})` }} />
-              </button>
-            ))}
+      <div className="flex items-start gap-5 flex-wrap">
+        <CustomerAvatar avatarKey={choice} size={72} className="ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 shrink-0" />
+        <div role="radiogroup" aria-label="Avatar" className="space-y-4 min-w-0">
+          {portraitsAvailable && (
+            <div>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Portraits</p>
+              <div className="flex flex-wrap gap-2.5">
+                {PORTRAIT_AVATARS.map((p) => (
+                  <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
+                    <Image src={p.src} alt="" width={44} height={44} sizes="44px" className="block w-11 h-11 rounded-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">{portraitsAvailable ? "Or a colour" : "Avatar colour"}</p>
+            <div className="flex flex-wrap gap-2.5">
+              {JADE_AVATARS.map((p) => (
+                <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
+                  <span className="block w-7 h-7 rounded-full" style={{ background: `linear-gradient(${p.light}, ${p.bg})` }} />
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      </fieldset>
+      </div>
 
       <div className="max-w-sm">
         <label htmlFor="profile-username" className="text-xs text-gray-500 dark:text-gray-400">Username (optional)</label>

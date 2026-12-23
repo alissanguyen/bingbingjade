@@ -2,7 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { JadeAvatar } from "@/app/components/JadeAvatar";
+import { CustomerAvatar } from "@/app/components/JadeAvatar";
 import { getCustomerIdentity } from "@/lib/customer-platform/identity-server";
 import { PROFILE_PROMPT_DISMISSED_COOKIE } from "@/lib/customer-platform/profile-prompt";
 import { ProfilePrompt } from "./ProfilePrompt";
@@ -39,7 +39,7 @@ export default async function AccountDashboard({ searchParams }: { searchParams:
     <div className="space-y-6">
       <header className="flex items-center gap-4 sm:gap-5">
         <Link href="/account/settings" aria-label="Change avatar" title="Change avatar" className="shrink-0 rounded-full">
-        <JadeAvatar index={identity.avatarIndex} size={64} className="rounded-full ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
+        <CustomerAvatar avatarKey={identity.avatarKey} size={64} className="ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
         </Link>
         <div className="min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-2">My Account</p>

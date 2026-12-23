@@ -7,7 +7,7 @@
  * session and device.
  *
  * The navbar cannot see the customer id (the session cookie is httpOnly), so
- * the server also writes the derived index into a display-only cookie
+ * the server also writes the avatar key into a display-only cookie
  * (CUSTOMER_AVATAR_COOKIE). Like bbj_signed_in it is a hint for what to draw,
  * never used for authorization.
  */
@@ -52,9 +52,54 @@ export function avatarIndexFor(customerId: string): number {
   return fnv1a(`bbj-avatar:v1:${customerId.trim().toLowerCase()}`) % AVATAR_COUNT;
 }
 
-/** Parse the display cookie's value; null for anything that isn't a valid index. */
-export function parseAvatarIndex(value: string | null | undefined): number | null {
-  if (!value || !/^\d{1,2}$/.test(value)) return null;
-  const n = Number(value);
-  return n >= 0 && n < AVATAR_COUNT ? n : null;
+/**
+ * Illustrated portraits a customer can choose (public/avatars/<key>.webp,
+ * 256px, cropped round the face). Never assigned automatically.
+ */
+export type PortraitAvatar = { key: string; label: string; src: string };
+
+export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
+  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp" },
+  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp" },
+  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp" },
+  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp" },
+  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp" },
+  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp" },
+];
+
+/**
+ * An avatar is named by a stable key: a colour key (silhouette) or a
+ * portrait key. The display cookie carries the key, so adding or reordering
+ * avatars never repoints anyone's.
+ */
+export type AvatarKey = string;
+
+export type ResolvedAvatar = { kind: "color"; index: number; palette: JadeAvatarPalette } | { kind: "portrait"; portrait: PortraitAvatar };
+
+export function isColorKey(key: string): boolean {
+  return JADE_AVATARS.some((a) => a.key === key);
+}
+
+export function isPortraitKey(key: string): boolean {
+  return PORTRAIT_AVATARS.some((a) => a.key === key);
+}
+
+/** The id-derived colour key (the default when nothing was chosen). */
+export function avatarKeyFor(customerId: string): AvatarKey {
+  return JADE_AVATARS[avatarIndexFor(customerId)].key;
+}
+
+/** Resolve a key; anything unknown draws the first colour rather than nothing. */
+export function resolveAvatar(key: AvatarKey | null | undefined): ResolvedAvatar {
+  const portrait = key ? PORTRAIT_AVATARS.find((a) => a.key === key) : undefined;
+  if (portrait) return { kind: "portrait", portrait };
+  const i = key ? JADE_AVATARS.findIndex((a) => a.key === key) : -1;
+  const index = i >= 0 ? i : 0;
+  return { kind: "color", index, palette: JADE_AVATARS[index] };
+}
+
+/** Parse the display cookie's value; null for anything that isn't a known key. */
+export function parseAvatarKey(value: string | null | undefined): AvatarKey | null {
+  if (!value || !/^[a-z0-9-]{1,40}$/.test(value)) return null;
+  return isColorKey(value) || isPortraitKey(value) ? value : null;
 }

@@ -114,15 +114,15 @@ export async function createCustomerSession(params: {
   const maxAge = Math.floor(SESSION_TTL_MS / 1000);
   jar.set(CUSTOMER_SESSION_COOKIE, token, cookieOptions(maxAge));
   jar.set(CUSTOMER_HINT_COOKIE, "1", { ...cookieOptions(maxAge), httpOnly: false });
-  setCustomerAvatarCookie(jar, (await getCustomerIdentity(params.customerId)).avatarIndex, maxAge);
+  setCustomerAvatarCookie(jar, (await getCustomerIdentity(params.customerId)).avatarKey, maxAge);
 }
 
 type CookieJar = Awaited<ReturnType<typeof cookies>>;
 
-/** Display-only: which default avatar the navbar draws (chosen colour or id-derived; never authorization). */
-export function setCustomerAvatarCookie(jar: CookieJar, index: number, maxAgeSeconds = Math.floor(SESSION_TTL_MS / 1000)): number {
-  jar.set(CUSTOMER_AVATAR_COOKIE, String(index), { ...cookieOptions(maxAgeSeconds), httpOnly: false });
-  return index;
+/** Display-only: which avatar the navbar draws (an avatar key; never authorization). */
+export function setCustomerAvatarCookie(jar: CookieJar, key: string, maxAgeSeconds = Math.floor(SESSION_TTL_MS / 1000)): string {
+  jar.set(CUSTOMER_AVATAR_COOKIE, key, { ...cookieOptions(maxAgeSeconds), httpOnly: false });
+  return key;
 }
 
 /** "Safari on iPhone"-level summary — never the raw header. */

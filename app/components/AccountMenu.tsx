@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { CUSTOMER_AVATAR_COOKIE, parseAvatarIndex } from "@/lib/customer-platform/avatar";
-import { JadeAvatar } from "./JadeAvatar";
+import { CUSTOMER_AVATAR_COOKIE, parseAvatarKey } from "@/lib/customer-platform/avatar";
+import { CustomerAvatar } from "./JadeAvatar";
 
 /**
  * Reads the non-httpOnly display hints set at sign-in: bbj_signed_in (which
@@ -31,8 +31,8 @@ function subscribe(onChange: () => void) {
   };
 }
 const readHint = () => /(?:^|;\s*)bbj_signed_in=1(?:;|$)/.test(document.cookie);
-const avatarRe = new RegExp(`(?:^|;\\s*)${CUSTOMER_AVATAR_COOKIE}=(\\d{1,2})(?:;|$)`);
-const readAvatar = () => parseAvatarIndex(document.cookie.match(avatarRe)?.[1]);
+const avatarRe = new RegExp(`(?:^|;\\s*)${CUSTOMER_AVATAR_COOKIE}=([a-z0-9-]{1,40})(?:;|$)`);
+const readAvatar = () => parseAvatarKey(document.cookie.match(avatarRe)?.[1]);
 
 export function useSignedInHint(): boolean {
   // Server render and hydration see "signed out"; the client then reads the cookie.
@@ -51,8 +51,16 @@ let greetingRequest: Promise<void> | null = null;
 function readGreetingRaw(): string | null {
   try { return sessionStorage.getItem(GREETING_KEY); } catch { return null; }
 }
-function ensureGreeting() {
-  if (greetingRequest || readGreetingRaw()) return;
+let avatarRefetched = false;
+/** needAvatar: the avatar cookie is missing or stale, so fetch even if the greeting is cached (once per page). */
+function ensureGreeting(needAvatar: boolean) {
+  if (greetingRequest) return;
+  if (needAvatar) {
+    if (avatarRefetched) return;
+    avatarRefetched = true;
+  } else if (readGreetingRaw()) {
+    return;
+  }
   greetingRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
     .then(async (res) => {
       if (!res.ok) return;
@@ -69,12 +77,12 @@ export function clearGreetingCache() {
   notifyAuthChange();
 }
 
-export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null; greeting: Greeting | null } {
+export function useCustomerAvatar(): { signedIn: boolean; avatar: string | null; greeting: Greeting | null } {
   const signedIn = useSignedInHint();
   const avatar = useSyncExternalStore(subscribe, readAvatar, () => null);
   const raw = useSyncExternalStore(subscribe, readGreetingRaw, () => null);
   useEffect(() => {
-    if (signedIn && (avatar === null || raw === null)) ensureGreeting();
+    if (signedIn && (avatar === null || raw === null)) ensureGreeting(avatar === null);
   }, [signedIn, avatar, raw]);
   let greeting: Greeting | null = null;
   if (raw) { try { greeting = JSON.parse(raw) as Greeting; } catch { greeting = null; } }
@@ -82,11 +90,11 @@ export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null;
 }
 
 /** The signed-in mark: the customer's default avatar, or a neutral jade ring while it loads. */
-export function SignedInAvatar({ avatar, size = 26 }: { avatar: number | null; size?: number }) {
+export function SignedInAvatar({ avatar, size = 26 }: { avatar: string | null; size?: number }) {
   if (avatar === null) {
     return <span aria-hidden="true" style={{ width: size, height: size }} className="inline-block rounded-full bg-emerald-50 dark:bg-emerald-950 ring-2 ring-emerald-200 dark:ring-emerald-800" />;
   }
-  return <JadeAvatar index={avatar} size={size} className="rounded-full" />;
+  return <CustomerAvatar avatarKey={avatar} size={size} />;
 }
 
 async function signOut() {

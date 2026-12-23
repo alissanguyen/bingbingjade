@@ -1,7 +1,8 @@
 "use client";
 
 import { useId } from "react";
-import { JADE_AVATARS } from "@/lib/customer-platform/avatar";
+import Image from "next/image";
+import { JADE_AVATARS, resolveAvatar } from "@/lib/customer-platform/avatar";
 
 /**
  * Default customer avatar: a plain person silhouette on a muted jade-toned
@@ -39,4 +40,25 @@ export function JadeAvatar({ index, size = 28, className = "", title }: { index:
       </g>
     </svg>
   );
+}
+
+/**
+ * Any customer avatar by key: a chosen portrait (round-cropped image) or a
+ * colour silhouette. Unknown keys draw the first colour rather than nothing.
+ */
+export function CustomerAvatar({ avatarKey, size = 28, className = "" }: { avatarKey: string | null | undefined; size?: number; className?: string }) {
+  const a = resolveAvatar(avatarKey);
+  if (a.kind === "portrait") {
+    return (
+      <Image
+        src={a.portrait.src}
+        alt=""
+        width={size}
+        height={size}
+        sizes={`${size}px`}
+        className={`rounded-full object-cover ${className}`}
+      />
+    );
+  }
+  return <JadeAvatar index={a.index} size={size} className={`rounded-full ${className}`} />;
 }

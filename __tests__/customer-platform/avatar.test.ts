@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { AVATAR_COUNT, JADE_AVATARS, avatarIndexFor, parseAvatarIndex } from "@/lib/customer-platform/avatar";
+import { AVATAR_COUNT, JADE_AVATARS, PORTRAIT_AVATARS, avatarIndexFor, avatarKeyFor, parseAvatarKey, resolveAvatar } from "@/lib/customer-platform/avatar";
+import { existsSync } from "fs";
 
 describe("default avatars", () => {
   it("offers eight palettes", () => {
@@ -30,15 +31,30 @@ describe("default avatars", () => {
     for (const c of counts) expect(c).toBeGreaterThan(350); // ~500 each; no avatar starved
   });
 
-  it("parses only valid cookie values", () => {
-    expect(parseAvatarIndex("0")).toBe(0);
-    expect(parseAvatarIndex("7")).toBe(7);
-    for (const bad of ["8", "-1", "", "x", "1.5", "07a", undefined, null]) expect(parseAvatarIndex(bad as string)).toBeNull();
+  it("parses only known avatar keys from the cookie", () => {
+    expect(parseAvatarKey("jade")).toBe("jade");
+    expect(parseAvatarKey("blonde")).toBe("blonde");
+    for (const bad of ["0", "7", "", "Jade", "unknown", "../x", "a".repeat(41), undefined, null]) expect(parseAvatarKey(bad as string)).toBeNull();
+  });
+
+  it("ships every portrait it offers", () => {
+    expect(PORTRAIT_AVATARS.length).toBeGreaterThan(0);
+    for (const p of PORTRAIT_AVATARS) expect(existsSync(`public${p.src}`), p.src).toBe(true);
+    const keys = [...JADE_AVATARS, ...PORTRAIT_AVATARS].map((a) => a.key);
+    expect(new Set(keys).size).toBe(keys.length); // colour and portrait keys never collide
+  });
+
+  it("resolves keys, falling back to a colour for anything unknown", () => {
+    expect(resolveAvatar("blonde")).toMatchObject({ kind: "portrait", portrait: { key: "blonde" } });
+    expect(resolveAvatar("rose")).toMatchObject({ kind: "color", index: 2 });
+    expect(resolveAvatar("gone")).toMatchObject({ kind: "color", index: 0 });
+    expect(resolveAvatar(null)).toMatchObject({ kind: "color", index: 0 });
+    expect(avatarKeyFor("c-1")).toBe(JADE_AVATARS[avatarIndexFor("c-1")].key);
   });
 });
 
 // ── GET /api/customer-auth/avatar: backfills the display cookie for old sessions ──
-const state = vi.hoisted(() => ({ enabled: true, session: null as null | { customer: { id: string; first_name: string | null; customer_name: string } }, set: [] as Array<[string, string]>, username: null as string | null, color: null as string | null }));
+const state = vi.hoisted(() => ({ enabled: true, session: null as null | { customer: { id: string; first_name: string | null; customer_name: string } }, set: [] as Array<[string, string]>, username: null as string | null, color: null as string | null, image: null as string | null }));
 vi.mock("@/lib/customer-platform/flags", () => ({ customerAccountsEnabled: () => state.enabled }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: (k: string, v: string) => { state.set.push([k, v]); } }) }));
 vi.mock("@/lib/customer-platform/session", async () => {
@@ -46,28 +62,28 @@ vi.mock("@/lib/customer-platform/session", async () => {
   return {
     getCustomerSession: async () => state.session,
     customerGreetingName: (c: { first_name: string | null; customer_name: string }) => c.first_name ?? (c.customer_name.split(" ")[0] || null),
-    setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, n: number) => { jar.set(CUSTOMER_AVATAR_COOKIE, String(n)); return n; },
+    setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, key: string) => { jar.set(CUSTOMER_AVATAR_COOKIE, key); return key; },
   };
 });
 vi.mock("@/lib/customer-platform/identity-server", async () => {
-  const { avatarIndexForCustomer } = await import("@/lib/customer-platform/identity");
+  const { avatarKeyForCustomer } = await import("@/lib/customer-platform/identity");
   return {
-    getCustomerIdentity: async (id: string) => ({ available: true, username: state.username, avatarColor: state.color, avatarIndex: avatarIndexForCustomer(id, state.color) }),
+    getCustomerIdentity: async (id: string) => ({ available: true, portraitsAvailable: true, username: state.username, avatarColor: state.color, avatarImage: state.image, avatarKey: avatarKeyForCustomer(id, state.color, state.image) }),
   };
 });
 
 import { GET } from "@/app/api/customer-auth/avatar/route";
 
 describe("avatar endpoint", () => {
-  beforeEach(() => { state.enabled = true; state.session = null; state.set = []; state.username = null; state.color = null; });
+  beforeEach(() => { state.enabled = true; state.session = null; state.set = []; state.username = null; state.color = null; state.image = null; });
 
   it("returns the greeting name and sets the avatar cookie from the verified session", async () => {
     state.session = { customer: { id: "c-42", first_name: "Tam", customer_name: "Tam Nguyen" } };
     const res = await GET();
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toEqual({ signedIn: true, avatar: avatarIndexFor("c-42"), name: "Tam", username: null });
-    expect(state.set).toEqual([["bbj_avatar", String(avatarIndexFor("c-42"))]]);
+    expect(body).toEqual({ signedIn: true, avatar: avatarKeyFor("c-42"), name: "Tam", username: null });
+    expect(state.set).toEqual([["bbj_avatar", avatarKeyFor("c-42")]]);
     expect(res.headers.get("cache-control")).toContain("no-store");
   });
 
@@ -81,8 +97,15 @@ describe("avatar endpoint", () => {
     state.username = "tam";
     state.color = "lavender";
     const body = await (await GET()).json();
-    expect(body).toMatchObject({ avatar: 4, username: "tam" });
-    expect(state.set).toEqual([["bbj_avatar", "4"]]);
+    expect(body).toMatchObject({ avatar: "lavender", username: "tam" });
+    expect(state.set).toEqual([["bbj_avatar", "lavender"]]);
+  });
+
+  it("a chosen portrait wins over the colour", async () => {
+    state.session = { customer: { id: "c-42", first_name: null, customer_name: "" } };
+    state.color = "lavender";
+    state.image = "redhair";
+    expect((await (await GET()).json()).avatar).toBe("redhair");
   });
 
   it("does nothing without a session", async () => {

@@ -30,7 +30,7 @@ export default async function SettingsPage() {
       {identity.available && (
         <Card>
           <CardTitle>Avatar &amp; username</CardTitle>
-          <IdentityForm initial={{ username: identity.username ?? "", avatarIndex: identity.avatarIndex }} />
+          <IdentityForm initial={{ username: identity.username ?? "", avatarKey: identity.avatarKey }} portraitsAvailable={identity.portraitsAvailable} />
         </Card>
       )}
 

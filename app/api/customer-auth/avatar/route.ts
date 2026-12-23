@@ -21,9 +21,9 @@ export async function GET() {
   const session = await getCustomerSession();
   if (!session) return NextResponse.json({ signedIn: false }, { status: 401, headers: NO_STORE });
   const identity = await getCustomerIdentity(session.customer.id);
-  const index = setCustomerAvatarCookie(await cookies(), identity.avatarIndex);
+  const avatar = setCustomerAvatarCookie(await cookies(), identity.avatarKey);
   return NextResponse.json(
-    { signedIn: true, avatar: index, name: customerGreetingName(session.customer), username: identity.username },
+    { signedIn: true, avatar, name: customerGreetingName(session.customer), username: identity.username },
     { headers: NO_STORE },
   );
 }
