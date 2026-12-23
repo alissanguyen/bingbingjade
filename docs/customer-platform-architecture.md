@@ -1220,3 +1220,15 @@ Local `next dev` with `SHARED_DB_TEST_GUARD=on` (Preview rules: only designated 
 
 Not yet verified: the first-activation wording with a real new account, sign-out clearing `bbj_avatar` in a browser, light/dark and mobile on a real phone, and a Preview or production deployment. Test account `d5b9aab7…` keeps `@tam.test` and the rose colour.
 
+### P18.6 Portrait avatars (migration 156)
+
+- Six illustrated portraits a customer can choose (`PORTRAIT_AVATARS` in `lib/customer-platform/avatar.ts`): `public/avatars/<key>.webp` (256px, cropped round the face, 8–14 KB) for every avatar spot, and `public/avatars/full/<key>.webp` (512px, uncropped, 20–28 KB) for the large preview in Account Settings. Made from the owner's 1254px PNG originals, which are not in the repository. Portraits are never assigned automatically.
+- `customers.avatar_image` (migration_156): portrait key, NULL = colour avatar. The check allows any short lowercase key so adding a portrait needs only the image files and one line of code; the API accepts only shipped keys, and an unknown stored key falls back to the colour.
+- Precedence: chosen portrait, else chosen colour, else id-derived colour. Choosing a colour in settings clears the portrait; choosing a portrait keeps the stored colour.
+- Avatars are named by a stable key (colour or portrait) everywhere, including `bbj_avatar`. The navbar refetches when that cookie is missing or holds an unknown value, even if the greeting is cached.
+- `getCustomerIdentity()` degrades by migration: without 156 it reads username and colour and hides the portraits; without 155 it hides the whole card.
+
+**Migration 156 was applied in production on 2026-12-22** (owner). It changed no existing row.
+
+Verified the same day (local, Preview rules, test account `d5b9aab7…`): portrait choices appear only after the migration; choosing and saving "Red hair" from the settings UI stored `avatar_image = redhair` and switched the navbar immediately; after a full reload the portrait showed in the navbar, the menu and the dashboard; the full portrait preview shows on desktop (right of the choices) and phone width (below them). Sent directly to the endpoint: an unknown key (`../../secret`) was refused; choosing a colour cleared the portrait; choosing the portrait again kept the colour; a username-only save kept the portrait. Test account left with `@tam.test`, colour `lavender`, portrait `redhair`; it is the only customer with a portrait.
+

@@ -39,7 +39,7 @@ describe("default avatars", () => {
 
   it("ships every portrait it offers", () => {
     expect(PORTRAIT_AVATARS.length).toBeGreaterThan(0);
-    for (const p of PORTRAIT_AVATARS) expect(existsSync(`public${p.src}`), p.src).toBe(true);
+    for (const p of PORTRAIT_AVATARS) for (const f of [p.src, p.full]) expect(existsSync(`public${f}`), f).toBe(true);
     const keys = [...JADE_AVATARS, ...PORTRAIT_AVATARS].map((a) => a.key);
     expect(new Set(keys).size).toBe(keys.length); // colour and portrait keys never collide
   });

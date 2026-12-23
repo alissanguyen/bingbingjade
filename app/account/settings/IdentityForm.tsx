@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useState } from "react";
 import { CustomerAvatar } from "@/app/components/JadeAvatar";
 import { clearGreetingCache } from "@/app/components/AccountMenu";
-import { JADE_AVATARS, PORTRAIT_AVATARS, isPortraitKey } from "@/lib/customer-platform/avatar";
+import { JADE_AVATARS, PORTRAIT_AVATARS, isPortraitKey, resolveAvatar } from "@/lib/customer-platform/avatar";
 import { USERNAME_MAX, normalizeUsername, parseUsername } from "@/lib/customer-platform/identity";
 
 const field =
@@ -59,6 +59,7 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
 
   return (
     <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-6 items-start">
       <div className="flex items-start gap-5 flex-wrap">
         <CustomerAvatar avatarKey={choice} size={72} className="ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 shrink-0" />
         <div role="radiogroup" aria-label="Avatar" className="space-y-4 min-w-0">
@@ -85,6 +86,8 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
             </div>
           </div>
         </div>
+      </div>
+      <FullPreview avatarKey={choice} />
       </div>
 
       <div className="max-w-sm">
@@ -117,5 +120,26 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
         )}
       </div>
     </form>
+  );
+}
+
+/** The chosen portrait uncropped, or the colour avatar large, so the choice is easy to judge. */
+function FullPreview({ avatarKey }: { avatarKey: string }) {
+  const a = resolveAvatar(avatarKey);
+  return (
+    <figure className="w-48 sm:w-56 mx-auto md:mx-0">
+      <div className="aspect-square rounded-2xl overflow-hidden ring-1 ring-gray-100 dark:ring-gray-800 bg-gray-50 dark:bg-gray-900">
+        {a.kind === "portrait" ? (
+          <Image key={a.portrait.key} src={a.portrait.full} alt={a.portrait.label} width={224} height={224} sizes="224px" className="w-full h-full object-cover" />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center" style={{ background: `linear-gradient(${a.palette.light}22, ${a.palette.bg}33)` }}>
+            <CustomerAvatar avatarKey={avatarKey} size={150} />
+          </div>
+        )}
+      </div>
+      <figcaption className="mt-2 text-center text-xs text-gray-500 dark:text-gray-400">
+        {a.kind === "portrait" ? a.portrait.label : a.palette.label}
+      </figcaption>
+    </figure>
   );
 }

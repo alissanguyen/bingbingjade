@@ -54,17 +54,19 @@ export function avatarIndexFor(customerId: string): number {
 
 /**
  * Illustrated portraits a customer can choose (public/avatars/<key>.webp,
- * 256px, cropped round the face). Never assigned automatically.
+ * 256px, cropped round the face; public/avatars/full/<key>.webp, 512px,
+ * uncropped). Never assigned automatically.
  */
-export type PortraitAvatar = { key: string; label: string; src: string };
+/** src: 256px round-cropped (avatars); full: 512px uncropped (settings preview). */
+export type PortraitAvatar = { key: string; label: string; src: string; full: string };
 
 export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
-  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp" },
-  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp" },
-  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp" },
-  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp" },
-  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp" },
-  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp" },
+  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp", full: "/avatars/full/blonde.webp" },
+  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp", full: "/avatars/full/brunette.webp" },
+  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp", full: "/avatars/full/pink.webp" },
+  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp" },
+  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp" },
+  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp" },
 ];
 
 /**
