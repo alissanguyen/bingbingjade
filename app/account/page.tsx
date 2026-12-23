@@ -3,7 +3,7 @@ import Image from "next/image";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { JadeAvatar } from "@/app/components/JadeAvatar";
-import { avatarIndexFor } from "@/lib/customer-platform/avatar";
+import { getCustomerIdentity } from "@/lib/customer-platform/identity-server";
 import { PROFILE_PROMPT_DISMISSED_COOKIE } from "@/lib/customer-platform/profile-prompt";
 import { ProfilePrompt } from "./ProfilePrompt";
 import { customerGreetingName, requireCustomer } from "@/lib/customer-platform/session";
@@ -19,30 +19,34 @@ export default async function AccountDashboard({ searchParams }: { searchParams:
   const c = session.customer;
   const { welcome } = await searchParams;
 
-  const [orders, rewards, offers, collection, clientRow] = await Promise.all([
+  const [orders, rewards, offers, collection, clientRow, identity] = await Promise.all([
     listCustomerOrders(c.id, 1, 3),
     getCustomerRewards({ id: c.id, email: c.email }),
     getCustomerCoupons({ id: c.id, email: c.email }),
     getCustomerCollection(c.id),
     supabaseAdmin.from("customers").select("first_paid_order_at").eq("id", c.id).maybeSingle(),
+    getCustomerIdentity(c.id),
   ]);
 
   const name = customerGreetingName(c);
   const activeCredits = rewards.storeCredits.filter((s) => s.status === "active");
   const activeCreditCents = activeCredits.reduce((s, x) => s + x.remainingCents, 0);
   const activeOffers = offers.coupons.filter((x) => x.status === "active").length + (offers.welcome?.status === "active" ? 1 : 0);
-  const profileIncomplete = !c.first_name && !c.last_name;
+  const profileIncomplete = !c.first_name && !c.last_name && !identity.username;
   const promptDismissed = (await cookies()).get(PROFILE_PROMPT_DISMISSED_COOKIE)?.value === "1";
 
   return (
     <div className="space-y-6">
       <header className="flex items-center gap-4 sm:gap-5">
-        <JadeAvatar index={avatarIndexFor(c.id)} size={64} className="shrink-0 rounded-full ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
+        <Link href="/account/settings" aria-label="Change avatar" title="Change avatar" className="shrink-0 rounded-full">
+        <JadeAvatar index={identity.avatarIndex} size={64} className="rounded-full ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
+        </Link>
         <div className="min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-2">My Account</p>
           <h1 className="text-3xl sm:text-4xl font-light tracking-tight text-gray-900 dark:text-gray-100">
             {name ? `Welcome back, ${name}` : "Welcome back"} <span className="text-emerald-600 dark:text-emerald-400">♡</span>
           </h1>
+          {identity.username && <p className="mt-1 text-sm text-emerald-700 dark:text-emerald-400">@{identity.username}</p>}
           <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
             Member since {fmtDate(c.account_activated_at)}
             {clientRow.data?.first_paid_order_at ? ` · Client since ${fmtDate(clientRow.data.first_paid_order_at)}` : ""}

@@ -44,7 +44,7 @@ export function useSignedInHint(): boolean {
 // sessionStorage. Read-only on the server. Saving the profile clears the
 // cache (clearGreetingCache) so a new name shows at once.
 const GREETING_KEY = "bbj_greeting";
-type Greeting = { name: string | null };
+type Greeting = { name: string | null; username?: string | null };
 let greetingRequest: Promise<void> | null = null;
 
 // The raw JSON string is the useSyncExternalStore snapshot (strings compare by value).
@@ -56,8 +56,8 @@ function ensureGreeting() {
   greetingRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
     .then(async (res) => {
       if (!res.ok) return;
-      const data = (await res.json()) as { name?: string | null };
-      try { sessionStorage.setItem(GREETING_KEY, JSON.stringify({ name: data.name ?? null } satisfies Greeting)); } catch { /* private mode */ }
+      const data = (await res.json()) as { name?: string | null; username?: string | null };
+      try { sessionStorage.setItem(GREETING_KEY, JSON.stringify({ name: data.name ?? null, username: data.username ?? null } satisfies Greeting)); } catch { /* private mode */ }
     })
     .catch(() => undefined)
     .finally(() => { greetingRequest = null; notifyAuthChange(); });
@@ -162,6 +162,7 @@ export function AccountMenuDesktop() {
               <p className={`text-sm font-medium text-gray-900 dark:text-gray-100 truncate ${greeting ? "" : "invisible"}`}>
                 {greeting?.name ? `Hi ${greeting.name},` : "Hi there,"}
               </p>
+              {greeting?.username && <p className="text-xs text-emerald-700 dark:text-emerald-400 truncate">@{greeting.username}</p>}
               <p className="text-xs text-gray-500 dark:text-gray-400">Glad you&rsquo;re back <span className="text-emerald-600 dark:text-emerald-400">♡</span></p>
             </div>
           </div>

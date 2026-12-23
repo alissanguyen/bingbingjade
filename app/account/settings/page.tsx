@@ -5,6 +5,8 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { Card, CardTitle, PageHeader, fmtDate } from "../ui";
 import { SignOutButton } from "../SignOutButton";
 import { ProfileForm, RequestForms, NewsletterToggle, BrowsingStatsToggle } from "./SettingsClient";
+import { IdentityForm } from "./IdentityForm";
+import { getCustomerIdentity } from "@/lib/customer-platform/identity-server";
 
 export const metadata: Metadata = { title: "Account Settings" };
 
@@ -12,9 +14,10 @@ export default async function SettingsPage() {
   const session = await requireCustomer("/account/settings");
   const c = session.customer;
 
-  const [{ data: openRequests }, { data: subscriber }] = await Promise.all([
+  const [{ data: openRequests }, { data: subscriber }, identity] = await Promise.all([
     supabaseAdmin.from("customer_account_requests").select("request_type, created_at").eq("customer_id", c.id).eq("status", "open"),
     supabaseAdmin.from("email_subscribers").select("unsubscribed_at").eq("email", c.email).maybeSingle(),
+    getCustomerIdentity(c.id),
   ]);
   const open = Object.fromEntries((openRequests ?? []).map((r) => [r.request_type as string, r.created_at as string]));
   const newsletter = subscriber ? (subscriber.unsubscribed_at ? "unsubscribed" : "subscribed") : "none";
@@ -22,6 +25,14 @@ export default async function SettingsPage() {
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="My Account" title="Account Settings" />
+
+      {/* Hidden until migration_155 adds the columns. */}
+      {identity.available && (
+        <Card>
+          <CardTitle>Avatar &amp; username</CardTitle>
+          <IdentityForm initial={{ username: identity.username ?? "", avatarIndex: identity.avatarIndex }} />
+        </Card>
+      )}
 
       <Card>
         <CardTitle>Profile</CardTitle>
