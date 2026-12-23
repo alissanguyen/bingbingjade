@@ -1234,3 +1234,28 @@ Not yet verified: the first-activation wording with a real new account, sign-out
 
 Verified the same day (local, Preview rules, test account `d5b9aab7…`): portrait choices appear only after the migration; choosing and saving "Red hair" from the settings UI stored `avatar_image = redhair` and switched the navbar immediately; after a full reload the portrait showed in the navbar, the menu and the dashboard; the full portrait preview shows on desktop (right of the choices) and phone width (below them). Sent directly to the endpoint: an unknown key (`../../secret`) was refused; choosing a colour cleared the portrait; choosing the portrait again kept the colour; a username-only save kept the portrait. Test account left with `@tam.test`, colour `lavender`, portrait `redhair`; it is the only customer with a portrait.
 
+
+## P19. Birthday reward protection (Phase 2.1, migration 158)
+
+**What it is.** An automatic, once-a-year birthday coupon: **$20 off, no minimum, single use, valid 30 days**, issued 7 days before the birthday by the existing daily coupon job (`/api/cron/send-scheduled-coupons`, no new cron). It appears in Rewards & Offers; it is emailed only if the customer opted in to *Birthday surprises*. Off until both `birthday` and `birthday_rewards` are in `CUSTOMER_PHASE2_FEATURES`.
+
+**Rules** (`lib/customer-platform/birthday-rewards.ts`, enforced again in SQL):
+
+| Rule | Detail |
+|---|---|
+| Timezone | America/Los_Angeles calendar days throughout |
+| Correction window | 24 h from the **first** save (`birthday_first_provided_at`); edits never extend it |
+| Lock | after the window, or immediately once any birthday reward exists; customers can never remove a birthday; only an admin can change a locked one |
+| 10-day notice | the birthday as it stands (`birthday_updated_at`) must be saved ≥ 10 calendar days before the occurrence; exactly 10 qualifies; a correction restarts the count; no account-age rule |
+| Once per year | `customer_birthday_rewards`: UNIQUE (customer_id, reward_year) and UNIQUE (email_hash, reward_year); kept whatever happens to the coupon; reward year = the occurrence's year (a Jan 3 birthday issued Dec 27 is next year's) |
+| Leap day | Feb 29 is celebrated Feb 28 in non-leap years (notice and issuance follow that date) |
+| Grandfathered | a birthday with no registration date (pre-tracking) is exempt from the 10-day rule and locked |
+| Admin | correct / lock / suspend / restore / waive the 10-day rule for one year / issue now — all with a reason, audited with the admin session, previous and new values |
+
+**Atomicity.** `customer_save_birthday`, `admin_birthday_action` and `issue_birthday_reward` each take a row lock on the customer's settings. Issuance re-checks the birthday snapshot the app judged (`stale` if it changed), suspension, account status and both uniqueness keys, then inserts the coupon and the ledger row in one transaction. Retries and concurrent runs return `exists` (tested with 8 parallel calls locally: 1 issued). Emails go through `sendCouponEmail` (send lock; never changes `ends_at`); a failed email is retried on the next run until the birthday. Birthday coupons get no 30/60-day reminders.
+
+**Identity.** `email_hash` = sha256 of the trimmed, lower-cased email at issuance; the ledger holds no raw email. An email change, or deleting and recreating an account with the same email, does not reopen that year. Shared addresses, households and payment methods are not considered.
+
+**Retention.** The retention job deletes ledger rows for reward years more than two years back; deleting a customer or coupon keeps the ledger row (FKs `ON DELETE SET NULL`).
+
+**Tests.** `__tests__/customer-platform/birthday-rewards.test.ts` (rules, routes, migration shape) and `supabase/tests/migration_158_test.sql` (run against a local database only).

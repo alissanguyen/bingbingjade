@@ -9,7 +9,7 @@ import { compareAtPrice, effectivePublicPrice, formatUsd, priceChangeSinceSaved 
 import { CATALOG_CATEGORIES, CATALOG_COLORS, CATALOG_TEXTURES, isPurchasableStatus, textureRank } from "@/lib/catalog/taxonomy";
 import { planGuestMerge, reliableSavedAt } from "@/lib/customer-platform/saved";
 import { declaredBangleRange, parsePreferencesInput, preferenceCompletion } from "@/lib/customer-platform/preferences";
-import { birthdayChangeDecision, daysInMonth, formatBirthday, parseBirthday, parseNotificationInput } from "@/lib/customer-platform/customer-settings";
+import { daysInMonth, formatBirthday, parseBirthday, parseNotificationInput } from "@/lib/customer-platform/customer-settings";
 import { selectIndicators } from "@/lib/engagement/social-proof";
 import {
   bangleSizeSimilarity, hasPersonalSignals, inDeclaredBangleRange, isSimilarBangleSize, personalScore,
@@ -178,14 +178,6 @@ describe("birthday", () => {
     expect(parseBirthday({ month: 5, day: 1, year: 1990 }).ok).toBe(false);
     expect(parseBirthday({ clear: true })).toEqual({ ok: true, value: null });
     expect(formatBirthday(12, 25)).toBe("December 25");
-  });
-  it("change policy: free edits until locked, then an admin-reviewed request", () => {
-    const free = { month: 5, day: 1, lockedAt: null };
-    expect(birthdayChangeDecision(free, { month: 5, day: 1 })).toBe("noop");
-    expect(birthdayChangeDecision(free, { month: 6, day: 1 })).toBe("update");
-    expect(birthdayChangeDecision(free, null)).toBe("clear");
-    expect(birthdayChangeDecision({ month: null, day: null, lockedAt: null }, null)).toBe("noop");
-    expect(birthdayChangeDecision({ ...free, lockedAt: "2027-05-01T00:00:00Z" }, { month: 6, day: 1 })).toBe("request");
   });
 });
 

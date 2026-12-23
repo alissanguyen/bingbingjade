@@ -59,5 +59,13 @@ export async function GET(req: NextRequest) {
   result.aggregation_runs_deleted = runErr ? `error:${runErr.code}` : runCount ?? 0;
 
   console.log("[cron/customer-data-retention]", JSON.stringify(result));
+  // Birthday reward ledger (Phase 2.1): only recent years matter for the
+  // once-per-year rule, so rows for reward years more than two years back go.
+  // Missing table (migration_158 not applied) is reported, not fatal.
+  const oldestKeptYear = new Date().getUTCFullYear() - 2;
+  const { count: bdCount, error: bdErr } = await supabaseAdmin
+    .from("customer_birthday_rewards").delete({ count: "exact" }).lt("reward_year", oldestKeptYear);
+  result.birthday_rewards_deleted = bdErr ? `error:${bdErr.code}` : bdCount ?? 0;
+
   return NextResponse.json({ ok: true, ...result });
 }

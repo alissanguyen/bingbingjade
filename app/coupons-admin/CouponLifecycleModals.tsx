@@ -235,7 +235,7 @@ export function EditExpirationModal({
 const EMAIL_TYPES: { type: CouponEmailType; desc: (c: Campaign) => string }[] = [
   {
     type: "initial",
-    desc: (c) => c.coupon_purpose === "thank_you" ? "Thank you + coupon code" : c.coupon_purpose === "giveaway" ? "Giveaway winner + coupon code" : "Retention + coupon code",
+    desc: (c) => c.coupon_purpose === "birthday" ? "Birthday + coupon code" : c.coupon_purpose === "thank_you" ? "Thank you + coupon code" : c.coupon_purpose === "giveaway" ? "Giveaway winner + coupon code" : "Retention + coupon code",
   },
   { type: "reminder", desc: () => "Gentle nudge — coupon still valid" },
   { type: "expiring_soon", desc: () => "Last chance — expires soon" },

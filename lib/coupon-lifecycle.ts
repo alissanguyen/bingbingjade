@@ -47,7 +47,7 @@ export function defaultCustomerCouponExpiry(createdAt: Date = new Date()): strin
 /** How long a send claim blocks a second send of the same coupon. */
 const SEND_LOCK_MS = 60 * 1000;
 
-export type CouponPurpose = "thank_you" | "retention" | "giveaway";
+export type CouponPurpose = "thank_you" | "retention" | "giveaway" | "birthday";
 
 export type CouponRow = CouponStatusInput & {
   id: string;

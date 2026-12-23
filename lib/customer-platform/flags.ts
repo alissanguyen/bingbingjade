@@ -68,6 +68,7 @@ export const PHASE2_FEATURES = [
   "trending",         // Trending Now + Trending badge
   "personalized",     // Curated for You, More in Your Size
   "affinity",         // Shoppers Also Viewed
+  "birthday_rewards", // Phase 2.1: automatic birthday coupons (needs "birthday" too)
 ] as const;
 export type Phase2Feature = (typeof PHASE2_FEATURES)[number];
 

@@ -328,7 +328,7 @@ export function buildBroadcastHtml(params: {
 
 export function buildCustomerCouponHtml(params: {
   couponCode: string;
-  purpose: "thank_you" | "retention" | "giveaway";
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday";
   discountLabel: string;
   expiresAt?: Date | null;
 }): string {
@@ -336,19 +336,25 @@ export function buildCustomerCouponHtml(params: {
   const { couponCode, purpose, discountLabel, expiresAt } = params;
 
   const eyebrow =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? "BingBing Jade &nbsp;·&nbsp; Happy Birthday"
+      : purpose === "thank_you"
       ? "BingBing Jade &nbsp;·&nbsp; Thank You"
       : purpose === "giveaway"
       ? "BingBing Jade &nbsp;·&nbsp; A Gift for You"
       : "BingBing Jade &nbsp;·&nbsp; We Miss You";
   const headline =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? "Happy birthday,<br>from all of us"
+      : purpose === "thank_you"
       ? "A little gift,<br>just for you"
       : purpose === "giveaway"
       ? "Enjoy your gift"
       : "It&rsquo;s been a while &mdash;<br>here&rsquo;s something special";
   const bodyText =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? `Your birthday is almost here, and we wanted to celebrate with you. Here&rsquo;s a personal birthday gift to treat yourself to something beautiful &mdash; with love from BingBing Jade. &#9825;`
+      : purpose === "thank_you"
       ? `Thank you so much for your order &mdash; it means the world to us. As a small token of our appreciation, we&rsquo;ve put together a personal discount, just for you. We hope to see you again soon!`
       : purpose === "giveaway"
       ? `We&rsquo;re so happy to share this with you. Here&rsquo;s your personal coupon &mdash; a little something we hope you&rsquo;ll enjoy. Use it whenever you&rsquo;re ready; there&rsquo;s no rush.`
@@ -460,10 +466,11 @@ export function buildCustomerCouponHtml(params: {
 }
 
 export function customerCouponSubject(
-  purpose: "thank_you" | "retention" | "giveaway",
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday",
   couponCode: string,
   discountLabel: string
 ): string {
+  if (purpose === "birthday") return `Happy birthday from BingBing Jade: ${discountLabel} for you`;
   return purpose === "thank_you"
     ? `A thank-you gift from BingBing Jade: ${couponCode}`
     : purpose === "giveaway"
@@ -484,7 +491,7 @@ export function customerCouponReminderSubject(reminderNumber: 1 | 2): string {
 export async function sendCustomerCouponEmail(params: {
   customerEmail: string;
   couponCode: string;
-  purpose: "thank_you" | "retention" | "giveaway";
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday";
   discountLabel: string;
   expiresAt?: Date | null;
   scheduledAt?: string | null;
