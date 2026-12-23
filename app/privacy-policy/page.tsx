@@ -117,7 +117,7 @@ export default function PrivacyPolicy() {
     <div className="mx-auto max-w-3xl px-6 py-16">
       <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-gray-100">Privacy Policy</h1>
       <p className="mt-2 text-gray-500 dark:text-gray-400 text-xs sm:text-sm italic leading-relaxed">
-        Effective date: December 2026. This policy describes how BingBing Jade collects, uses, and protects your personal information.
+        Effective date: December 22, 2026. This policy describes how BingBing Jade collects, uses, and protects your personal information.
       </p>
 
       <div className="mt-10 space-y-8">
