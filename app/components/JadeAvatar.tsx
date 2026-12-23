@@ -43,7 +43,8 @@ export function JadeAvatar({ index, size = 28, className = "", title }: { index:
 }
 
 /**
- * Any customer avatar by key: a chosen portrait (round-cropped image) or a
+ * Any customer avatar by key: a chosen portrait (round-cropped image, served
+ * as is: the 256px files are small, and re-encoding them made them soft) or a
  * colour silhouette. Unknown keys draw the first colour rather than nothing.
  */
 export function CustomerAvatar({ avatarKey, size = 28, className = "" }: { avatarKey: string | null | undefined; size?: number; className?: string }) {
@@ -55,7 +56,7 @@ export function CustomerAvatar({ avatarKey, size = 28, className = "" }: { avata
         alt=""
         width={size}
         height={size}
-        sizes={`${size}px`}
+        unoptimized
         className={`rounded-full object-cover ${className}`}
       />
     );

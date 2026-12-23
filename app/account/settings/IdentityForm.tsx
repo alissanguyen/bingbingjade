@@ -71,7 +71,7 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
                   <div key={row} className="flex flex-wrap gap-2.5">
                     {PORTRAIT_AVATARS.filter((p) => p.row === row).map((p) => (
                       <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
-                        <Image src={p.src} alt="" width={44} height={44} sizes="44px" className="block w-11 h-11 rounded-full object-cover" />
+                        <Image src={p.src} alt="" width={44} height={44} unoptimized className="block w-11 h-11 rounded-full object-cover" />
                       </button>
                     ))}
                   </div>
