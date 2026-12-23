@@ -68,10 +68,12 @@ export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
   { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp", row: 1 },
   { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp", row: 1 },
   { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp", row: 1 },
+  { key: "jhumka", label: "Dark waves, jhumka earrings", src: "/avatars/jhumka.webp", full: "/avatars/full/jhumka.webp", row: 1 },
   { key: "jade-pendant", label: "Short curls, jade pendant", src: "/avatars/jade-pendant.webp", full: "/avatars/full/jade-pendant.webp", row: 2 },
   { key: "tousled", label: "Tousled brown hair", src: "/avatars/tousled.webp", full: "/avatars/full/tousled.webp", row: 2 },
   { key: "sandy-waves", label: "Sandy blond waves", src: "/avatars/sandy-waves.webp", full: "/avatars/full/sandy-waves.webp", row: 2 },
   { key: "soft-curls", label: "Soft dark curls", src: "/avatars/soft-curls.webp", full: "/avatars/full/soft-curls.webp", row: 2 },
+  { key: "wavy-dark", label: "Wavy dark hair", src: "/avatars/wavy-dark.webp", full: "/avatars/full/wavy-dark.webp", row: 2 },
 ];
 
 /**
