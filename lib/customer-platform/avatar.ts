@@ -54,19 +54,33 @@ export function avatarIndexFor(customerId: string): number {
 
 /**
  * Illustrated portraits a customer can choose (public/avatars/<key>.webp,
- * 256px, cropped round the face; public/avatars/full/<key>.webp, 512px,
+ * 256px, cropped round the face; public/avatars/full/<key>.webp, 1024px,
  * uncropped). Never assigned automatically.
  */
-/** src: 256px round-cropped (avatars); full: 512px uncropped (settings preview). */
-export type PortraitAvatar = { key: string; label: string; src: string; full: string };
+/** src: 256px round-cropped (avatars); full: 1024px uncropped (settings preview, served as is). */
+/** row: which line of the picker the portrait sits on (1 = women, 2 = men, 3 = animals). */
+export type PortraitAvatar = { key: string; label: string; src: string; full: string; row: 1 | 2 | 3 };
 
 export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
-  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp", full: "/avatars/full/blonde.webp" },
-  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp", full: "/avatars/full/brunette.webp" },
-  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp", full: "/avatars/full/pink.webp" },
-  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp" },
-  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp" },
-  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp" },
+  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp", full: "/avatars/full/blonde.webp", row: 1 },
+  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp", full: "/avatars/full/brunette.webp", row: 1 },
+  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp", full: "/avatars/full/pink.webp", row: 1 },
+  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp", row: 1 },
+  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp", row: 1 },
+  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp", row: 1 },
+  { key: "jhumka", label: "Dark waves, jhumka earrings", src: "/avatars/jhumka.webp", full: "/avatars/full/jhumka.webp", row: 1 },
+  { key: "jade-pendant", label: "Short curls, jade pendant", src: "/avatars/jade-pendant.webp", full: "/avatars/full/jade-pendant.webp", row: 2 },
+  { key: "tousled", label: "Tousled brown hair", src: "/avatars/tousled.webp", full: "/avatars/full/tousled.webp", row: 2 },
+  { key: "sandy-waves", label: "Sandy blond waves", src: "/avatars/sandy-waves.webp", full: "/avatars/full/sandy-waves.webp", row: 2 },
+  { key: "soft-curls", label: "Soft dark curls", src: "/avatars/soft-curls.webp", full: "/avatars/full/soft-curls.webp", row: 2 },
+  { key: "wavy-dark", label: "Wavy dark hair", src: "/avatars/wavy-dark.webp", full: "/avatars/full/wavy-dark.webp", row: 2 },
+  { key: "cat", label: "Kitten", src: "/avatars/cat.webp", full: "/avatars/full/cat.webp", row: 3 },
+  { key: "dog", label: "Puppy", src: "/avatars/dog.webp", full: "/avatars/full/dog.webp", row: 3 },
+  { key: "bunny", label: "Bunny", src: "/avatars/bunny.webp", full: "/avatars/full/bunny.webp", row: 3 },
+  { key: "bear", label: "Bear cub", src: "/avatars/bear.webp", full: "/avatars/full/bear.webp", row: 3 },
+  { key: "tiger", label: "Tiger cub", src: "/avatars/tiger.webp", full: "/avatars/full/tiger.webp", row: 3 },
+  { key: "snake", label: "Jade snake", src: "/avatars/snake.webp", full: "/avatars/full/snake.webp", row: 3 },
+  { key: "dragon", label: "Jade dragon", src: "/avatars/dragon.webp", full: "/avatars/full/dragon.webp", row: 3 },
 ];
 
 /**

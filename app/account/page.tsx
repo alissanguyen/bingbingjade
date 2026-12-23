@@ -39,7 +39,7 @@ export default async function AccountDashboard({ searchParams }: { searchParams:
     <div className="space-y-6">
       <header className="flex items-center gap-4 sm:gap-5">
         <Link href="/account/settings" aria-label="Change avatar" title="Change avatar" className="shrink-0 rounded-full">
-        <CustomerAvatar avatarKey={identity.avatarKey} size={64} className="ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-14 h-14 sm:w-16 sm:h-16" />
+        <CustomerAvatar avatarKey={identity.avatarKey} size={96} className="ring-1 ring-emerald-900/10 dark:ring-emerald-200/10 w-20 h-20 sm:w-24 sm:h-24" />
         </Link>
         <div className="min-w-0">
           <p className="text-[10px] sm:text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-2">My Account</p>

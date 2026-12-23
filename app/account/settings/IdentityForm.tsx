@@ -66,11 +66,15 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
           {portraitsAvailable && (
             <div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">Portraits</p>
-              <div className="flex flex-wrap gap-2.5">
-                {PORTRAIT_AVATARS.map((p) => (
-                  <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
-                    <Image src={p.src} alt="" width={44} height={44} sizes="44px" className="block w-11 h-11 rounded-full object-cover" />
-                  </button>
+              <div className="space-y-2.5">
+                {([1, 2, 3] as const).map((row) => (
+                  <div key={row} className="flex flex-wrap gap-2.5">
+                    {PORTRAIT_AVATARS.filter((p) => p.row === row).map((p) => (
+                      <button key={p.key} type="button" role="radio" aria-checked={choice === p.key} aria-label={p.label} title={p.label} onClick={() => setChoice(p.key)} className={optionRing(choice === p.key)}>
+                        <Image src={p.src} alt="" width={44} height={44} unoptimized className="block w-11 h-11 rounded-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
                 ))}
               </div>
             </div>
@@ -127,13 +131,13 @@ export function IdentityForm({ initial, portraitsAvailable }: { initial: { usern
 function FullPreview({ avatarKey }: { avatarKey: string }) {
   const a = resolveAvatar(avatarKey);
   return (
-    <figure className="w-48 sm:w-56 mx-auto md:mx-0">
+    <figure className="w-64 sm:w-72 lg:w-80 mx-auto md:mx-0">
       <div className="aspect-square rounded-2xl overflow-hidden ring-1 ring-gray-100 dark:ring-gray-800 bg-gray-50 dark:bg-gray-900">
         {a.kind === "portrait" ? (
-          <Image key={a.portrait.key} src={a.portrait.full} alt={a.portrait.label} width={224} height={224} sizes="224px" className="w-full h-full object-cover" />
+          <Image key={a.portrait.key} src={a.portrait.full} alt={a.portrait.label} width={448} height={448} unoptimized className="w-full h-full object-cover" />
         ) : (
           <div className="w-full h-full flex items-center justify-center" style={{ background: `linear-gradient(${a.palette.light}22, ${a.palette.bg}33)` }}>
-            <CustomerAvatar avatarKey={avatarKey} size={150} />
+            <CustomerAvatar avatarKey={avatarKey} size={200} />
           </div>
         )}
       </div>
