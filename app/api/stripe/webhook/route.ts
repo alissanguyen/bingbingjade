@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { stripe, webhookSecret } from "@/lib/stripe";
+import { stripe, webhookSecret, stripeLiveMode } from "@/lib/stripe";
+import { rejectCrossModeEvent } from "@/lib/stripe-mode-guard";
+import { deploymentKind, isSharedDataTestDeployment, TEST_DEPLOYMENT_REFUSAL } from "@/lib/test-environment";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { decodeCheckoutItems, decodeDiscountMeta } from "@/lib/stripe-metadata";
 import type { MetaItem } from "@/lib/stripe-metadata";
@@ -46,16 +48,27 @@ function firstNonEmpty(...values: Array<string | null | undefined>): string | nu
   return null;
 }
 
-const isLive = process.env.NEXT_PUBLIC_CHECKOUT_MODE === "live";
+// Live mode comes from lib/stripe.ts (never live on a test deployment).
+const isLive = stripeLiveMode;
+// Unsigned "test" events are a local-development convenience only. Every
+// deployment (production AND Preview, which share the production database)
+// requires a valid Stripe signature.
+const unsignedTestEventsAllowed = !isLive && deploymentKind() === "local";
 
 export async function POST(req: NextRequest) {
+  // Preview shares the production database: no payment event is processed
+  // there (also refused in middleware). Test webhooks locally.
+  if (isSharedDataTestDeployment()) {
+    return NextResponse.json({ error: TEST_DEPLOYMENT_REFUSAL }, { status: 403 });
+  }
+
   const rawBody = await req.arrayBuffer();
   const bodyBuffer = Buffer.from(rawBody);
 
   let event: Stripe.Event;
 
   const signature = req.headers.get("stripe-signature");
-  if (isLive || (signature && webhookSecret)) {
+  if (!unsignedTestEventsAllowed || (signature && webhookSecret)) {
     // Production always, and test mode whenever Stripe (or the Stripe CLI)
     // signed the request: require a valid signature.
     const sig = signature;
@@ -101,6 +114,10 @@ export async function POST(req: NextRequest) {
       event = parsed as Stripe.Event;
     }
   }
+
+  // ── Mode guard: a test event never touches a real order (or vice versa) ────────
+  const crossMode = await rejectCrossModeEvent(event, isLive);
+  if (crossMode) return NextResponse.json({ error: crossMode }, { status: 400 });
 
   // ── Idempotent event processing ──────────────────────────────────────────────
   // Every handler below is itself idempotent (conditional updates / unique

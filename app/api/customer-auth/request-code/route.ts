@@ -10,6 +10,8 @@ import {
   hashIdentifier,
 } from "@/lib/customer-platform/rate-limit";
 import { sendEmailOtp } from "@/lib/customer-platform/otp";
+import { isSharedDataTestDeployment } from "@/lib/test-environment";
+import { isTestAccountEmail } from "@/lib/customer-platform/test-accounts";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +25,14 @@ const SENT = {
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
+// On a restricted test deployment (Preview, shared production database)
+// only designated test accounts may sign in, so no genuine customer is
+// emailed, linked or changed from there.
+const TEST_ACCOUNTS_ONLY = {
+  error: "This is a test deployment. Only designated test accounts can sign in here.",
+  reason: "test_accounts_only",
+};
+
 export async function POST(req: NextRequest) {
   if (!customerAccountsEnabled()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_STORE });
   if (!isSameOrigin(req)) return NextResponse.json({ error: "Invalid request." }, { status: 403, headers: NO_STORE });
@@ -31,6 +41,10 @@ export async function POST(req: NextRequest) {
   const email = parseEmail(body?.email);
   if (!email) {
     return NextResponse.json({ error: "Please enter a valid email address." }, { status: 400, headers: NO_STORE });
+  }
+
+  if (isSharedDataTestDeployment() && !(await isTestAccountEmail(email))) {
+    return NextResponse.json(TEST_ACCOUNTS_ONLY, { status: 403, headers: NO_STORE });
   }
 
   const ipKey = hashIdentifier("ip", clientIp(req.headers));

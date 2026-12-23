@@ -6,6 +6,7 @@
 
 import { supabaseAdmin } from "../supabase-admin";
 import { historicalLinkingEnabled } from "./flags";
+import { isSharedDataTestDeployment } from "../test-environment";
 
 export type LinkResult =
   | {
@@ -51,7 +52,9 @@ export async function linkCustomerAccount(authUserId: string, email: string): Pr
     const { data, error } = await supabaseAdmin.rpc("customer_account_link", {
       p_auth_user_id: authUserId,
       p_email: email,
-      p_backfill: historicalLinkingEnabled(),
+      // Never backfill on a test deployment (shared production database):
+      // signing in there must not attach orders or store credits to anyone.
+      p_backfill: historicalLinkingEnabled() && !isSharedDataTestDeployment(),
     });
     if (!error) return interpretLinkResult(data as RawLink);
     // 40001 = a checkout created the customer row concurrently; retry once.

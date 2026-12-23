@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildReminderDigest, buildReminderEmail, type AuthorizedOrderRow } from "@/lib/authorization-reminders";
 
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const { subject, html } = buildReminderEmail(digest, siteUrl);
-  const { error: sendErr } = await new Resend(apiKey).emails.send({
+  const { error: sendErr } = await createResend(apiKey).emails.send({
     from: "BingBing Jade <notification@bingbingjade.com>",
     to: process.env.ADMIN_REMINDER_EMAIL ?? "contact@bingbingjade.com",
     subject,

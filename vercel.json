@@ -15,6 +15,10 @@
     {
       "path": "/api/cron/customer-data-retention",
       "schedule": "15 4 * * *"
+    },
+    {
+      "path": "/api/cron/engagement-aggregate",
+      "schedule": "45 4 * * *"
     }
   ]
 }

@@ -3,7 +3,7 @@
  * All use Resend, matching the style of existing order emails in lib/orders.ts.
  */
 
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 import { formatCouponDate } from "./coupon-status";
 
 function getSiteUrl() {
@@ -14,7 +14,7 @@ function getSiteUrl() {
 
 function getResend() {
   const key = process.env.RESEND_API_KEY;
-  return key ? new Resend(key) : null;
+  return key ? createResend(key) : null;
 }
 
 function getFromAddress() {

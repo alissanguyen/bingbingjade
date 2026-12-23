@@ -317,7 +317,8 @@ Flag order: `CUSTOMER_HISTORICAL_LINKING_ENABLED` (leave `true`) → `CUSTOMER_A
 | 147 | `engagement_events` + `purge_engagement_events()`. Additive. **Applied 2026-12-14.** |
 | 148 | Public-API-key hardening (RLS on and public grants revoked for internal tables; review columns limited; `SECURITY DEFINER` functions service-role only) + `coupon_campaigns.customer_id`, snapshot images protected from cleanup, `inventory_type` removed from future snapshots. Privileges + additive. **Applied 2026-12-15, verified.** |
 | 149 | `site_banners`: RLS on, public grants revoked (it was readable **and writable** with the public key). Privileges only. Found by the post-148 summary check. **Applied 2026-12-15, verified.** |
-| 150 | Security remediation: `staff_sessions` (server-side staff sessions), drops every public/anon/authenticated storage write policy and anon reads of private buckets, deny-by-default privileges for future tables/functions. Additive. **Not yet applied** — `docs/security-remediation.md` §13. |
+| 150 | Security remediation: `staff_sessions` (server-side staff sessions), drops every public/anon/authenticated storage write policy and anon reads of private buckets, deny-by-default privileges for future tables/functions. Additive. **Applied** — `docs/security-remediation.md` §13. |
+| 151 | Phase 2: saved pieces, jade preferences, customer settings (birthday, notification consent, personalisation opt-out), recent views, cart interest, engagement aggregates, affinity, aggregation runs; extended `engagement_events` allowlist + `visitor_id`. Additive, service-role only. **Not applied** — see Phase 2 §P3. |
 
 ---
 
@@ -585,3 +586,562 @@ Foundations ready to build on:
 - **Security rule for new tables**: enable RLS, add no public policy unless the storefront truly needs it, revoke `anon`/`authenticated`, and re-run sections C–F of `production_readonly_checks.sql`.
 
 Out of scope and not started: wishlists, preference questionnaire, birthdays, recommendations, social proof, trending, loyalty tiers, bounce handling, certificate storage, self-service email change with dual verification.
+
+---
+
+# Phase 2 — Customer Experience, Engagement & Product Discovery
+
+Status (2026-12-15, committed on `feat/customer-platform-phase2`, not merged or deployed):
+- **Code:** on branch `feat/customer-platform-phase2`; not committed, not deployed.
+- **Migration 151:** **applied to production by the owner**, who also ran its SQL test.
+  - Read-only checks since then:
+    - all 8 tables and both functions refuse the public key;
+    - `engagement_events.visitor_id` exists;
+    - all Phase 2 tables are empty;
+    - no test fixtures remain.
+  - Still to confirm in the SQL editor: `production_security_summary.sql` rows 11–12 (§P13).
+- **Features:** every customer-facing Phase 2 feature is **off** until listed in `CUSTOMER_PHASE2_FEATURES`. The one exception is the improved "You Might Also Like" (§P2).
+
+## P1. Feature map
+
+| Area | Customer-facing | Admin / jobs |
+|---|---|---|
+| **2A Saved Pieces** | Heart on shop, featured, product and carousel cards; guest list in `localStorage` (`bbj_saved_v1`, this device only, max 100) at `/saved`; account list at `/account/saved` (Available / Unavailable, price reduction since saved, Add to cart for simple pieces, Discover similar, Ask us to source one); explicit guest → account merge prompt | `customer_saved_products`; admin customer detail (admin role only) shows the count and the newest 50 with links |
+| **2A Jade preferences** | `/account/preferences`: categories, colors, the 9 texture tiers, bangle size (known / unsure / no preference + range + round/oval), bracelet wrist/bead size, budget preset or custom, Ready to Ship vs Sourced For You, wear style, dream piece (≤500 chars). Every section is optional and offers an explicit "No preference" | `customer_jade_preferences`; admin customer detail |
+| **2A Birthday Surprise** | `/account/birthday`: month and day only, never a year. Free edits until a benefit is issued (`birthday_locked_at`, Phase 3); after that, a change becomes a `customer_account_requests` correction for an admin | `customer_settings.birth_*`; changes audited |
+| **2A Notifications** | `/account/notifications`: 6 categories, **all off by default**, frequency for alert categories, "Unsubscribe from all promotional emails" (also soft-unsubscribes the newsletter). Labelled "Coming soon": **nothing is sent in Phase 2** | `customer_settings.notify_*`, consent source and time recorded |
+| **2B Recently Viewed** | Guest: `bbj_recent_v1` (30 items, 30 days, this device). Account: `/account/recently-viewed` (server, newest 30), with Clear history and an opt-out switch for personalisation | `customer_recent_views`; purge after `recent_history_days` |
+| **2B Social proof** | Product page, at most 2 lines, priority cart > views > saves. Never shown on sold, reserved or unpublished pieces. Carts are counted **live** on each request. Views and saves come from the aggregate and are hidden when it is stale | `cart_interest` (live), `product_engagement_stats` |
+| **2C Discovery** | Product page: You Might Also Like (server-rendered), More in Your Size / More in Similar Sizes, Shoppers Also Viewed, Recently Viewed. Sold pages show "Discover Similar Pieces" with a sourcing link. Home: Curated for You (or New Arrivals), Trending Now, Popular Pieces, Recently Viewed. Shop: Trending badge and a "Most Popular" sort, each hidden until there is enough data | `product_affinity`, aggregation job |
+| **2D Reporting** | — | `/admin/engagement` (admin only): status, 30-day event counts, customer feature adoption, paginated product table (24h/7d/30d views, returning viewers, saves, carts, checkout starts, popularity, trending), aggregation runs, manual refresh |
+
+## P2. Feature flags & rollout
+
+### Syntax (from `lib/customer-platform/flags.ts`)
+
+- **Format:** one variable, a comma-separated list. Values are case-insensitive and spaces are ignored. Unknown words are ignored.
+- **No wildcard:** there is no `all` value. With the variable unset or empty, everything is off.
+- **Values:** `saved_pieces`, `jade_preferences`, `birthday`, `notifications`, `recently_viewed`, `social_proof`, `popular`, `trending`, `personalized`, `affinity`.
+- **Booleans:** the Phase 1 flags it depends on (`CUSTOMER_ACCOUNTS_ENABLED`, `ENGAGEMENT_TRACKING_ENABLED`) accept `true`/`1`/`yes`/`on`.
+- **Redeploys:** every value is read on the server. On Vercel, an environment-variable change applies only to **new deployments**: redeploy after changing it (Deployments → … → Redeploy).
+
+| Feature | Without accounts (guests) | Needs `CUSTOMER_ACCOUNTS_ENABLED` | Needs `ENGAGEMENT_TRACKING_ENABLED` | Needs accumulated data |
+|---|---|---|---|---|
+| `saved_pieces` | Hearts + `/saved` on this device | For `/account/saved`, sync, merge and price drops | No | No |
+| `jade_preferences` | — | Yes (`/account/preferences`) | No | No |
+| `birthday` | — | Yes | No | No |
+| `notifications` | — | Yes (consent only; nothing is sent) | No | No |
+| `recently_viewed` | Local list + Recently Viewed rows | For the account history page | No | No |
+| `personalized` | More in Similar Sizes (contextual) | For Curated for You and More in Your Size | No (recent views optional) | No |
+| `social_proof` | Yes | No | **Yes** (writes `cart_interest`, events) | Yes: thresholds, plus fresh aggregates for views/saves |
+| `popular` | Yes | No | **Yes** | Yes: ≥4 qualifying pieces, run < 24 h old |
+| `trending` | Yes | No | **Yes** | Yes: ≥3 qualifying pieces, run < 24 h old |
+| `affinity` | Yes | No | **Yes** | Yes: ≥3 co-viewers per pair |
+
+Each feature can be enabled independently. One exception is **not flagged**: the product-page "You Might Also Like" now uses `getSimilarProducts`, which replaced the previous same-category carousel. It goes live with the deploy, using only public catalog data.
+
+### Recommended configurations
+
+**Preview** (Vercel → Settings → Environment Variables → Preview; use an isolated database, §P14):
+
+```
+CUSTOMER_ACCOUNTS_ENABLED=true
+ENGAGEMENT_TRACKING_ENABLED=true
+CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications,recently_viewed,personalized,social_proof,popular,trending,affinity
+```
+
+**Production:** set the stages in order, redeploying after each (§P15). Leave `ENGAGEMENT_CONFIG` unset unless you have a reason; the defaults are §P7.
+
+**Rollback:**
+- Remove a word from `CUSTOMER_PHASE2_FEATURES` and redeploy. That path goes inert; the data stays.
+- `ENGAGEMENT_TRACKING_ENABLED=false` stops all collection.
+- Migration 151 needs no rollback. Nothing in Phase 2 alters a Phase 1 or security setting.
+
+## P3. Database: migration 151 (additive)
+
+**New tables** (RLS on, no policies, `REVOKE ALL FROM PUBLIC, anon, authenticated`, `service_role` only):
+
+| Table | Purpose / key rules |
+|---|---|
+| `customer_saved_products` | Unique (customer, product), so there are never duplicates. A removal sets `removed_at`; a re-save clears it. Keeps `first_saved_at`, `saved_at`, and a price snapshot `saved_price_usd` (used for price-drop detection only). A name/image/category snapshot keeps an entry meaningful after the product is deleted (`product_id` ON DELETE SET NULL). `source` is web or guest_merge |
+| `customer_jade_preferences` | One row per customer. Array columns have CHECK constraints against the catalog taxonomy (case-sensitive). `NULL` means not answered; `'{}'` means no preference. Range checks cover sizes and budgets |
+| `customer_settings` | Birthday month/day with a validity check (Feb 29 allowed), plus first-provided, updated, change count and `locked_at`. Six `notify_*` flags default to false; frequency and consent source/time are recorded. `personalization_opt_out`(`_at`) and `browsing_history_cleared_at` |
+| `customer_recent_views` | PK (customer, product). Trimmed to `recent_keep` by `record_customer_recent_view()` |
+| `cart_interest` | PK (`shopper_key`, product). `shopper_key` is `c:<customer uuid>` or `v:<random visitor id>` (CHECK enforced). Holds `last_activity_at`, `removed_at` and `checkout_started_at`. It is a **signal only**: it never reserves stock and is not a cart |
+| `product_engagement_stats` | Aggregates per product (no identities) |
+| `product_affinity` | Co-view pairs, cosine-normalised, ≥3 co-viewers |
+| `engagement_aggregation_runs` | Job health: trigger, status, counts, error code |
+
+**`engagement_events` changes:**
+- Adds `visitor_id`.
+- The event allowlist now includes `cart_clear`, `save_add`, `save_remove`, `recommendation_view` and `recommendation_click`.
+- No `purchase` event exists. Revenue stays in `orders`.
+
+**Functions** (SECURITY DEFINER, `search_path` pinned, service role only):
+- `record_customer_recent_view()`
+- `refresh_product_engagement_stats(trigger, config)`: takes a transaction advisory lock, so concurrent runs skip.
+
+Tests: `supabase/tests/migration_151_test.sql`.
+
+## P4. Identity & privacy model for engagement
+
+- **Identity priority:** signed-in customer, then `visitor_id`, then the tab session.
+  - `visitor_id` is a random string in `localStorage` (`bbj_vid`). It rotates every 30 days and is deleted on browsing-stats opt-out.
+  - It is not a fingerprint, contains nothing about the device, and is never shown to staff.
+- **Cart and checkout:** cart add, remove and clear plus checkout start update `cart_interest`. A remove or clear acts under both the customer and visitor keys.
+- **Signed-in opt-out** (`personalization_opt_out`):
+  - Their events are dropped at ingest.
+  - Recently Viewed is not recorded, and it is deleted along with `customer_id` on past events.
+  - Personalised sections fall back to New Arrivals.
+  - Saved Pieces and declared preferences keep working.
+- **Staff:** staff sessions are not recorded in Recently Viewed (Phase 1 already excluded staff events).
+- **Public responses** carry only display-ready text. `/api/products/interest` returns `{indicators:[{kind,text}]}`, with no raw counts, ids, emails or session data.
+  - The current shopper is excluded from each count, including all of their own keys (account + this browser).
+- **Who sees what** (clarified at finalization):
+
+| Viewer | Can see |
+|---|---|
+| Public / any visitor | Display text only (e.g. "In 2 other shoppers’ carts"). Never counts behind thresholds, never identities |
+| A signed-in customer | Only their own Saved Pieces, preferences, birthday, notification choices and Recently Viewed (every account API takes the customer from the verified session, never from the request) |
+| **Admin** (`isAdmin`, the single admin role) | `/admin/engagement`: product-level aggregates only, never who viewed, carted or saved. `/customers-admin/[id]`, an extra server-rendered panel: that customer's **declared** data (preferences, birthday + change history, notification consent, personalisation opt-out) and their **Saved Pieces** (newest 50, linked, with saved-at price). This supports manually prepared birthday and private offers |
+| Partner (legacy approved user) | The existing customer detail view only. The Phase 2 panel is not rendered and its data is not sent (gated server-side by `isAdmin`) |
+| Employee (catalog contributor) | No customer pages (middleware) |
+| Nobody (no UI) | Recently Viewed of another customer, raw `engagement_events`, `cart_interest` rows, visitor ids |
+
+  Saved Pieces are an explicit customer action, so the admin sees them even if the customer opted out of browsing personalisation. Browsing behaviour (views, carts) is never shown per customer.
+- **Never stored:** tokens, OTPs, card data, sourcing tokens, full addresses, costs, birth year, fingerprints.
+
+## P5. Aggregation, popularity & trending
+
+### Freshness and storefront impact (reviewed at finalization)
+
+| Signal | How it is kept current | Effective freshness |
+|---|---|---|
+| Active cart interest | **Live** indexed query per product-page request (`cart_interest_product_active_idx`, ≤200 rows) | Immediate: removals, cleared carts (incl. after purchase via `ClearCartOnSuccess`) and the 24 h expiry apply on the next request. Sold/reserved pieces return nothing at once |
+| Views (24 h), active saves | Aggregate | ≤ `refresh_interval_minutes` (10) while there is traffic. **Hidden** when the last run is > `stats_fresh_minutes` (30) old |
+| Popularity, trending | Aggregate | ≤ 10 min with traffic; sections hidden when the last run is > 24 h old |
+| Affinity | Same run (cheap at this catalog size) | ≤ 10 min with traffic; daily cron backstop |
+| Retention | Daily cron | Daily |
+
+- **No added latency.** The aggregation never runs inside a storefront response. Public reads schedule it with `after()`, which runs after the response is sent (on Vercel via `waitUntil`).
+- **Duplicate jobs.**
+  - Per instance: at most one attempt per minute (in-process guard).
+  - Across instances: the last run is re-read uncached before starting.
+  - In the database: `pg_try_advisory_xact_lock` makes a concurrent call return `{"skipped": true}` immediately.
+- **Scope.** The job reads raw events in the 30-day window, current `cart_interest` and current saves, and upserts rows only for products that have signals. The only catalog-wide read is the published/available eligibility filter, about 2.5k rows. It does not scan the full catalog per product.
+- **Failures** are caught, recorded in `engagement_aggregation_runs`, and shown on `/admin/engagement`. Storefront sections then hide themselves; browsing is unaffected.
+- **Scheduler.** All `vercel.json` crons are daily, which works on every Vercel plan. On a plan that allows more frequent crons, `"*/30 * * * *"` for `/api/cron/engagement-aggregate` would keep popularity fresh during quiet periods. It is not required, because with no traffic there is nothing to show.
+- **Per-person counting.** A shopper who added a piece as a guest and then again after signing in is counted once: the add closes their browser-key row. Opting out of personalisation closes their active cart rows.
+
+The job runs from:
+- the daily cron `/api/cron/engagement-aggregate` (04:45 UTC);
+- a lazy refresh via `after()` when a storefront request finds the last run older than `refresh_interval_minutes` (10);
+- the admin "Refresh aggregates now" button.
+
+It is idempotent: it recomputes from the raw window and deletes rows for products that no longer have signals.
+
+**Popularity**
+- Each (product, identity, signal) counts **once**: view 1, returning (views on 2+ distinct days) 2, save 4, cart 6, checkout 10.
+- Each signal decays by 0.5^(age / 14 days) over 30 days.
+- A piece is labelled popular only with ≥5 distinct identities and a score ≥15, and only if it is published and purchasable.
+
+**Trending**
+- recent = 7 days, half-life 3 days. baseline = days 8–14.
+- score = recent × min(3, (recent + 5) / (baseline + 5)).
+- Requires ≥4 identities and a score ≥12. The top 12 eligible pieces qualify.
+
+**Abuse bounds**
+- Identities viewing >400 distinct products in the window are excluded as scrapers.
+- One identity cannot add more than its single per-signal weight, so 50 cart adds still count 6.
+- Events are deduplicated at ingest (Phase 1), with IP rate limits (600/h) and bot user-agents dropped.
+
+**Affinity**
+- Only identities that viewed 2–30 products count.
+- A pair needs ≥3 co-viewers. Each product keeps its top 12.
+
+## P6. Recommendation rules (no AI, no paid services)
+
+**Similarity weights (`lib/discovery/scoring.ts`):**
+
+| Anchor | Category | Size | Price | Texture | Color |
+|---|---|---|---|---|---|
+| Bangle | .30 | .25 | .20 | .15 | .10 |
+| Bracelet | .30 | .20 | .25 | .15 | .10 |
+| Other | .35 | — | .30 | .20 | .15 |
+
+- **Bangle size**
+  - Same shape only (round vs oval are not interchangeable).
+  - Δ ≤0.5 mm → 1, ≤1 → .8, ≤2 → .5, ≤3 → .2.
+- **Price**
+  - Log scale, 0 at 3× apart.
+  - A hidden price is neutral (0.3) and is never exposed.
+- **More in Your Size** uses the declared range ±0.5 mm and the declared shapes.
+- **More in Similar Sizes** uses the viewed bangle, same shape, ±1 mm.
+- **Curated for You** is shown only when there are personal signals: declared preferences, saved pieces, or ≥2 recent views when allowed.
+  - Each card shows only reasons that are true for it (e.g. "Matches your preferred colors").
+  - Bangles outside the declared size are pushed down.
+  - Otherwise the section is titled **New Arrivals**.
+- **All sections:** published, purchasable pieces only. Deduplicated against each other on the page. 8 cards each.
+
+## P7. Configuration thresholds (defaults)
+
+`cart_min_display` 2, `views_min_generic_display` 3, `views_min_count_display` 5, `saves_min_display` 3, `max_indicators` 2, `stats_fresh_minutes` 30, `refresh_interval_minutes` 10, `cart_active_hours` 24, `popular_min_products` 4, `trending_min_products` 3, `affinity_min_display` 3, `recent_keep` 30, `recent_display` 12, `recent_history_days` 30, `section_length` 8.
+
+Overrides via `ENGAGEMENT_CONFIG` are clamped. For example, the view thresholds cannot go below 2.
+
+## P8. Retention
+
+The daily `customer-data-retention` cron also:
+- purges `customer_recent_views` older than `recent_history_days`;
+- purges `cart_interest` rows idle for 35 days;
+- purges aggregation runs older than 30 days.
+
+Raw events keep Phase 1's `ENGAGEMENT_RETENTION_DAYS` (90).
+
+## P9. Privacy policy
+
+**Applied** to `app/privacy-policy/page.tsx` (owner-approved 2026-12-15; effective date December 2026). The reasoning is in `docs/privacy-policy-phase2-draft.md`. This replaces the earlier claim of "no third-party analytics", which was inaccurate.
+
+**Privacy controls and their exact scope:**
+
+| Control | Where | Scope |
+|---|---|---|
+| Analytics on this device | `/privacy-policy` (everyone), account Settings | First-party browsing statistics, Google Analytics, Vercel Web Analytics + Speed Insights in that browser. Clears the local Recently Viewed list and the visitor id. Stored as `localStorage.bbj_eng_optout`. GPC / DNT have the same effect and cannot be overridden by the switch |
+| Remember pieces I view | `/account/recently-viewed` | The account's Recently Viewed (deleted on switch-off), behavioural personalisation, and the customer's own engagement events and cart presence (dropped / closed) |
+| Notification Preferences | `/account/notifications` | Consent only, all off by default; nothing is sent in Phase 2 |
+| Not affected by any control | — | Essential cookies (cart, sign-in), Saved Pieces, declared preferences |
+
+The summary below is superseded by the page.
+
+### Original summary
+
+> **Saved pieces, preferences and birthday.** If you create an account, we store the pieces you save, the jade preferences you choose to share, and your birthday month and day (never the year). We use them to show your collection and suggest pieces you may like. You can change or delete them at any time in your account.
+>
+> **Browsing on our site.** We record which pieces are viewed, saved and added to carts using a random identifier stored in your browser. It is not linked to your name unless you are signed in. We use this to show aggregate information, such as how many shoppers recently viewed a piece, and to recommend pieces. We never show other shoppers who you are. You can turn this off in your account settings, which also clears your history. We keep this data for up to 90 days.
+>
+> **Email.** We only send marketing email for the categories you turn on. Order and sign-in emails are always sent.
+
+## P10. Tests
+
+- **Vitest**
+  - `__tests__/customer-platform/phase2-logic.test.ts`: price, merge planner, preferences, birthday, notifications, social proof, similarity, personalisation, config clamps, events.
+  - `__tests__/customer-platform/phase2-security.test.ts`: flags-off 404s, session required, cross-origin refused, public responses free of ids/emails, current shopper excluded, sold/reserved shows nothing, no `Math.random`, no urgency wording, consent defaults off, migration additive.
+  - The migration ≥150 convention guard in `__tests__/security/remediation.test.ts` now covers 151.
+- **SQL:** `supabase/tests/migration_151_test.sql`. `production_security_summary.sql` now has rows 11–12 for Phase 2.
+
+**Final results (2026-12-15, executed at finalization):**
+
+| Check | Result |
+|---|---|
+| Vitest | 68 files, **1,233 passed** |
+| Typecheck (`tsc --noEmit`) | 0 errors |
+| Production build (`next build`) | Success, after all changes |
+| SQL tests 148 / 150 / 151 (local PostgreSQL 14 copy) | all passed |
+| `production_security_summary.sql` (local) | 12/12 PASS |
+| ESLint on changed files | 2 errors + 8 warnings, **all pre-existing on main**: `CartContext.tsx` setState-in-effect, `products/page.tsx` `any`, `layout.tsx` unused `CLARITY_ID`, `<img>`/unused-import warnings in `ProductForm.tsx` / `EditForm.tsx` |
+
+Not executed: browser, device or Preview testing (§P14), and any test against production other than the read-only checks in §P13.
+
+## P11. Known limitations
+
+- Social proof and popularity need real traffic. With `engagement_events` empty in production today, those sections will correctly stay hidden for a while after tracking is enabled.
+- The Vercel cron is daily. Between runs, storefront traffic triggers the background refresh (§P5).
+- The guest lists are per-browser by design. Merging is explicit, never automatic.
+- **Bracelet sizing.** `products.wrist_size` is free text (migration 094).
+  - The add/edit forms now offer it, optionally, for bracelets as well as oval bangles. The placeholder is "e.g. fits wrist 15–16 cm", and the product page shows it as entered.
+  - It is never parsed and never used to claim a fit, and existing products are left as they are.
+  - Bracelet matching uses bead diameter (`size_mm`) only.
+  - Wrist-based matching would need structured numeric columns (e.g. `wrist_min_cm` / `wrist_max_cm`) in a future additive migration.
+- `product_engagement_stats.active_carts` (admin table only) is the aggregate count and may briefly include a person's older guest row. The public indicator uses the live, per-person count.
+- Notification categories are consent capture only. No sender exists.
+
+## P12. Phase 3 readiness
+
+Ready to build on:
+- **`customer_settings`**
+  - `birthday_locked_at` and correction requests are in place for birthday benefits. Phase 3 must key issuance on (customer, year).
+  - The `notify_*` consent and frequency columns, plus `customer_jade_preferences` and `product_engagement_stats`, give targeting for new-arrival, size and price-drop alerts.
+  - `saved_price_usd` and current `effectivePublicPrice` provide price-drop detection.
+- **Missing before any Phase 3 email:**
+  - a sender plus a suppression list from Resend bounce/complaint webhooks;
+  - per-email unsubscribe links bound to `customer_settings`;
+  - an admin preview → test → batch flow, mirroring Phase 1 invitations.
+- **Not started:** birthday benefits, private offers, alert emails, loyalty tiers.
+
+## P13. Production verification of migration 151 (2026-12-15)
+
+The owner applied migration 151 and ran `migration_151_test.sql`. The test output was not shared with this review, so it is not counted as passed here.
+
+**Read-only checks (service-role reads and public-key reads, no writes):**
+
+| Check | Result |
+|---|---|
+| 8 Phase 2 tables exist and are readable by the server | ok, all 0 rows |
+| Public key reading any of the 8 tables | denied (42501) |
+| Public key calling `refresh_product_engagement_stats` / `record_customer_recent_view` | denied (42501) |
+| `engagement_events.visitor_id` column | present |
+| `engagement_events` via public key | 0 rows (RLS on, no policy; covered by summary row 3) |
+| Test fixtures left behind (`@example.test` customers, `A1/A2 bangle`, `filler` products) | none: the test's rollback worked |
+| Aggregation runs | none yet (tracking is off) |
+
+**Compatibility with the deployed app (main):**
+- main sends `product_view`, `cart_add`, `cart_remove`, `checkout_start` and `account_activated`; all are in the new event-type CHECK.
+- main writes no `visitor_id`, and the column is nullable.
+- Nothing in 151 alters an existing table's privileges.
+
+**Confirmed by the owner (2026-12-15):** `supabase/tests/production_security_summary.sql` returned **12/12 PASS** in production, including the new rows 11 (Phase 2 tables server-only) and 12 (event types compatible).
+
+**No additional migration is required.**
+
+## P14. Acceptance testing (Preview)
+
+**Preview shares the production database (owner decision, 2026-12-15).** It is made safe by the safeguards in **§P17**. Run on Preview only the items §P17.2 marks "Preview". Checkout, webhook, coupon/credit and staff-upload items are **local-only** (§P17.8): they are refused on Preview.
+
+Check each item on desktop and on a phone (≤ 390 px wide).
+
+**Saved Pieces**
+- [ ] As a guest: heart a piece → toast "Saved to this device…"; reload → still saved; `/saved` lists it.
+- [ ] Sign in with guest saves → prompt → **Add them** → appears in `/account/saved`. Repeat in another browser and choose **Not now** → account list unchanged, prompt doesn't return.
+- [ ] Save on desktop → visible on phone after sign-in.
+- [ ] Remove from `/account/saved` → gone on both devices.
+- [ ] Sign out → hearts revert to this device's guest list only; `/account/saved` redirects to login.
+- [ ] A saved piece marked sold → moves to "Unavailable Pieces" with Discover similar / Ask us to source one. An unpublished piece shows its snapshot name.
+- [ ] Lower the price of a saved test piece → "Price reduced since you saved this piece: $X → $Y". Raise it → no message.
+
+**Profile**
+- [ ] Preferences: several categories and colors, known bangle size 54–55 + round, custom budget → save, reload, edit.
+- [ ] Errors are shown for: min > max, a size of 120, custom budget with no numbers.
+- [ ] "No preference" chips save as no preference (the completion count goes up).
+- [ ] Birthday: Feb 29 saves. Remove works. (Locked-correction flow: set `birthday_locked_at` on the *test* customer in the staging DB → a change shows "request received" and creates a correction request.)
+- [ ] Notifications: all off on first visit. Toggle and save. "Unsubscribe from all" turns everything off. **No email arrives; no coupon is created.**
+
+**Engagement** (`ENGAGEMENT_TRACKING_ENABLED=true` in Preview)
+- [ ] Guest Recently Viewed fills in on the home and product pages. Account Recently Viewed lists views while signed in.
+- [ ] Clear history empties it.
+- [ ] Turning off "Remember pieces I view" clears it and stops recording.
+- [ ] `/privacy-policy` "Turn off" stops events; check the network tab: `/api/engagement` is no longer called.
+- [ ] Social proof (staging DB):
+  - [ ] Use 3 browsers to add the same piece to cart → the 4th browser sees "In 3 other shoppers’ carts", and a cart holder sees "In 2…".
+  - [ ] Remove from one cart → the count drops on the next load.
+  - [ ] Mark the piece sold/reserved → nothing shows.
+- [ ] Stale stats: with no aggregation run for > 30 min (or an empty stats table), only the live cart line can appear. With fewer than 2 other carts, nothing shows.
+- [ ] Production `/admin/engagement` still shows only real events.
+
+**Discovery**
+- [ ] A round 54 mm bangle → You Might Also Like is led by round bangles near 54. An oval bangle never gets round "similar size" picks.
+- [ ] With preferences 54–55 round: home "Curated for You" shows truthful reasons, and the product page shows "More in Your Size". A fresh account with no data shows **New Arrivals**.
+- [ ] Popular / Trending / Most Popular sort are absent while there is no data.
+- [ ] A sold product page shows "Discover Similar Pieces" + Request sourcing.
+- [ ] Once popular is visible, the "Most Popular" sort keeps category/color/price filters.
+
+**Regression**
+- [ ] Guest checkout and signed-in checkout (Stripe test card).
+- [ ] Cart add/remove/clear.
+- [ ] Rewards page.
+- [ ] A coupon code.
+- [ ] Store-credit code redemption.
+- [ ] A reserved piece can't be bought by others.
+- [ ] Admin login.
+- [ ] `/add` with photo + video upload, and a bracelet with "Suitable for wrist size".
+- [ ] `/edit` of an oval bangle keeps its wrist size.
+
+## P15. Production rollout (from the current state)
+
+Done already: migrations 146–151 applied, Phase 1 deployed with flags off, admin password changed.
+
+1. ~~Read-only check~~: done, 12/12 PASS.
+2. **Commit** the Phase 2 branch (after your authorization), open a PR, and let Vercel build the Preview.
+3. **Preview** (shared database, §P17):
+   - Apply migration 153.
+   - Designate the two test profiles.
+   - Set the Preview variables (§P17.5) and redeploy the Preview.
+   - Run the Preview items of §P14.
+   - Run the local-only items locally (§P17.8).
+4. **Merge and deploy to production with Phase 2 off.** Leave `CUSTOMER_PHASE2_FEATURES` unset. The only visible change is the improved "You Might Also Like". Spot-check: the home page, a product page, the shop page, and checkout in beta/live mode as configured.
+5. **Customer accounts (Phase 1)** must be on for the account features. Production currently has `CUSTOMER_ACCOUNTS_ENABLED` off.
+   - First, run the deferred Phase 1 checks on Preview: real OTP email, sign-in, a Stripe test order linked to the customer.
+   - Then set `CUSTOMER_ACCOUNTS_ENABLED=true` in production.
+6. **Privacy policy:** already applied in this branch, so it is published by the step-4 deploy. Check that `/privacy-policy` shows the new text and the analytics switch.
+7. **Production stage A:** set `CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications,recently_viewed,personalized` and redeploy.
+   - Verify: a heart appears on `/products`, `/account/saved` works, `/account/preferences` saves.
+8. **Tracking:** set `ENGAGEMENT_TRACKING_ENABLED=true` and redeploy.
+   - Verify after a few page views: `/admin/engagement` → "Events (24 h)" > 0, and "Aggregates" shows a recent run (lazy or cron).
+9. **Production stage B** (after about 1–2 weeks, once `/admin/engagement` shows "popular N/4" and "trending N/3" reached): append `,popular,trending,affinity` and redeploy.
+   - Sections appear only when the thresholds are met.
+10. **Production stage C:** append `,social_proof` and redeploy.
+    - Verify on a piece that is in other carts.
+11. **Monitor for 2 weeks:**
+    - `/admin/engagement`: run failures, events/day, excluded identities.
+    - Vercel → Observability: latency of `/api/products/interest` and `/api/discovery`, and function duration of the lazy runs.
+    - Rollback: drop the word and redeploy (§P2).
+
+## P16. Phase 1 operational items (status 2026-12-15)
+
+| Item | Status | Class |
+|---|---|---|
+| Admin password change | Done by owner | Completed |
+| Partner/employee password rotation (3 accounts) | **Done by owner** (2026-12-15) | Completed. A password change through `/approved-users` also signs the person out everywhere |
+| Sourcing-link rotation (2–3 links) | Not confirmed | Security follow-up, owner action. Links readable before 148 still work until rotated |
+| Supabase log export | Not confirmed. The Vercel export exists in `~/Documents/bbj-incident-evidence/` | **Time-sensitive** evidence preservation (Supabase log retention is short). Not a launch blocker |
+| Staff smoke test (admin login, `/add` photo+video, partner/employee login) | Not confirmed | Operational. Do it with step 4 of §P15 |
+| Legacy $50 referral credit | Implemented: never auto-applied at checkout, balance intact (read-only: one balance of $50). Redeemable only via staff-issued code credit to the verified email (security-remediation §6.3) | Non-blocking: decide when the customer next buys |
+
+## P17. Testing on the shared production database (migration 153)
+
+**Decision (owner, 2026-12-15):** no separate Supabase project. Preview uses the production database, the existing Stripe test keys and two designated test customer profiles. This is the reusable way to test customer-platform features, Phase 3 included.
+
+**Finding that limits scope:** 62 files read `orders`; only the sales report excludes test orders. Finalizing an order:
+- upserts the customer record and its counters;
+- marks pieces sold;
+- writes shipments and order payments;
+- writes the sourcing, credit and coupon ledgers.
+
+Making test checkout safe in the shared database would mean changing accounting, inventory, payouts, referrals and rewards. As instructed, shared-database testing is therefore limited to the **customer-account features and read-only checks**. Financial and inventory workflows are refused on Preview and tested locally (§P17.8).
+
+### P17.1 How a deployment is classified (`lib/test-environment.ts`)
+
+| `VERCEL_ENV` (set by Vercel on the server) | Kind | Behaviour |
+|---|---|---|
+| `production` | production | Unchanged |
+| `preview`, `development`, or missing on a production build | **test (restricted)** | Everything in §P17.2 |
+| missing, with `next dev` / vitest | local | Unchanged (owner's machine) |
+
+`SHARED_DB_TEST_GUARD=on` forces the restrictions. No `NEXT_PUBLIC_*` value or client input is ever trusted. The project exposes system variables (`autoExposeSystemEnvs: true`, verified 2026-12-15). **If that setting is ever turned off, production would fail closed and refuse checkout**, so keep it on.
+
+### P17.2 What a restricted deployment allows
+
+`middleware.ts` refuses every non-GET request except this allowlist, with 403 before any route runs. A few state-changing GETs are also refused.
+
+| Area | Preview | Guard |
+|---|---|---|
+| Browsing, product pages, discovery, privacy page | ✅ | Read-only |
+| Customer sign-in (OTP) | ✅ test accounts only | `request-code` / `verify-code` refuse any address whose customer records are not **all** designated. The linked record is re-checked. `getCustomerSession` returns null for a non-test customer |
+| `/api/account/*` (Saved Pieces, preferences, birthday, notifications, recently viewed, addresses, profile, requests) | ✅ test accounts only | Needs a session, which only a test account can hold |
+| Engagement events | ✅ recorded as test activity | `is_test = true`; read back only from the `…_test` aggregates |
+| Staff sign-in / sign-out | ✅ | For read-only smoke tests. It creates a revocable `staff_sessions` row |
+| Checkout (all payment routes), Stripe webhooks, `verify-admin` | ❌ | Middleware, plus an in-route guard in `/api/stripe/checkout` |
+| Admin/staff mutations, `/add`, `/edit`, uploads, employee portal actions | ❌ | Middleware |
+| Coupon/credit validation, subscribe, unlock-reservation | ❌ | Middleware |
+| Crons, unsubscribe links, rewards verify links, revalidate | ❌ (any method) | Middleware. Vercel also runs crons only on production |
+
+**Second layer, independent of route matching (`lib/supabase-write-guard.ts`).** On a restricted deployment the service client (`supabaseAdmin`) is wrapped. Reads are unrestricted. Writes (insert / update / upsert / delete) reach the database only for the customer-account, engagement and staff-session tables listed in `TEST_DEPLOYMENT_WRITABLE_TABLES`; RPCs only for `TEST_DEPLOYMENT_CALLABLE_FUNCTIONS` (sign-in linking, rate limit, recently viewed, the **test** aggregation, and three read-only functions); storage uploads and removals never. Anything else resolves to an error without contacting the database. This catches what middleware cannot: pages that write while rendering (campaign auto-expiry, SKU backfill on edit pages), server actions, GET side effects. No order, payment, product, inventory, credit, coupon, campaign or public-aggregate table is writable.
+
+Also:
+- Sign-in on a restricted deployment calls `customer_account_link` with `p_backfill = false`: it never attaches orders or store credits by email. It only sets the test customer's own `auth_user_id`, activation and `last_login_at` (not order counters).
+- `/api/stripe/webhook` and `/api/stripe/checkout` refuse inside the route as well as in middleware.
+- Staff sign-in is allowed, but every staff mutation is refused by middleware and by the write guard.
+
+### P17.3 Test customer accounts
+
+`customers.is_test_account` (migration 153), keyed by the permanent customer id, is the only authority. There is no hard-coded email list.
+
+**Effect:**
+- On Preview, only these accounts can sign in or receive email.
+- Everywhere, their engagement is test activity: excluded from public statistics, popularity, trending, affinity and (Phase 3) customer analytics.
+
+**No effect on:** orders, rewards, credits, balances, referral codes or any other field. Past orders keep the classification they were created with: payment mode comes from the Stripe session id Stripe assigned (`cs_live_` / `cs_test_`), never from the customer's test status. A test account can still make genuine purchases in production.
+
+**Who can change it:**
+- an admin, at `/customers-admin/[id]` → "Mark as test account": admin-only, same-origin, audited in `audit_logs`. Partners and employees can't. The badge appears on the customer list and detail pages, never on the storefront;
+- or the SQL below.
+
+The owner's two existing test profiles were checked read-only on 2026-12-15 (their ids and emails are kept out of the repository; they were given to the owner directly). One has a single historical live order (`cs_live_`, cancelled): it stays a real order, because order classification comes from the Stripe session, never from the customer's test flag. Neither profile has store credits or a linked sign-in, and the two records stay separate. Designation changes no order, counter, credit or reward.
+
+Designation SQL (SQL editor, after migration 153). Fill in the two customer ids and emails; it changes exactly those two rows, or nothing:
+```sql
+BEGIN;
+UPDATE public.customers
+   SET is_test_account = true, test_account_changed_at = now(), test_account_changed_by = 'owner (SQL)'
+ WHERE id IN ('<customer id 1>', '<customer id 2>')
+   AND lower(btrim(customer_email)) IN ('<email 1>', '<email 2>');
+-- Expect exactly 2. If not, run ROLLBACK instead of COMMIT.
+SELECT id, customer_email, is_test_account FROM public.customers WHERE is_test_account;
+COMMIT;
+```
+To undo: the same statement with `is_test_account = false`, or the admin button.
+
+### P17.4 Migration 153
+
+It is additive and changes no existing row:
+- `customers.is_test_account` (+ changed-at/by);
+- `engagement_events.is_test`, `cart_interest.is_test`;
+- the `product_engagement_stats_test`, `product_affinity_test` and `engagement_aggregation_runs_test` tables;
+- `refresh_product_engagement_stats()` replaced by migration 151's function **plus exclusion filters only** (a test proves the rest is identical);
+- a new `refresh_product_engagement_stats_test()` that reads only test activity and writes only test tables.
+
+Locally, it applies twice cleanly; `migration_151_test.sql` and `migration_153_test.sql` pass.
+
+Apply it in the SQL editor by pasting `supabase/migration_153.sql`. Its final SELECT must return one row with every column `t`. Then rerun `supabase/tests/production_security_summary.sql`: all rows must still be PASS.
+
+**Apply it before Phase 2 reaches production.** Without it, engagement writes fail safely (nothing is recorded) and Preview sign-in refuses everyone.
+
+### P17.4a Migration 154
+
+Found in Preview acceptance: every aggregation run from the app failed with 21000 "DELETE requires a WHERE clause" (visible as `failed` rows in `engagement_aggregation_runs_test`). Supabase's `pg_safeupdate` refuses a bare `DELETE FROM t;` on API connections, and both aggregation functions cleared the affinity table that way, so no popularity, trending, affinity or social-proof statistics were ever written, public or test. The SQL editor does not load `pg_safeupdate`, which hid it.
+
+Migration 154 replaces both functions with migration 153's bodies, changing only that statement to `DELETE ... WHERE true` (a test proves the rest is identical). It changes no row.
+
+Apply it in the SQL editor by pasting `supabase/migration_154.sql`. Its final SELECT must return one row with every column `t`. **Apply it before Phase 2 reaches production**, and before testing social proof, popular, trending or affinity on Preview.
+
+### P17.5 Preview environment variables
+
+Unchanged and shared: the Supabase URL and keys, `CUSTOMER_AUTH_SECRET`, `RESEND_*`, `CUSTOMER_INVITATIONS_ENABLED=false`.
+
+Checked 2026-12-15 by key prefix only (values never displayed):
+- `STRIPE_SECRET_KEY` = `sk_test_…`
+- `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` = `pk_test_…`
+
+Preview now uses these whatever `NEXT_PUBLIC_CHECKOUT_MODE` says, and disables Stripe if that key were ever live.
+
+To change (Vercel → Settings → Environment Variables):
+1. `CUSTOMER_ACCOUNTS_ENABLED` and `ENGAGEMENT_TRACKING_ENABLED` are each one variable for "Preview, Production" (value `false`). Edit each so it is **Production only, value unchanged**. Then add a Preview value `true` (optionally limited to the branch).
+2. Add, Preview only:
+   - `CUSTOMER_PHASE2_FEATURES=saved_pieces,jade_preferences,birthday,notifications,recently_viewed,personalized,social_proof,popular,trending,affinity`
+   - `ENGAGEMENT_CONFIG={"cart_min_display":1,"views_min_generic_display":2,"views_min_count_display":2,"saves_min_display":2,"popular_min_identities":2,"popular_min_score":2,"popular_min_products":1,"trending_min_identities":2,"trending_min_score":2,"trending_min_products":1,"affinity_min_coviewers":2,"affinity_min_display":1,"refresh_interval_minutes":2}`. Lower thresholds, so two testers can see social proof and rankings. They apply only to test aggregates.
+3. Optional, Preview only:
+   - `NEXT_PUBLIC_CHECKOUT_MODE=beta`, so the storefront honestly says checkout is off.
+   - `NEXT_PUBLIC_SITE_URL=<the branch's Preview URL>`. This requires splitting that all-environment variable the same way.
+   - `TEST_EMAIL_RECIPIENTS=<comma list>`, only if a staff inbox should also get Preview mail.
+4. Redeploy the Preview.
+
+Not needed: a Preview webhook endpoint or secret (webhooks are refused on Preview), a new `CUSTOMER_AUTH_SECRET`, or any paid service.
+
+### P17.6 Isolation summary
+
+- **Payments:** Preview cannot reach live Stripe (key-prefix check). It cannot create checkouts at all, and refuses webhooks.
+- **Webhooks, all deployments:** a valid signature is required except under local `next dev` (no `VERCEL_ENV` and `NODE_ENV` development/test; every Vercel deployment sets `VERCEL_ENV`, and a deployed build has `NODE_ENV=production`, so the exception cannot activate there). A missing secret or invalid signature returns 400. Redeliveries stay idempotent (`stripe_webhook_events`).
+  - The unsigned path existed before this change only when `NEXT_PUBLIC_CHECKOUT_MODE` was not `live`. Production runs in live mode (every recent order has a `cs_live_` session), where signatures were already required, so production was not exposed and no separate hotfix is needed. The fix ships with Phase 2. Before the handlers run, `rejectCrossModeEvent` rejects an event whose `livemode` differs from the deployment's, or that refers to an order of the other mode. Orders with no session count as real. Each rejection is written to `audit_logs` as `stripe_webhook_rejected_cross_mode`.
+- **Financial reports:** no test order can be created from Preview. The sales report keeps excluding `cs_test_` orders. Production has **0** `cs_test_` orders (read-only, 2026-12-15).
+- **Engagement:**
+  - Public aggregates exclude `is_test` events and carts, and test accounts' events and saves.
+  - Preview writes only test activity and reads only the `…_test` tables. Its cache keys carry the scope, so test results never reach a public cache.
+  - `/admin/engagement` on Preview is labelled "Test deployment: test activity only".
+- **Email:** every Resend client comes from `lib/email/guarded-resend.ts`. On Preview it drops all recipients except designated test accounts and `TEST_EMAIL_RECIPIENTS`, and refuses broadcasts. OTP mail (Supabase Auth) is gated in `request-code`.
+- **Analytics:** Preview loads no Google Analytics, Vercel Analytics or Speed Insights, and shows a "Test deployment" notice.
+
+### P17.7 Phase 3 rule
+
+Every new analytics, AI or marketing reader must:
+- exclude `customers.is_test_account` and `is_test` activity by default;
+- read aggregates through `engagementTables()`;
+- send email only through `createResend()`.
+
+`__tests__/security/shared-db-testing.test.ts` enforces the last two.
+
+### P17.8 Local-only tests (refused on Preview)
+
+These need a database that is not production:
+- guest and signed-in checkout;
+- Stripe test webhooks;
+- coupons, store credit and referral redemption;
+- reservation purchase;
+- `/add`, `/edit` and media uploads;
+- cron jobs.
+
+Free option: a local Supabase stack. Docker is installed.
+1. `npx supabase init && npx supabase start`.
+2. Load the schema only: `supabase db dump --schema-only --db-url <production connection string>`. The dump only reads production.
+3. Run `next dev` with the local Supabase URL and keys plus the existing Stripe test keys.
+4. Run `stripe listen --forward-to localhost:3000/api/stripe/webhook`.
+
+Never point `next dev` at production while testing these flows.

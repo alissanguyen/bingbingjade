@@ -3,7 +3,7 @@
  * Uses Resend. SERVER-SIDE ONLY.
  */
 
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 const ADMIN_EMAIL = "contact@bingbingjade.com";
@@ -12,7 +12,7 @@ const JADE_BANNER = "https://images.unsplash.com/photo-1705931396849-93822983c1d
 function getResend() {
   const key = process.env.RESEND_API_KEY;
   if (!key) return null;
-  return new Resend(key);
+  return createResend(key);
 }
 
 function brandedLayout(bannerHeadline: string, bannerEyebrow: string, content: string): string {

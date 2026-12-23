@@ -33,6 +33,8 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { supabaseAdmin } from "../supabase-admin";
 import { customerAccountsEnabled } from "./flags";
+import { isSharedDataTestDeployment } from "../test-environment";
+import { isTestCustomer } from "./test-accounts";
 
 const SECURE_COOKIES = process.env.NODE_ENV === "production";
 // __Host- (production): the browser only accepts it Secure, host-only, Path=/,
@@ -151,6 +153,10 @@ export const getCustomerSession = cache(async (): Promise<CustomerSession | null
     .maybeSingle();
 
   if (!customer || customer.account_status !== "active" || customer.auth_user_id !== session.auth_user_id) return null;
+
+  // Restricted test deployment (shared production data): only a designated
+  // test account is ever signed in, even with an otherwise valid session.
+  if (isSharedDataTestDeployment() && (await isTestCustomer(customer.id)) !== true) return null;
 
   if (Date.now() - new Date(session.last_seen_at).getTime() > LAST_SEEN_THROTTLE_MS) {
     // Best effort; never blocks the request.

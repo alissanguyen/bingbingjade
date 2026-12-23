@@ -7,6 +7,7 @@ import { productSlug } from "@/lib/slug";
 import { productThumbUrl } from "@/lib/storage";
 import { requiresInquiry } from "@/lib/price";
 import { getCategoryLabel } from "../products/categories";
+import { SaveButton } from "@/app/components/saved/SaveButton";
 
 function fmtPrice(price: number): string {
   return requiresInquiry(price) ? "Inquire for Pricing" : `$${price.toFixed(2)}`;
@@ -161,11 +162,10 @@ export function FeaturedCarousel({ products }: { products: FeaturedProduct[] }) 
                 : null;
 
             return (
+              <div key={product.id} className="relative shrink-0 w-[80vw] sm:w-[calc(50%-10px)] lg:w-[calc(25%-15px)] min-w-55 max-w-xs" style={{ scrollSnapAlign: "start" }}>
               <Link
-                key={product.id}
                 href={`/products/${productSlug(product)}`}
-                style={{ scrollSnapAlign: "start" }}
-                className={`group rounded-2xl border overflow-hidden hover:shadow-lg transition-all block shrink-0 w-[80vw] sm:w-[calc(50%-10px)] lg:w-[calc(25%-15px)] min-w-55 max-w-xs ${isSold
+                className={`group rounded-2xl border overflow-hidden hover:shadow-lg transition-all block w-full h-full ${isSold
                   ? "border-gray-300 dark:border-gray-700 bg-gray-900/20 dark:bg-gray-700"
                   : "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:border-emerald-300 dark:hover:border-emerald-700"
                   }`}
@@ -409,6 +409,8 @@ export function FeaturedCarousel({ products }: { products: FeaturedProduct[] }) 
                   </div>
                 </div>
               </Link>
+              <SaveButton productId={product.id} productName={product.name} />
+              </div>
             );
           })}
         </div>

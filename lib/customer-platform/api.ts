@@ -21,3 +21,25 @@ export async function customerApiGuard(
   if (!session) return { response: NextResponse.json({ error: "Please sign in again." }, { status: 401, headers: NO_STORE }) };
   return { session };
 }
+
+/**
+ * Phase 2 account routes: 404 unless the feature is listed in
+ * CUSTOMER_PHASE2_FEATURES, then the normal customer guard (accounts flag,
+ * same-origin for mutations, verified session).
+ */
+export async function phase2CustomerGuard(
+  req: Request,
+  feature: import("./flags").Phase2Feature,
+  opts: { mutation: boolean },
+): Promise<{ session: CustomerSession } | { response: NextResponse }> {
+  const { phase2Enabled } = await import("./flags");
+  if (!phase2Enabled(feature)) return { response: NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_STORE }) };
+  return customerApiGuard(req, opts);
+}
+
+/** Per-customer write cap for Phase 2 account mutations (fails open on limiter error). */
+export async function phase2WriteAllowed(customerId: string, bucket: string, max = 120): Promise<boolean> {
+  const { consumeRate, hashIdentifier } = await import("./rate-limit");
+  const r = await consumeRate({ bucket: `p2_${bucket}_1h`, windowSeconds: 3600, max }, hashIdentifier("p2_customer", customerId));
+  return r !== false;
+}

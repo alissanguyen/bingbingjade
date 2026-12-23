@@ -4,25 +4,16 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { SignOutButton } from "./SignOutButton";
 
-// Only implemented features appear here. Phase 2 adds entries (Saved Pieces,
-// Jade Preferences, …) to this list when — and only when — they ship.
-export const ACCOUNT_NAV = [
-  { href: "/account", label: "Overview", exact: true },
-  { href: "/account/orders", label: "My Orders" },
-  { href: "/account/collection", label: "My Jade Collection" },
-  { href: "/account/rewards", label: "Rewards & Offers" },
-  { href: "/account/addresses", label: "My Addresses" },
-  { href: "/account/settings", label: "Account Settings" },
-] as const;
+import { ACCOUNT_NAV, type NavItem } from "./account-nav";
 
-export function AccountNav() {
+export function AccountNav({ items = ACCOUNT_NAV }: { items?: readonly NavItem[] }) {
   const pathname = usePathname();
   return (
     <nav aria-label="Account">
       <p className="hidden lg:block text-[10px] font-semibold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 mb-4">My Account</p>
       <ul className="flex lg:flex-col gap-1 overflow-x-auto -mx-4 px-4 lg:mx-0 lg:px-0 pb-1 lg:pb-0 [scrollbar-width:none]">
-        {ACCOUNT_NAV.map((item) => {
-          const active = "exact" in item && item.exact ? pathname === item.href : pathname === item.href || pathname.startsWith(item.href + "/");
+        {items.map((item) => {
+          const active = item.exact ? pathname === item.href : pathname === item.href || pathname.startsWith(item.href + "/");
           return (
             <li key={item.href} className="shrink-0">
               <Link

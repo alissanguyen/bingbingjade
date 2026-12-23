@@ -59,6 +59,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const clearCart = useCallback(() => {
     clearAll();
     setItems([]);
+    // Ends this shopper's active-cart presence (e.g. after a completed order).
+    trackEngagement({ type: "cart_clear" });
   }, []);
 
   return (

@@ -30,7 +30,8 @@ Status vocabulary used throughout:
 | Deployed application | **Security hotfix + Phase 1 (flags off) deployed to production** 2026-12-15 (merge `e739ea3`). Verified read-only: storefront 200, staff pages require the new session, legacy cookies rejected, `verify-admin` 404, `/login` 404, `/account` → home, engagement 204 |
 | Migration 150 (staff sessions, storage policies, deny-by-default) | **Applied to production** (2026-12-15) and **verified** (summary 10/10 PASS) |
 | Feature flags (Production) | Owner confirmed accounts, invitations and engagement are **off** |
-| Remaining owner actions | Staff smoke test, partner/employee password rotation, sourcing link rotation, Supabase log export (§13 steps 6–9) |
+| Partner/employee passwords | **Rotated by owner** (2026-12-15) |
+| Remaining owner actions | Staff smoke test, sourcing link rotation, Supabase log export (§13 steps 6–9) |
 
 ---
 
@@ -72,23 +73,23 @@ Severity is the practical impact for this business.
 | V2 | `adjust_store_credit_balance` (and other SECURITY DEFINER functions) executable by anon | Critical | Fixed by 148. Applied and verified |
 | V3 | `reviews.order_id` / `customer_id` publicly readable | Medium | Fixed by 148. Applied and verified |
 | V4 | `site_banners` readable and **writable** by anon | High | Fixed by 149. Applied and verified |
-| V5 | Admin cookie `admin_session` contains the raw admin password; partner cookies are signed with the admin password | Critical | Fixed in code (staff sessions, §5). **Not deployed** |
-| V6 | Legacy referral credit is auto-applied to any checkout that types the owner's email | High | Fixed in code (§6). **Not deployed** |
+| V5 | Admin cookie `admin_session` contains the raw admin password; partner cookies are signed with the admin password | Critical | Fixed in code (staff sessions, §5). **Deployed** 2026-12-15 (`e739ea3`) |
+| V6 | Legacy referral credit is auto-applied to any checkout that types the owner's email | High | Fixed in code (§6). **Deployed** 2026-12-15 (`e739ea3`) |
 | V7 | Public storage policies let anyone upload to `product-images` / `product-videos` | Medium | Fixed by migration 150. **Not applied** |
 
 ### 4.2 Additional vulnerabilities found in this remediation
 
 | # | Vulnerability | Severity | Status |
 |---|---|---|---|
-| A1 | **Legacy referral credit is never deducted** when it is used: `commitDiscount` returns without touching `customers.store_credit_balance`, so the same balance could be spent on every order. Production: 0 orders have ever used it. | High | Fixed in code (auto-apply removed). **Not deployed** |
-| A2 | `/api/stripe/verify-admin` checks the admin password with no rate limit in every checkout mode, making it an online brute-force endpoint | High | Fixed in code (404 in live mode; rate limited otherwise). **Not deployed** |
-| A3 | No login rate limiting for admin or partner/employee logins; non-constant-time password comparisons | High | Fixed in code. **Not deployed** |
-| A4 | Changing a staff password via the admin page does **not** sign out that person's existing sessions (`session_version` was bumped only by "revoke sessions" or suspension) | High | Fixed in code. **Not deployed** |
-| A5 | Staff password hashes would be written into `audit_logs.new_value` whenever an admin changes a password. Production: 0 such rows. | Medium | Fixed in code (redacted). **Not deployed** |
-| A6 | Customer-specific codes bypass ownership when there is no checkout email (Stripe-hosted checkout validates before the email is typed). This affects personal coupons, welcome codes and referral first-order checks. Personal coupons are never checked against their owner's email at all. | Medium | Fixed in code (§6). **Not deployed** |
-| A7 | `/orders/BBJ-####` shows the customer's first name, items, prices and carrier tracking numbers to anyone, and order numbers are sequential | Medium | Fixed in code (view key, §6.4). **Not deployed** |
-| A8 | Admin login `redirectTo` accepts absolute URLs (open redirect after login) | Low | Fixed in code. **Not deployed** |
-| A9 | Staff password hashing used PBKDF2-SHA256 with 100,000 iterations | Low | Raised to 600,000; legacy hashes upgrade on next login. **Not deployed** |
+| A1 | **Legacy referral credit is never deducted** when it is used: `commitDiscount` returns without touching `customers.store_credit_balance`, so the same balance could be spent on every order. Production: 0 orders have ever used it. | High | Fixed in code (auto-apply removed). **Deployed** 2026-12-15 (`e739ea3`) |
+| A2 | `/api/stripe/verify-admin` checks the admin password with no rate limit in every checkout mode, making it an online brute-force endpoint | High | Fixed in code (404 in live mode; rate limited otherwise). **Deployed** 2026-12-15 (`e739ea3`) |
+| A3 | No login rate limiting for admin or partner/employee logins; non-constant-time password comparisons | High | Fixed in code. **Deployed** 2026-12-15 (`e739ea3`) |
+| A4 | Changing a staff password via the admin page does **not** sign out that person's existing sessions (`session_version` was bumped only by "revoke sessions" or suspension) | High | Fixed in code. **Deployed** 2026-12-15 (`e739ea3`) |
+| A5 | Staff password hashes would be written into `audit_logs.new_value` whenever an admin changes a password. Production: 0 such rows. | Medium | Fixed in code (redacted). **Deployed** 2026-12-15 (`e739ea3`) |
+| A6 | Customer-specific codes bypass ownership when there is no checkout email (Stripe-hosted checkout validates before the email is typed). This affects personal coupons, welcome codes and referral first-order checks. Personal coupons are never checked against their owner's email at all. | Medium | Fixed in code (§6). **Deployed** 2026-12-15 (`e739ea3`) |
+| A7 | `/orders/BBJ-####` shows the customer's first name, items, prices and carrier tracking numbers to anyone, and order numbers are sequential | Medium | Fixed in code (view key, §6.4). **Deployed** 2026-12-15 (`e739ea3`) |
+| A8 | Admin login `redirectTo` accepts absolute URLs (open redirect after login) | Low | Fixed in code. **Deployed** 2026-12-15 (`e739ea3`) |
+| A9 | Staff password hashing used PBKDF2-SHA256 with 100,000 iterations | Low | Raised to 600,000; legacy hashes upgrade on next login. **Deployed** 2026-12-15 (`e739ea3`) |
 | A10 | Newly created tables and functions are automatically granted to anon and authenticated (Supabase default privileges): the root cause of V1, V2 and V4 | High (systemic) | Fixed by migration 150 (deny-by-default) and a CI guard (§9). **Not applied** |
 | A11 | `product-images` / `product-videos` can be **listed** by anyone (37 and 6 legacy files from March 2026). Product-cost receipts and expense invoices live in the public `jade-images` bucket. That bucket is not listable, and its paths are unguessable, but anyone holding a URL can open a receipt. | Low | Listing: accepted, public product media only. Receipts: **recommended** move to a private bucket (§12). |
 

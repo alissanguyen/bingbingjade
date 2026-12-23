@@ -1051,7 +1051,7 @@ export function isShipNowOrder(items: { inventory_type?: string | null }[]): boo
 
 // ── Confirmation email (Resend) ───────────────────────────────────────────────
 
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 
 /**
  * Send a branded order confirmation email via Resend.
@@ -1280,7 +1280,7 @@ export async function sendOrderConfirmationEmail(params: OrderConfirmationEmailP
     return;
   }
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = process.env.RESEND_FROM_EMAIL_ORDER_CONFIRMATION ?? "BingBing Jade <orders@bingbingjade.com>";
   const { html, subject } = buildOrderConfirmationHtml(params);
 
@@ -1481,7 +1481,7 @@ export async function sendOrderStatusEmail(params: {
   const meta = STATUS_META[params.newStatus];
   if (!meta) return;
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = "BingBing Jade <notification@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const trackUrl = orderTrackUrl(siteUrl, params.orderNumber);
@@ -1604,7 +1604,7 @@ export async function sendDeliveryDateEmail(params: {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return;
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = "BingBing Jade <notification@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const trackUrl = orderTrackUrl(siteUrl, params.orderNumber);
@@ -1718,7 +1718,7 @@ export async function sendAvailabilityConfirmationEmail(params: {
     return;
   }
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = process.env.RESEND_FROM_EMAIL_ORDER_CONFIRMATION ?? "BingBing Jade <orders@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const trackUrl = orderTrackUrl(siteUrl, params.orderNumber);
@@ -2001,7 +2001,7 @@ export async function sendLivestreamOrderPlacedEmail(params: LivestreamOrderPlac
     return;
   }
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = process.env.RESEND_FROM_EMAIL_ORDER_CONFIRMATION ?? "BingBing Jade <orders@bingbingjade.com>";
   const { html, subject } = buildLivestreamOrderPlacedHtml(params);
 
@@ -2038,7 +2038,7 @@ export async function sendAuthorizationReleasedEmail(params: {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return;
 
-  const resend = new Resend(apiKey);
+  const resend = createResend(apiKey);
   const from = "BingBing Jade <notification@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const customerCancelled = params.reason === "customer_cancelled";

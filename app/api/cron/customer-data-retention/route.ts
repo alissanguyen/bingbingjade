@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { engagementRetentionDays } from "@/lib/customer-platform/flags";
+import { engagementConfig } from "@/lib/engagement/config";
 
 // GET /api/cron/customer-data-retention
 // Daily housekeeping for customer-account infrastructure tables ONLY:
 //   - engagement_events older than ENGAGEMENT_RETENTION_DAYS (default 90)
 //   - auth rate-limit events older than 2 days (limits look back ≤ 1 hour)
 //   - customer sessions that expired or were revoked more than 30 days ago
+//   - Phase 2 (migration_151): personal Recently Viewed rows older than the
+//     history window (default 30 days), cart-interest rows idle for 35 days,
+//     aggregation run logs older than 30 days
 // Never touches orders, customers, rewards, coupons, addresses or audit logs.
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
@@ -36,6 +40,23 @@ export async function GET(req: NextRequest) {
     .delete({ count: "exact" })
     .lt("revoked_at", monthAgo);
   result.sessions_deleted = expErr || revErr ? `error:${(expErr ?? revErr)!.code}` : (expCount ?? 0) + (revCount ?? 0);
+
+  // Phase 2 tables (absent before migration_151 → reported, never fatal).
+  const historyCutoff = new Date(Date.now() - engagementConfig().recent_history_days * 86_400_000).toISOString();
+  const { count: rvCount, error: rvErr } = await supabaseAdmin
+    .from("customer_recent_views").delete({ count: "exact" }).lt("last_viewed_at", historyCutoff);
+  result.recent_views_deleted = rvErr ? `error:${rvErr.code}` : rvCount ?? 0;
+
+  const cartCutoff = new Date(Date.now() - 35 * 86_400_000).toISOString();
+  const { count: ciCount, error: ciErr } = await supabaseAdmin
+    .from("cart_interest").delete({ count: "exact" })
+    .lt("last_activity_at", cartCutoff)
+    .or(`checkout_started_at.is.null,checkout_started_at.lt.${cartCutoff}`);
+  result.cart_interest_deleted = ciErr ? `error:${ciErr.code}` : ciCount ?? 0;
+
+  const { count: runCount, error: runErr } = await supabaseAdmin
+    .from("engagement_aggregation_runs").delete({ count: "exact" }).lt("started_at", monthAgo);
+  result.aggregation_runs_deleted = runErr ? `error:${runErr.code}` : runCount ?? 0;
 
   console.log("[cron/customer-data-retention]", JSON.stringify(result));
   return NextResponse.json({ ok: true, ...result });
