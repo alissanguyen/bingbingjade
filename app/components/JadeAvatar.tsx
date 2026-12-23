@@ -4,16 +4,13 @@ import { useId } from "react";
 import { JADE_AVATARS } from "@/lib/customer-platform/avatar";
 
 /**
- * A jade Ping An Kou disc: translucent ring with a soft highlight, on a pale
- * backdrop. Gradient ids are per-instance (useId), so a copy hidden inside a
+ * Default customer avatar: a plain person silhouette on a muted jade-toned
+ * disc. Gradient ids are per-instance (useId), so a copy hidden inside a
  * closed menu never breaks a visible one.
  */
 export function JadeAvatar({ index, size = 28, className = "", title }: { index: number; size?: number; className?: string; title?: string }) {
   const p = JADE_AVATARS[((index % JADE_AVATARS.length) + JADE_AVATARS.length) % JADE_AVATARS.length];
-  const uid = useId().replace(/:/g, "");
-  const ring = `jr${uid}`;
-  const shine = `js${uid}`;
-  const hole = `jh${uid}`;
+  const grad = `ja${useId().replace(/:/g, "")}`;
   return (
     <svg
       width={size}
@@ -27,35 +24,19 @@ export function JadeAvatar({ index, size = 28, className = "", title }: { index:
     >
       {title && <title>{title}</title>}
       <defs>
-        <radialGradient id={ring} cx="34%" cy="30%" r="78%">
+        <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={p.light} />
-          <stop offset="55%" stopColor={p.mid} />
-          <stop offset="100%" stopColor={p.dark} />
-        </radialGradient>
-        <linearGradient id={shine} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.85" />
-          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-        </linearGradient>
-        <radialGradient id={hole} cx="50%" cy="42%" r="60%">
-          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
           <stop offset="100%" stopColor={p.bg} />
-        </radialGradient>
+        </linearGradient>
+        <clipPath id={`${grad}c`}>
+          <circle cx="20" cy="20" r="20" />
+        </clipPath>
       </defs>
-      <circle cx="20" cy="20" r="20" fill={p.bg} />
-      {/* The disc: ring with a centre hole (even-odd), slightly translucent like jade. */}
-      <path
-        fillRule="evenodd"
-        d="M20 6.5a13.5 13.5 0 1 1 0 27a13.5 13.5 0 1 1 0-27Zm0 8.3a5.2 5.2 0 1 0 0 10.4a5.2 5.2 0 1 0 0-10.4Z"
-        fill={`url(#${ring})`}
-        fillOpacity="0.93"
-      />
-      <circle cx="20" cy="20" r="5.2" fill={`url(#${hole})`} />
-      {/* Rims: a faint outer edge and an inner bevel. */}
-      <circle cx="20" cy="20" r="13.25" fill="none" stroke={p.dark} strokeOpacity="0.28" strokeWidth="0.5" />
-      <circle cx="20" cy="20" r="5.45" fill="none" stroke={p.dark} strokeOpacity="0.35" strokeWidth="0.5" />
-      {/* Glow on the upper-left of the ring. */}
-      <path d="M10.4 16.2a10.4 10.4 0 0 1 7.4-7" fill="none" stroke={`url(#${shine})`} strokeWidth="2.2" strokeLinecap="round" />
-      <circle cx="26.5" cy="27.2" r="0.9" fill="#ffffff" fillOpacity="0.35" />
+      <circle cx="20" cy="20" r="20" fill={`url(#${grad})`} />
+      <g clipPath={`url(#${grad}c)`} fill="#ffffff" fillOpacity="0.95">
+        <circle cx="20" cy="15.2" r="6.4" />
+        <path d="M7.5 34.5c0-6.6 5.6-11.2 12.5-11.2s12.5 4.6 12.5 11.2V40h-25Z" />
+      </g>
     </svg>
   );
 }

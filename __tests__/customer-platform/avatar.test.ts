@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AVATAR_COUNT, JADE_AVATARS, avatarIndexFor, parseAvatarIndex } from "@/lib/customer-platform/avatar";
 
-describe("default jade avatars", () => {
+describe("default avatars", () => {
   it("offers eight palettes", () => {
     expect(AVATAR_COUNT).toBe(8);
-    expect(JADE_AVATARS.map((a) => a.key)).toEqual(["imperial", "icy", "lavender", "honey", "pale", "sage", "pink", "teal"]);
+    expect(JADE_AVATARS.map((a) => a.key)).toEqual(["jade", "sage", "rose", "champagne", "lavender", "teal", "honey", "celadon"]);
   });
 
   it("is deterministic per customer id (same on every session and device)", () => {

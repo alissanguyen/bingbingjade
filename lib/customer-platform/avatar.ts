@@ -1,5 +1,5 @@
 /**
- * Default customer avatars: jade Ping An Kou discs in eight colours.
+ * Default customer avatars: a person silhouette on eight muted jade tones.
  *
  * Pure and client-safe. The avatar is derived from the customer's id, never
  * from their name or email, so it needs no database column or migration:
@@ -17,23 +17,22 @@ export const CUSTOMER_AVATAR_COOKIE = "bbj_avatar";
 export type JadeAvatarPalette = {
   key: string;
   label: string;
-  /** Soft backdrop disc. */
+  /** Disc colour, muted jade-inspired tones. */
   bg: string;
-  /** Ring gradient: highlight → body → deep edge. */
+  /** Slightly lighter top tone for a soft gradient. */
   light: string;
-  mid: string;
-  dark: string;
 };
 
+/** Plain person silhouette on a muted jade-toned disc. */
 export const JADE_AVATARS: readonly JadeAvatarPalette[] = [
-  { key: "imperial", label: "Imperial green", bg: "#dcebe0", light: "#7cc59a", mid: "#1f7a4a", dark: "#0d4429" },
-  { key: "icy", label: "Icy white", bg: "#eef2f1", light: "#ffffff", mid: "#dde7e3", dark: "#a9bdb6" },
-  { key: "lavender", label: "Lavender", bg: "#ece9f3", light: "#ece6f8", mid: "#b3a7d3", dark: "#76689f" },
-  { key: "honey", label: "Honey yellow", bg: "#f5eedb", light: "#f8e8b5", mid: "#d6ad55", dark: "#9c7224" },
-  { key: "pale", label: "Pale green", bg: "#e8f2e9", light: "#eef8ec", mid: "#b2d8b2", dark: "#76a97b" },
-  { key: "sage", label: "Sage green", bg: "#e6ece6", light: "#dfe8dd", mid: "#9cb09a", dark: "#647b63" },
-  { key: "pink", label: "Soft pink", bg: "#f5e9ea", light: "#f9e6e9", mid: "#dba8b0", dark: "#a8707a" },
-  { key: "teal", label: "Deep teal", bg: "#dbe9e8", light: "#7fbfb8", mid: "#2b7c78", dark: "#134a48" },
+  { key: "jade", label: "Jade green", bg: "#2f5d45", light: "#3d7257" },
+  { key: "sage", label: "Sage", bg: "#93a995", light: "#a5b9a6" },
+  { key: "rose", label: "Dusty rose", bg: "#c09ba1", light: "#cdadb2" },
+  { key: "champagne", label: "Champagne", bg: "#bfae86", light: "#ccbe9a" },
+  { key: "lavender", label: "Lavender", bg: "#a39dc0", light: "#b3aecd" },
+  { key: "teal", label: "Deep teal", bg: "#3b6b6a", light: "#4b7f7e" },
+  { key: "honey", label: "Honey", bg: "#c39a5b", light: "#cfab72" },
+  { key: "celadon", label: "Celadon", bg: "#7fa392", light: "#92b4a4" },
 ];
 
 export const AVATAR_COUNT = JADE_AVATARS.length;

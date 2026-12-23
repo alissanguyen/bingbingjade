@@ -59,7 +59,7 @@ export function useCustomerAvatar(): { signedIn: boolean; avatar: number | null 
   return { signedIn, avatar };
 }
 
-/** The signed-in mark: the customer's jade avatar, or a neutral jade ring while it loads. */
+/** The signed-in mark: the customer's default avatar, or a neutral jade ring while it loads. */
 export function SignedInAvatar({ avatar, size = 26 }: { avatar: number | null; size?: number }) {
   if (avatar === null) {
     return <span aria-hidden="true" style={{ width: size, height: size }} className="inline-block rounded-full bg-emerald-50 dark:bg-emerald-950 ring-2 ring-emerald-200 dark:ring-emerald-800" />;
@@ -135,10 +135,7 @@ export function AccountMenuDesktop() {
         <div role="menu" className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 shadow-lg py-2 z-50">
           <div className="flex items-center gap-3 px-4 pt-1 pb-3 mb-1 border-b border-gray-100 dark:border-gray-800">
             <SignedInAvatar avatar={avatar} size={34} />
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">You&rsquo;re signed in</p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Your jade journey ♡</p>
-            </div>
+            <p className="min-w-0 text-xs leading-snug text-gray-600 dark:text-gray-300">Welcome back to your jade journey <span className="text-emerald-600 dark:text-emerald-400">♡</span></p>
           </div>
           <Link role="menuitem" href="/account" className={item}>My Account</Link>
           <Link role="menuitem" href="/account/orders" className={item}>My Orders</Link>
