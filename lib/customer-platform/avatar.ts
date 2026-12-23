@@ -58,19 +58,20 @@ export function avatarIndexFor(customerId: string): number {
  * uncropped). Never assigned automatically.
  */
 /** src: 256px round-cropped (avatars); full: 1024px uncropped (settings preview, served as is). */
-export type PortraitAvatar = { key: string; label: string; src: string; full: string };
+/** row: which line of the picker the portrait sits on (1 = women, 2 = men). */
+export type PortraitAvatar = { key: string; label: string; src: string; full: string; row: 1 | 2 };
 
 export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
-  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp", full: "/avatars/full/blonde.webp" },
-  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp", full: "/avatars/full/brunette.webp" },
-  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp", full: "/avatars/full/pink.webp" },
-  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp" },
-  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp" },
-  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp" },
-  { key: "jade-pendant", label: "Short curls, jade pendant", src: "/avatars/jade-pendant.webp", full: "/avatars/full/jade-pendant.webp" },
-  { key: "tousled", label: "Tousled brown hair", src: "/avatars/tousled.webp", full: "/avatars/full/tousled.webp" },
-  { key: "sandy-waves", label: "Sandy blond waves", src: "/avatars/sandy-waves.webp", full: "/avatars/full/sandy-waves.webp" },
-  { key: "soft-curls", label: "Soft dark curls", src: "/avatars/soft-curls.webp", full: "/avatars/full/soft-curls.webp" },
+  { key: "blonde", label: "Blonde waves", src: "/avatars/blonde.webp", full: "/avatars/full/blonde.webp", row: 1 },
+  { key: "brunette", label: "Brunette waves", src: "/avatars/brunette.webp", full: "/avatars/full/brunette.webp", row: 1 },
+  { key: "pink", label: "Dark hair, pink backdrop", src: "/avatars/pink.webp", full: "/avatars/full/pink.webp", row: 1 },
+  { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp", row: 1 },
+  { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp", row: 1 },
+  { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp", row: 1 },
+  { key: "jade-pendant", label: "Short curls, jade pendant", src: "/avatars/jade-pendant.webp", full: "/avatars/full/jade-pendant.webp", row: 2 },
+  { key: "tousled", label: "Tousled brown hair", src: "/avatars/tousled.webp", full: "/avatars/full/tousled.webp", row: 2 },
+  { key: "sandy-waves", label: "Sandy blond waves", src: "/avatars/sandy-waves.webp", full: "/avatars/full/sandy-waves.webp", row: 2 },
+  { key: "soft-curls", label: "Soft dark curls", src: "/avatars/soft-curls.webp", full: "/avatars/full/soft-curls.webp", row: 2 },
 ];
 
 /**
