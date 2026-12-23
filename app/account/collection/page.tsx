@@ -71,7 +71,7 @@ function GalleryTile({ piece, index }: { piece: CollectionPiece; index: number }
     <li>
       <Link
         href={`/account/collection/${piece.orderItemId}`}
-        className="group relative block overflow-hidden rounded-2xl bg-gray-50 dark:bg-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+        className="group relative block overflow-hidden bg-gray-50 dark:bg-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
       >
         <div className={`relative ${TILE_SHAPES[index % TILE_SHAPES.length]}`}>
           {piece.images[0] ? (
