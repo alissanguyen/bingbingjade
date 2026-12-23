@@ -13,7 +13,7 @@ const button = "rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-s
 const optionRing = (on: boolean) =>
   `rounded-full p-0.5 transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${on ? "ring-2 ring-emerald-600 dark:ring-emerald-400" : "ring-1 ring-transparent hover:ring-gray-300 dark:hover:ring-gray-600"}`;
 
-/** Avatar (colour silhouette or portrait) + private @username (migrations 155/156). */
+/** Avatar (colour silhouette or portrait) + private @username (migrations 156/157). */
 export function IdentityForm({ initial, portraitsAvailable }: { initial: { username: string; avatarKey: string }; portraitsAvailable: boolean }) {
   const [choice, setChoice] = useState(initial.avatarKey);
   const [username, setUsername] = useState(initial.username);

@@ -26,7 +26,7 @@ export default async function SettingsPage() {
     <div className="space-y-6">
       <PageHeader eyebrow="My Account" title="Account Settings" />
 
-      {/* Hidden until migration_155 adds the columns. */}
+      {/* Hidden until migration_156 adds the columns. */}
       {identity.available && (
         <Card>
           <CardTitle>Avatar &amp; username</CardTitle>

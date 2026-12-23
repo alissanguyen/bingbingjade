@@ -2,8 +2,8 @@
  * Reads the customer's @username and avatar choice — SERVER-ONLY.
  *
  * Kept out of getCustomerSession's select on purpose, and degrades by
- * migration: without migration_156 (avatar_image) it reads username and
- * colour only; without migration_155 it reports available:false with the
+ * migration: without migration_157 (avatar_image) it reads username and
+ * colour only; without migration_156 it reports available:false with the
  * id-derived avatar. Never breaks a signed-in page.
  */
 import { supabaseAdmin } from "../supabase-admin";
@@ -11,9 +11,9 @@ import { avatarKeyForCustomer } from "./identity";
 import type { AvatarKey } from "./avatar";
 
 export type CustomerIdentity = {
-  /** username + colour columns exist (migration_155). */
+  /** username + colour columns exist (migration_156). */
   available: boolean;
-  /** portrait column exists (migration_156). */
+  /** portrait column exists (migration_157). */
   portraitsAvailable: boolean;
   username: string | null;
   avatarColor: string | null;

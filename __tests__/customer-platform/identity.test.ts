@@ -156,7 +156,7 @@ describe("identity endpoint", () => {
     expect(st.cookies).toEqual([]);
   });
 
-  it("is unavailable (not an error page) before migration_155", async () => {
+  it("is unavailable (not an error page) before migration_156", async () => {
     st.result = { data: null, error: { code: "42703" } };
     expect((await patch({ avatar_color: "sage" })).status).toBe(503);
   });

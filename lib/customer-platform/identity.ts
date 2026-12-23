@@ -1,5 +1,5 @@
 /**
- * Customer @username and avatar colour (migration_155). Pure and client-safe:
+ * Customer @username and avatar colour (migration_156). Pure and client-safe:
  * validation shared by the settings form and the API.
  *
  * The username is private: shown only to the customer (account menu,

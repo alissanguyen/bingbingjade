@@ -1174,7 +1174,9 @@ Free option: a local Supabase stack. Docker is installed.
 
 Never point `next dev` at production while testing these flows.
 
-## P18. Sign-in experience, default avatars and profile customization (migration 155)
+## P18. Sign-in experience, default avatars and profile customization (migrations 156–157)
+
+> Numbering: written as migrations 155 and 156, renumbered to 156 and 157 at the merge because main had meanwhile taken 155 (custom sourcing authorization hold). Same SQL; both already applied, and both are safe to run again.
 
 Branches `feat/customer-auth-ux` and `feat/customer-profile-customization` (built on it). Not merged into `main` at the time of writing.
 
@@ -1196,7 +1198,7 @@ Branches `feat/customer-auth-ux` and `feat/customer-profile-customization` (buil
 
 On the dashboard, "Make it yours ♡" links to Account Settings when the customer has no first or last name and no username. Dismissing sets `bbj_profile_prompt_dismissed` (cookie, Path=/account, one year), read server-side; no database write.
 
-### P18.4 Username and avatar colour (migration 155)
+### P18.4 Username and avatar colour (migration 156)
 
 - `customers.username`: private @handle, lowercase, 3–20 of `a–z 0–9 . _`, starting and ending with a letter or digit, no `..`/`__`; unique (`customers_username_unique`, NULLs excluded). Reserved names (admin, bingbingjade, support, …) are refused by the app.
 - `customers.avatar_color`: one of `jade, sage, rose, champagne, lavender, teal, honey, celadon`; NULL means id-derived.
@@ -1204,7 +1206,7 @@ On the dashboard, "Make it yours ♡" links to Account Settings when the custome
 - The username is **private**: shown only to the customer (menu, dashboard, Account Settings), never on reviews or elsewhere. Making it public later would need a moderation filter.
 - Read through `getCustomerIdentity()` (`lib/customer-platform/identity-server.ts`), outside `getCustomerSession`'s select, so a missing column fails soft. The Account Settings card is hidden until the columns exist.
 
-**Migration 155 was applied in production on 2026-12-22** (owner, SQL editor). It adds the two columns, their checks and the unique index, and changed no existing row: afterwards no customer had a username or colour.
+**Migration 156 (filed as `migration_155` until the merge) was applied in production on 2026-12-22** (owner, SQL editor). It adds the two columns, their checks and the unique index, and changed no existing row: afterwards no customer had a username or colour.
 
 ### P18.5 Verification (2026-12-22)
 
@@ -1220,15 +1222,15 @@ Local `next dev` with `SHARED_DB_TEST_GUARD=on` (Preview rules: only designated 
 
 Not yet verified: the first-activation wording with a real new account, sign-out clearing `bbj_avatar` in a browser, light/dark and mobile on a real phone, and a Preview or production deployment. Test account `d5b9aab7…` keeps `@tam.test` and the rose colour.
 
-### P18.6 Portrait avatars (migration 156)
+### P18.6 Portrait avatars (migration 157)
 
 - Six illustrated portraits a customer can choose (`PORTRAIT_AVATARS` in `lib/customer-platform/avatar.ts`): `public/avatars/<key>.webp` (256px, cropped round the face, 8–14 KB) for every avatar spot, and `public/avatars/full/<key>.webp` (512px, uncropped, 20–28 KB) for the large preview in Account Settings. Made from the owner's 1254px PNG originals, which are not in the repository. Portraits are never assigned automatically.
-- `customers.avatar_image` (migration_156): portrait key, NULL = colour avatar. The check allows any short lowercase key so adding a portrait needs only the image files and one line of code; the API accepts only shipped keys, and an unknown stored key falls back to the colour.
+- `customers.avatar_image` (migration_157): portrait key, NULL = colour avatar. The check allows any short lowercase key so adding a portrait needs only the image files and one line of code; the API accepts only shipped keys, and an unknown stored key falls back to the colour.
 - Precedence: chosen portrait, else chosen colour, else id-derived colour. Choosing a colour in settings clears the portrait; choosing a portrait keeps the stored colour.
 - Avatars are named by a stable key (colour or portrait) everywhere, including `bbj_avatar`. The navbar refetches when that cookie is missing or holds an unknown value, even if the greeting is cached.
-- `getCustomerIdentity()` degrades by migration: without 156 it reads username and colour and hides the portraits; without 155 it hides the whole card.
+- `getCustomerIdentity()` degrades by migration: without 157 it reads username and colour and hides the portraits; without 156 it hides the whole card.
 
-**Migration 156 was applied in production on 2026-12-22** (owner). It changed no existing row.
+**Migration 157 (filed as `migration_156` until the merge) was applied in production on 2026-12-22** (owner). It changed no existing row.
 
 Verified the same day (local, Preview rules, test account `d5b9aab7…`): portrait choices appear only after the migration; choosing and saving "Red hair" from the settings UI stored `avatar_image = redhair` and switched the navbar immediately; after a full reload the portrait showed in the navbar, the menu and the dashboard; the full portrait preview shows on desktop (right of the choices) and phone width (below them). Sent directly to the endpoint: an unknown key (`../../secret`) was refused; choosing a colour cleared the portrait; choosing the portrait again kept the colour; a username-only save kept the portrait. Test account left with `@tam.test`, colour `lavender`, portrait `redhair`; it is the only customer with a portrait.
 

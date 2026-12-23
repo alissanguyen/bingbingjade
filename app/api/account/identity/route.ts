@@ -8,8 +8,8 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 export const dynamic = "force-dynamic";
 
 /**
- * The customer's private @username, avatar colour (migration_155) and
- * portrait (migration_156). Only these three columns are writable here; all
+ * The customer's private @username, avatar colour (migration_156) and
+ * portrait (migration_157). Only these three columns are writable here; all
  * are optional and may be cleared. Updates the bbj_avatar display cookie so the navbar changes at once.
  */
 export async function PATCH(req: NextRequest) {
