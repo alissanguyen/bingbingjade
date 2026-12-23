@@ -54,10 +54,10 @@ export function avatarIndexFor(customerId: string): number {
 
 /**
  * Illustrated portraits a customer can choose (public/avatars/<key>.webp,
- * 256px, cropped round the face; public/avatars/full/<key>.webp, 512px,
+ * 256px, cropped round the face; public/avatars/full/<key>.webp, 1024px,
  * uncropped). Never assigned automatically.
  */
-/** src: 256px round-cropped (avatars); full: 512px uncropped (settings preview). */
+/** src: 256px round-cropped (avatars); full: 1024px uncropped (settings preview, served as is). */
 export type PortraitAvatar = { key: string; label: string; src: string; full: string };
 
 export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
@@ -67,6 +67,10 @@ export const PORTRAIT_AVATARS: readonly PortraitAvatar[] = [
   { key: "redhair", label: "Red hair", src: "/avatars/redhair.webp", full: "/avatars/full/redhair.webp" },
   { key: "curly", label: "Curly hair", src: "/avatars/curly.webp", full: "/avatars/full/curly.webp" },
   { key: "glamour", label: "Long dark hair", src: "/avatars/glamour.webp", full: "/avatars/full/glamour.webp" },
+  { key: "jade-pendant", label: "Short curls, jade pendant", src: "/avatars/jade-pendant.webp", full: "/avatars/full/jade-pendant.webp" },
+  { key: "tousled", label: "Tousled brown hair", src: "/avatars/tousled.webp", full: "/avatars/full/tousled.webp" },
+  { key: "sandy-waves", label: "Sandy blond waves", src: "/avatars/sandy-waves.webp", full: "/avatars/full/sandy-waves.webp" },
+  { key: "soft-curls", label: "Soft dark curls", src: "/avatars/soft-curls.webp", full: "/avatars/full/soft-curls.webp" },
 ];
 
 /**

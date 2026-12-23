@@ -130,7 +130,7 @@ function FullPreview({ avatarKey }: { avatarKey: string }) {
     <figure className="w-48 sm:w-56 mx-auto md:mx-0">
       <div className="aspect-square rounded-2xl overflow-hidden ring-1 ring-gray-100 dark:ring-gray-800 bg-gray-50 dark:bg-gray-900">
         {a.kind === "portrait" ? (
-          <Image key={a.portrait.key} src={a.portrait.full} alt={a.portrait.label} width={224} height={224} sizes="224px" className="w-full h-full object-cover" />
+          <Image key={a.portrait.key} src={a.portrait.full} alt={a.portrait.label} width={448} height={448} unoptimized className="w-full h-full object-cover" />
         ) : (
           <div className="w-full h-full flex items-center justify-center" style={{ background: `linear-gradient(${a.palette.light}22, ${a.palette.bg}33)` }}>
             <CustomerAvatar avatarKey={avatarKey} size={150} />
