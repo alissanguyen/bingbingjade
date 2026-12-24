@@ -123,8 +123,8 @@ export function ProductCarousel({
               >
                 <ProductCardImage images={p.images} name={p.name}>
                   {(isOnSale || p.isClearance) && (
-                    <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10">
-                      <ImageBadge tone="price">{priceBadgeLabel(isOnSale ? "Sale" : "Clearance", discountPercent(p.compareAt, p.price))}</ImageBadge>
+                    <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10 flex">
+                      <ImageBadge tone={isOnSale ? "sale" : "price"}>{priceBadgeLabel(isOnSale ? "Sale" : "Clearance", discountPercent(p.compareAt, p.price))}</ImageBadge>
                     </div>
                   )}
                 </ProductCardImage>

@@ -13,6 +13,7 @@ import { BangleSizeGuide } from "@/app/components/BangleSizeGuide";
 import { RingSizeGuide } from "@/app/components/RingSizeGuide";
 import { PaymentMessaging } from "@/app/components/PaymentMessaging";
 import { SaveButton } from "@/app/components/saved/SaveButton";
+import { ImageBadge, priceBadgeLabel } from "@/app/components/badges/ProductBadge";
 import { SocialProof } from "@/app/components/discovery/SocialProof";
 import { RecentlyViewedRecorder } from "@/app/components/discovery/RecentlyViewedRecorder";
 
@@ -246,15 +247,11 @@ export function ProductPageClient({ product, productImages, productVideos, optio
         {/* Same place as on product cards: top-right of the image. */}
         <SaveButton productId={product.id} productName={product.name} variant="image" />
         {showImageSaleBadge && (
-          <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 pointer-events-none">
-            <div className="bg-red-500/90 text-white text-xs font-semibold px-2.5 py-1.5 shadow">
-              On Sale
-            </div>
-            {imageBadgePct != null && imageBadgePct > 0 && (
-              <div className="bg-orange-400 text-white text-xs font-semibold px-2.5 py-1 rounded-full shadow">
-                −{imageBadgePct}%
-              </div>
-            )}
+          // Same badge as the /products cards: one red square "Sale −22%".
+          <div className="absolute top-3 left-3 z-10 flex pointer-events-none">
+            <ImageBadge tone="sale" size="lg" className="IndividualProduct_SaleBadge">
+              {priceBadgeLabel("Sale", imageBadgePct != null && imageBadgePct > 0 ? imageBadgePct : null)}
+            </ImageBadge>
           </div>
         )}
       </div>

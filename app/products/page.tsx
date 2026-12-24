@@ -431,7 +431,7 @@ export async function ProductListing({
                         <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 flex flex-col items-start gap-1">
                           {draft && <ImageBadge tone="draft">Draft</ImageBadge>}
                           {label && (
-                            <ImageBadge tone={product.status === "sold" ? "sold" : "price"} className={product.status === "sold" ? "ProductCard_Badge_Sold" : "ProductCard_Badge_Price"}>
+                            <ImageBadge tone={product.status === "sold" ? "sold" : !eventEntry && product.status === "on_sale" ? "sale" : "price"} className={product.status === "sold" ? "ProductCard_Badge_Sold" : "ProductCard_Badge_Price"}>
                               {label}
                             </ImageBadge>
                           )}
