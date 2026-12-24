@@ -11,6 +11,7 @@ import { chainable } from "../../helpers/supabase-mock";
 const handleServiceCheckoutCompletedMock = vi.fn();
 vi.mock("@/lib/service-requests", () => ({
   handleServiceCheckoutCompleted: (...args: unknown[]) => handleServiceCheckoutCompletedMock(...args),
+  reconcileServicePaymentIntent: vi.fn(async () => false),
 }));
 
 const fromMock = vi.fn();

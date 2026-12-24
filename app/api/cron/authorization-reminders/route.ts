@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createResend } from "@/lib/email/guarded-resend";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { buildReminderDigest, buildReminderEmail, type AuthorizedOrderRow, type HeldSourcingDeposit } from "@/lib/authorization-reminders";
+import { buildReminderDigest, buildReminderEmail, type AuthorizedOrderRow, type HeldSourcingDeposit, type HeldServiceRequest, SERVICE_TERMINAL_STATUSES } from "@/lib/authorization-reminders";
 
 // GET /api/cron/authorization-reminders
 // Called by Vercel Cron once a day. Emails the shop a digest of payments that
 // were authorized at checkout but not yet captured: Ship Now / livestream
 // orders past the 24-hour window, Sourced for You orders awaiting the vendor,
-// and anything close to its authorization deadline.
+// held custom-sourcing deposits, held service requests (polishing) and
+// anything close to its authorization deadline.
 //
 // Read-only: it never captures, releases or changes an order. Skips sending
 // when nothing needs action.
@@ -36,6 +37,16 @@ export async function GET(req: NextRequest) {
     .eq("payment_status", "authorized");
   if (depositErr) console.error("[cron/authorization-reminders] deposit query failed (non-fatal):", depositErr.message);
   const deposits = (depositRows ?? []) as HeldSourcingDeposit[];
+
+  // Service requests (polishing) with a held payment, plus holds that lapsed
+  // on Stripe before anyone acted, until the request is declined or closed.
+  const { data: serviceRows, error: serviceErr } = await supabaseAdmin
+    .from("service_requests")
+    .select("id, customer_name, authorized_amount, authorization_expires_at, capture_status, service:services(name)")
+    .in("capture_status", ["authorized", "authorization_expired"])
+    .not("status", "in", `(${SERVICE_TERMINAL_STATUSES.join(",")})`);
+  if (serviceErr) console.error("[cron/authorization-reminders] service request query failed (non-fatal):", serviceErr.message);
+  const services = (serviceRows ?? []) as unknown as HeldServiceRequest[];
   const counts = {
     authorized: data?.length ?? 0,
     readyToCapture: digest.readyToCapture.length,
@@ -43,8 +54,9 @@ export async function GET(req: NextRequest) {
     inWindow: digest.inWindow.length,
     expiringSoon: digest.expiringSoon.length,
     sourcingDeposits: deposits.length,
+    serviceRequests: services.length,
   };
-  if (!digest.actionable && deposits.length === 0) return NextResponse.json({ sent: false, ...counts });
+  if (!digest.actionable && deposits.length === 0 && services.length === 0) return NextResponse.json({ sent: false, ...counts });
 
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -53,7 +65,7 @@ export async function GET(req: NextRequest) {
   }
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
-  const { subject, html } = buildReminderEmail(digest, siteUrl, deposits);
+  const { subject, html } = buildReminderEmail(digest, siteUrl, { deposits, services });
   const { error: sendErr } = await createResend(apiKey).emails.send({
     from: "BingBing Jade <notification@bingbingjade.com>",
     to: process.env.ADMIN_REMINDER_EMAIL ?? "contact@bingbingjade.com",

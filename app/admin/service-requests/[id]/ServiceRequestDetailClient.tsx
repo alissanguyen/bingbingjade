@@ -137,7 +137,10 @@ export function ServiceRequestDetailClient({ id }: { id: string }) {
   if (error || !request) return <p className="text-sm text-red-600">{error ?? "Not found."}</p>;
 
   const isAuthHold = request.capture_status !== null;
-  const canApprove = request.status === "pending_review" || request.status === "authorized";
+  // A hold that lapsed on Stripe can't be captured: decline it (or contact
+  // the customer) instead.
+  const holdLapsed = request.capture_status === "authorization_expired";
+  const canApprove = !holdLapsed && (request.status === "pending_review" || request.status === "authorized");
   const canDecline = request.status === "pending_review" || request.status === "authorized" || request.status === "quote_needed";
 
   return (
@@ -196,6 +199,11 @@ export function ServiceRequestDetailClient({ id }: { id: string }) {
             <p className="text-gray-500">Authorized: {money(request.authorized_amount)}</p>
             <p className="text-gray-500">Captured: {money(request.captured_amount)}</p>
             {request.authorization_expires_at && <p className="text-gray-500">Expires: {new Date(request.authorization_expires_at).toLocaleString()}</p>}
+            {holdLapsed && (
+              <p className="text-red-600 dark:text-red-400 font-medium pt-1">
+                The hold lapsed on Stripe before it was captured, so this payment can&apos;t be collected. Decline the request, or contact the customer to pay again.
+              </p>
+            )}
           </div>
         )}
         {request.service?.workflow_mode === "quote_required" && (
