@@ -282,11 +282,11 @@ export default async function SalePage({ params }: { params: Promise<{ slug: str
                       <div className="absolute inset-0 bg-black/40 z-10 pointer-events-none" />
                     )}
                     {(isSold || p.status === "on_sale" || cp.resolvedEventPrice != null) && (
-                      <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20">
+                      <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20 flex">
                         {isSold ? (
                           <ImageBadge tone="sold">Sold</ImageBadge>
                         ) : (
-                          <ImageBadge tone="price">
+                          <ImageBadge tone={cp.resolvedEventPrice != null ? "price" : "sale"}>
                             {priceBadgeLabel(cp.resolvedEventPrice != null ? campaign.name : "Sale", p.show_price ? discountPercent(p.price_display_usd, displayPrice) : null)}
                           </ImageBadge>
                         )}

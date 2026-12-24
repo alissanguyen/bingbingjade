@@ -8,16 +8,25 @@
  *                   (Ship now, Trending, Popular).
  *
  * Sizing (mobile first): 10px / 500 weight, 20px tall, 8px side padding,
- * pill radius, 4px gaps. On ≥sm: 14px text, 28px tall. Sentence case, no glow, no
+ * pill radius, 4px gaps (the Sale badge is square, borderless, tighter, semibold). On ≥sm: 14px text, 28px tall. Image badges: 15px text at ≥1600px. Sentence case, no glow, no
  * saturated fills: muted tints that read in both light and dark mode.
  */
 
-const BASE =
-  "inline-flex shrink-0 items-center gap-1 sm:gap-1.5 h-5 sm:h-7 px-2 sm:px-3 rounded-full border text-[10px] sm:text-[14px] font-medium leading-none whitespace-nowrap";
+const CORE = "inline-flex shrink-0 items-center gap-1 sm:gap-1.5 leading-none whitespace-nowrap";
+const TEXT = "text-[10px] sm:text-[14px]";
+// Pill: chips and most image badges.
+const PILL = "h-5 sm:h-7 px-2 sm:px-3 rounded-full border font-medium";
+// Square, borderless, tighter and a touch bolder: the Sale badge.
+const SQUARE = "h-[18px] sm:h-6 px-1.5 sm:px-2 rounded-none font-semibold";
+// Larger square for the product page's main image.
+const SQUARE_LG = "h-7 sm:h-8 px-2.5 rounded-none font-semibold text-[13px] sm:text-[16px]";
+const BASE = `${CORE} ${TEXT} ${PILL}`;
 
 // Sits on a photo, so it carries its own frosted backing.
 const IMAGE_TONES = {
-  // Gold: sale, clearance and campaign pricing. Same in both themes: it sits on a photo.
+  // Red square: plain "Sale" only, meant to catch the eye.
+  sale: "bg-red-600/95 text-white",
+  // Gold: clearance and campaign pricing. Same in both themes: it sits on a photo.
   price:
     "bg-[#6B4E12]/90 text-white border-amber-400/50",
   sold: "bg-white/90 text-gray-600 border-gray-900/10 dark:bg-gray-950/75 dark:text-gray-300 dark:border-white/10",
@@ -34,9 +43,24 @@ const CHIP_TONES = {
 
 export type ImageBadgeTone = keyof typeof IMAGE_TONES;
 
-export function ImageBadge({ tone, children, className = "" }: { tone: ImageBadgeTone; children: React.ReactNode; className?: string }) {
+export function ImageBadge({
+  tone,
+  size = "md",
+  children,
+  className = "",
+}: {
+  tone: ImageBadgeTone;
+  /** "lg" is the product page's main image (Sale tone only). */
+  size?: "md" | "lg";
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const shape =
+    tone === "sale" && size === "lg"
+      ? SQUARE_LG
+      : `${TEXT} min-[1600px]:text-[15px]! ${tone === "sale" ? SQUARE : PILL}`;
   return (
-    <span className={`${BASE} backdrop-blur-sm ${IMAGE_TONES[tone]} ${className}`}>
+    <span className={`${CORE} ${shape} backdrop-blur-sm ${IMAGE_TONES[tone]} ${className}`}>
       {children}
     </span>
   );
