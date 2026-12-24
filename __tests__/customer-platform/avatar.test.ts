@@ -63,6 +63,7 @@ vi.mock("@/lib/customer-platform/session", async () => {
     getCustomerSession: async () => state.session,
     customerGreetingName: (c: { first_name: string | null; customer_name: string }) => c.first_name ?? (c.customer_name.split(" ")[0] || null),
     setCustomerAvatarCookie: (jar: { set: (k: string, v: string) => void }, key: string) => { jar.set(CUSTOMER_AVATAR_COOKIE, key); return key; },
+    clearCustomerHintCookies: (jar: { set: (k: string, v: string) => void }) => { jar.set("bbj_signed_in", ""); jar.set(CUSTOMER_AVATAR_COOKIE, ""); },
   };
 });
 vi.mock("@/lib/customer-platform/identity-server", async () => {
@@ -108,10 +109,10 @@ describe("avatar endpoint", () => {
     expect((await (await GET()).json()).avatar).toBe("redhair");
   });
 
-  it("does nothing without a session", async () => {
+  it("without a session: 401 and the stale display cookies are expired", async () => {
     const res = await GET();
     expect(res.status).toBe(401);
-    expect(state.set).toEqual([]);
+    expect(state.set).toEqual([["bbj_signed_in", ""], ["bbj_avatar", ""]]);
   });
 
   it("is off when customer accounts are disabled", async () => {
