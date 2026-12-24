@@ -45,10 +45,9 @@ export function MobileDock() {
               aria-label={activeFilters > 0 ? `Filters (${activeFilters} active)` : "Filters"}
               className={btn}
             >
-              <svg aria-hidden width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
-                <circle cx="16" cy="7" r="2" />
-                <circle cx="10" cy="17" r="2" />
+              {/* Funnel: wide top, narrow stem with a slanted end */}
+              <svg aria-hidden width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2.5 3.5h19L14 12v7l-4 2v-9z" />
               </svg>
               {activeFilters > 0 && <Count n={activeFilters} />}
             </button>
