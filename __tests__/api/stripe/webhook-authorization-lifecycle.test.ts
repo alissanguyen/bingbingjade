@@ -20,7 +20,7 @@ vi.mock("@/lib/sourcing-classification", () => ({ CREDIT_VALIDITY_DAYS: 30 }));
 vi.mock("@/lib/sourcing-emails", () => ({ sendDepositConfirmationEmail: vi.fn() }));
 vi.mock("@/lib/shipping", () => ({ MANUAL_CAPTURE_WINDOW_DAYS: { card: 7 } }));
 vi.mock("@/lib/store-credit", () => ({ releaseStoreCreditReservation: vi.fn() }));
-vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn() }));
+vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn(), reconcileServicePaymentIntent: vi.fn(async () => false) }));
 vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
 vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: (...a: unknown[]) => releaseHolds(...a) }));
 vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: (...a: unknown[]) => releaseResources(...a) }));

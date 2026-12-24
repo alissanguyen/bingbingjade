@@ -153,14 +153,38 @@ export interface HeldSourcingDeposit {
   deposit_authorization_expires_at: string | null;
 }
 
-function depositSection(deposits: HeldSourcingDeposit[], siteUrl: string, now: number): string {
-  if (deposits.length === 0) return "";
-  const rows = [...deposits]
-    .sort((a, b) => (a.deposit_authorization_expires_at ?? "9999").localeCompare(b.deposit_authorization_expires_at ?? "9999"))
+/** A service request (e.g. polishing) whose payment is held, or whose hold lapsed unresolved. */
+export interface HeldServiceRequest {
+  id: string;
+  customer_name: string | null;
+  authorized_amount: number | null;
+  authorization_expires_at: string | null;
+  capture_status: string | null;
+  service?: { name: string | null } | null;
+}
+
+/** Closed service requests: nothing left to capture, release or follow up. A completed request still holding an uncaptured payment is NOT closed: it was worked on but never paid. */
+export const SERVICE_TERMINAL_STATUSES = ["rejected", "cancelled", "refunded"];
+
+interface HeldItem {
+  href: string;
+  name: string | null;
+  label: string;
+  amountCents: number | null;
+  expiresAt: string | null;
+  /** The hold is gone on Stripe's side (recorded by the webhook). */
+  lapsed?: boolean;
+}
+
+function heldSection(title: string, hint: string, items: HeldItem[], now: number): string {
+  if (items.length === 0) return "";
+  const rows = [...items]
+    .sort((a, b) => (a.expiresAt ?? "9999").localeCompare(b.expiresAt ?? "9999"))
     .map((d) => {
-      const { urgency } = urgencyOf(d.deposit_authorization_expires_at, now);
-      const when = d.deposit_authorization_expires_at ? fmtWhen(d.deposit_authorization_expires_at) : null;
-      const deadline = !when ? "no deadline recorded"
+      const { urgency } = urgencyOf(d.expiresAt, now);
+      const when = d.expiresAt ? fmtWhen(d.expiresAt) : null;
+      const deadline = d.lapsed ? `<strong style="color:#b91c1c;">hold lapsed${when ? ` (${when})` : ""}: it can't be collected. Contact the customer or decline</strong>`
+        : !when ? "no deadline recorded"
         : urgency === "expired" ? `<strong style="color:#b91c1c;">past deadline (${when}) — check Stripe</strong>`
         : urgency === "urgent" ? `<strong style="color:#b91c1c;">expires ${when} (&lt;24h)</strong>`
         : urgency === "warning" ? `<strong style="color:#b45309;">expires ${when} (&lt;48h)</strong>`
@@ -168,30 +192,41 @@ function depositSection(deposits: HeldSourcingDeposit[], siteUrl: string, now: n
       return `
       <tr>
         <td style="padding:10px 0;border-top:1px solid #f3f4f6;font-size:14px;color:#111827;">
-          <a href="${siteUrl}/sourcing-admin/${d.id}" style="color:#065f46;font-weight:600;text-decoration:none;">${esc(d.customer_name ?? "Unknown customer")}</a>
-          <span style="color:#6b7280;"> · Custom sourcing deposit</span><br>
-          <span style="font-size:13px;color:#374151;">${money(d.deposit_amount_cents)} authorized · ${deadline}</span>
+          <a href="${d.href}" style="color:#065f46;font-weight:600;text-decoration:none;">${esc(d.name ?? "Unknown customer")}</a>
+          <span style="color:#6b7280;"> · ${esc(d.label)}</span><br>
+          <span style="font-size:13px;color:#374151;">${money(d.amountCents)} ${d.lapsed ? "was authorized" : "authorized"} · ${deadline}</span>
         </td>
       </tr>`;
     }).join("");
   return `
-    <h2 style="margin:28px 0 4px;font-size:15px;color:#111827;">Sourcing deposits on hold (${deposits.length})</h2>
-    <p style="margin:0 0 6px;font-size:12px;color:#6b7280;">Capture to take the request on, or release to decline. Sourcing can't start until the deposit is captured.</p>
+    <h2 style="margin:28px 0 4px;font-size:15px;color:#111827;">${esc(title)} (${items.length})</h2>
+    <p style="margin:0 0 6px;font-size:12px;color:#6b7280;">${esc(hint)}</p>
     <table width="100%" cellpadding="0" cellspacing="0">${rows}</table>`;
+}
+
+export interface HeldPayments {
+  deposits?: HeldSourcingDeposit[];
+  services?: HeldServiceRequest[];
 }
 
 export function buildReminderEmail(
   digest: ReminderDigest,
   siteUrl: string,
-  deposits: HeldSourcingDeposit[] = [],
+  held: HeldPayments = {},
   now: number = Date.now()
 ): { subject: string; html: string } {
+  const deposits = held.deposits ?? [];
+  const services = held.services ?? [];
+  const lapsedServices = services.filter((r) => r.capture_status === "authorization_expired").length;
   const parts: string[] = [];
   if (digest.readyToCapture.length) parts.push(`${digest.readyToCapture.length} ready to capture`);
   if (digest.awaitingVendor.length) parts.push(`${digest.awaitingVendor.length} awaiting vendor`);
   const expiring = digest.expiringSoon.length;
   if (expiring) parts.push(`${expiring} expiring soon`);
   if (deposits.length) parts.push(`${deposits.length} sourcing deposit${deposits.length === 1 ? "" : "s"} on hold`);
+  const heldServices = services.length - lapsedServices;
+  if (heldServices) parts.push(`${heldServices} service request${heldServices === 1 ? "" : "s"} on hold`);
+  if (lapsedServices) parts.push(`${lapsedServices} service hold${lapsedServices === 1 ? "" : "s"} lapsed`);
   const subject = `[Admin] Authorized payments: ${parts.join(", ")}`;
 
   const html = `<!DOCTYPE html>
@@ -206,7 +241,25 @@ export function buildReminderEmail(
         ${section("Expiring soon", "Capture or release before the hold lapses — an expired hold cannot be collected.", digest.expiringSoon, siteUrl, urgencyText)}
         ${section("Ready to capture", "Ship Now / livestream orders past the 24-hour change-of-mind window.", digest.readyToCapture.filter((r) => r.urgency === "normal"), siteUrl, urgencyText)}
         ${section("Awaiting vendor confirmation", "Sourced for You — capture once the vendor confirms, or release if unavailable.", digest.awaitingVendor.filter((r) => r.urgency === "normal"), siteUrl, urgencyText)}
-        ${depositSection(deposits, siteUrl, now)}
+        ${heldSection(
+          "Sourcing deposits on hold",
+          "Capture to take the request on, or release to decline. Sourcing can't start until the deposit is captured.",
+          deposits.map((d) => ({ href: `${siteUrl}/sourcing-admin/${d.id}`, name: d.customer_name, label: "Custom sourcing deposit", amountCents: d.deposit_amount_cents, expiresAt: d.deposit_authorization_expires_at })),
+          now
+        )}
+        ${heldSection(
+          "Service requests on hold",
+          "Approve to capture the payment and start the service, or decline to release the hold.",
+          services.map((r) => ({
+            href: `${siteUrl}/admin/service-requests/${r.id}`,
+            name: r.customer_name,
+            label: r.service?.name ?? "Service request",
+            amountCents: r.authorized_amount,
+            expiresAt: r.authorization_expires_at,
+            lapsed: r.capture_status === "authorization_expired",
+          })),
+          now
+        )}
         ${section("Still in the 24-hour window", "No action yet — the customer can still cancel.", digest.inWindow.filter((r) => r.urgency === "normal"), siteUrl, (r) => `ready ${fmtWhen(r.readyAt!)}`)}
         <p style="margin:28px 0 0;font-size:13px;"><a href="${siteUrl}/admin" style="color:#065f46;">Open admin dashboard &rarr;</a></p>
       </td></tr>

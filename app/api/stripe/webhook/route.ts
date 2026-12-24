@@ -21,7 +21,7 @@ import { CREDIT_VALIDITY_DAYS } from "@/lib/sourcing-classification";
 import { sendDepositConfirmationEmail } from "@/lib/sourcing-emails";
 import { MANUAL_CAPTURE_WINDOW_DAYS } from "@/lib/shipping";
 import { releaseStoreCreditReservation } from "@/lib/store-credit";
-import { handleServiceCheckoutCompleted } from "@/lib/service-requests";
+import { handleServiceCheckoutCompleted, reconcileServicePaymentIntent } from "@/lib/service-requests";
 import { releaseHoldsForSession } from "@/lib/checkout/holds";
 import { releaseOrderResources } from "@/lib/order-resources";
 import { createSourcingOrder } from "@/lib/sourcing-orders";
@@ -235,6 +235,8 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
     const pi = event.data.object as Stripe.PaymentIntent;
     // A held custom-sourcing deposit (no order): released on Stripe's side.
     if (await reconcileDepositPaymentIntent(pi)) return NextResponse.json({ received: true });
+    // A held service request (polishing): flagged for the admin reminder.
+    if (await reconcileServicePaymentIntent(pi)) return NextResponse.json({ received: true });
     const { data: existingOrder } = await supabase
       .from("orders")
       .select("id, order_number, capture_status")

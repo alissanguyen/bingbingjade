@@ -36,7 +36,7 @@ vi.mock("@/lib/store-credit", () => ({ releaseStoreCreditReservation: vi.fn() })
 vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
 vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: vi.fn() }));
 vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: vi.fn() }));
-vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn() }));
+vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn(), reconcileServicePaymentIntent: vi.fn(async () => false) }));
 
 const { POST } = await import("@/app/api/stripe/webhook/route");
 
