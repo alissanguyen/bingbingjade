@@ -431,30 +431,36 @@ export function CartDrawer() {
                 You save {fmtPrice(totalSavings)} with current sale prices.
               </p>
             )}
-            <div className="flex items-center gap-1.5 text-[11px] sm:text-[13px] font-medium text-cyan-800 dark:text-emerald-400">
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-[13px] font-medium text-cyan-800 dark:text-gray-300">
               <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M5 12h14M12 5l7 7-7 7"/>
               </svg>
-              Free standard U.S. shipping. International shipping, discounts & fees calculated at checkout.
+              Free complimentary U.S. shipping.
             </div>
 
-            <p className="p-2 sm:p-3 bg-amber-500/15 border-2 rounded-xl italic border-amber-500/50 text-[11px] sm:text-[14px] text-amber-700 dark:text-amber-400/80">
-              Items might sell while in cart. Availability confirmed at time of purchase.
-            </p>
-            {/* CTA → /checkout */}
-            <Link
-              href="/checkout"
-              onClick={closeDrawer}
-              className="block w-full rounded-full bg-emerald-700 hover:bg-emerald-800 text-white py-2.5 text-[12px] sm:text-sm font-medium text-center transition-colors"
-            >
-              Review Order →
-            </Link>
-            <button
-              onClick={() => { clearCart(); closeDrawer(); }}
-              className="w-full text-xs sm:text-sm text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400 transition-colors py-0.5"
-            >
-              Clear cart
-            </button>
+            <div className="flex items-center gap-2 p-2 sm:p-3 bg-amber-500/15 font-medium text-[11px] sm:text-[14px] text-amber-700 dark:text-amber-200">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M12 7v6M12 16.5h.01"/>
+              </svg>
+              <p>Don&apos;t miss it! Items are reserved at checkout.</p>
+            </div>
+            {/* Clear cart + CTA → /checkout */}
+            <div className="flex items-center gap-4">
+              <button
+                onClick={() => { clearCart(); closeDrawer(); }}
+                className="shrink-0 whitespace-nowrap pr-1 py-2.5 text-[11px] sm:text-xs text-gray-400 dark:text-gray-500 hover:text-red-500 dark:hover:text-red-400 transition-colors"
+              >
+                Clear cart
+              </button>
+              <Link
+                href="/checkout"
+                onClick={closeDrawer}
+                className="flex-1 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white py-2.5 text-[12px] sm:text-sm font-medium text-center transition-colors"
+              >
+                Review Order →
+              </Link>
+            </div>
           </div>
         )}
       </div>
