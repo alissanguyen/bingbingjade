@@ -53,7 +53,9 @@ vi.mock("@/lib/supabase-admin", () => ({
       if (db.failFor.has(customer)) return { data: null, error: { code: "57014", message: "statement timeout" } };
       const existing = db.ledger.find((r) => r.customer_id === customer && r.reward_year === a.p_year);
       if (existing) return { data: { outcome: "exists", reward_id: existing.id, coupon_id: existing.coupon_id }, error: null };
-      const coupon = { id: `cp-${++codeSeq}`, email_sent_at: null };
+      // Like production: the database stamps starts_at with its own now(), a moment
+      // after the app read its clock for this request.
+      const coupon = { id: `cp-${++codeSeq}`, email_sent_at: null, starts_at: new Date((db.clock ? Date.parse(db.clock) : Date.now()) + 400).toISOString() };
       db.coupons.push(coupon);
       const reward = { id: `rw-${codeSeq}`, customer_id: customer, reward_year: a.p_year, coupon_id: coupon.id, notified_at: null, occurrence_date: a.p_occurrence, issued_by: a.p_actor };
       db.ledger.push(reward);
@@ -63,11 +65,16 @@ vi.mock("@/lib/supabase-admin", () => ({
 }));
 const sent: string[] = [];
 vi.mock("@/lib/coupon-lifecycle", () => ({
-  sendCouponEmail: async (id: string) => { sent.push(id); const c = db.coupons.find((x) => x.id === id); if (c) c.email_sent_at = "now"; return { ok: true, sentAt: "now" }; },
+  // Like the real sender: a coupon whose start is still ahead of `now` is "scheduled" and refused.
+  sendCouponEmail: async (id: string, _type: string, opts?: { now?: Date }) => {
+    const c = db.coupons.find((x) => x.id === id);
+    if (c?.starts_at && opts?.now && opts.now.getTime() < Date.parse(String(c.starts_at))) return { ok: false, status: 409, error: "scheduled" };
+    sent.push(id); if (c) c.email_sent_at = "now"; return { ok: true, sentAt: "now" };
+  },
   getRedemptionCounts: async () => ({}),
 }));
 
-import { runBirthdayRewardJob, BIRTHDAY_JOB_RUN_ACTION } from "@/lib/customer-platform/birthday-rewards-server";
+import { runBirthdayRewardJob, adminIssueBirthdayReward, BIRTHDAY_JOB_RUN_ACTION } from "@/lib/customer-platform/birthday-rewards-server";
 
 /** Runs the job with the mock database's clock set to the same moment. */
 function job(now: Date, opts?: Parameters<typeof runBirthdayRewardJob>[1]) { db.clock = now.toISOString(); return runBirthdayRewardJob(now, opts); }
@@ -193,5 +200,37 @@ describe("runBirthdayRewardJob — catch-up after missed runs", () => {
     const runs = db.audit.filter((a) => a.action === BIRTHDAY_JOB_RUN_ACTION);
     expect(runs.length).toBe(1);
     expect((runs[0].new_value as { issued: number }).issued).toBe(3);
+  });
+});
+
+describe("birthday email right after issuance", () => {
+  it("admin Issue now emails the coupon even though the database stamps its start after the request began", async () => {
+    seed(1);
+    db.settings[0].notify_birthday = true;
+    const now = at("2027-03-01");
+    db.clock = now.toISOString();
+    const r = await adminIssueBirthdayReward(id(1), "admin:test", now);
+    expect(r.outcome).toBe("issued");
+    expect(sent).toEqual([r.couponId]);
+    expect(db.ledger[0].notified_at).toBe("now");
+  });
+
+  it("the automatic job emails on the day it issues, not a run later", async () => {
+    seed(2);
+    const r = await job(at("2027-05-13"));
+    expect(r.issued).toBe(2);
+    expect(r.notified).toBe(1); // the one who consented
+    expect(r.failed).toBe(0);
+  });
+
+  it("a coupon that genuinely starts later is still not emailed early", async () => {
+    seed(2);
+    db.settings.forEach((s) => (s.notify_birthday = true));
+    const now = at("2027-03-01");
+    db.clock = new Date(now.getTime() + 60 * 60 * 1000).toISOString(); // starts an hour after now
+    const r = await adminIssueBirthdayReward(id(1), "admin:test", now);
+    expect(r.outcome).toBe("issued");
+    expect(sent).toEqual([]);
+    expect(db.ledger[0].notified_at).toBeNull();
   });
 });
