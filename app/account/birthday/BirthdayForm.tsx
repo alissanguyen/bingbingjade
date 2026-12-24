@@ -11,6 +11,8 @@ const BEFORE_SAVE =
   "Make sure your birthday is correct, as it cannot be changed after 24 hours. Register your birthday at least 10 days in advance to receive your annual birthday surprise. ♡";
 const STARTS_NEXT_YEAR =
   "Your birthday is saved. Since this year’s is just around the corner, your birthday surprise will begin next year. ♡";
+/** Locked view: the "saved" sentence is already in the note below. */
+const STARTS_NEXT_YEAR_LOCKED = "This year’s birthday is just around the corner, so your birthday surprise will begin next year. ♡";
 
 function fmtWindowEnd(iso: string): string {
   return new Date(iso).toLocaleString("en-US", { timeZone: BUSINESS_TIMEZONE, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " PT";
@@ -39,7 +41,7 @@ export function BirthdayForm({ initial }: { initial: View }) {
         <p className="text-sm text-gray-700 dark:text-gray-200">
           Your birthday: <span className="font-semibold">{saved}</span> <LockIcon />
         </p>
-        {view.startsNextYear && <p className="mt-3 text-sm text-emerald-700 dark:text-emerald-400">{STARTS_NEXT_YEAR}</p>}
+        {view.startsNextYear && <p className="mt-3 text-sm text-emerald-700 dark:text-emerald-400">{STARTS_NEXT_YEAR_LOCKED}</p>}
         <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
           Your birthday is saved to personalize your rewards. Please{" "}
           <Link href="/contact" className="underline underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-400">contact us</Link>{" "}

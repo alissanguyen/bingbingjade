@@ -1,5 +1,6 @@
--- migration_158 tests — run against a LOCAL / isolated database only, never
--- the shared production database. Everything happens inside one transaction
+-- migration_158 tests (with migration_159 applied: issuance reads its terms
+-- from birthday_reward_settings) — run against a LOCAL / isolated database
+-- only, never the shared production database. Everything happens inside one transaction
 -- that is rolled back. now() is fixed within a transaction, so "time passing"
 -- is simulated by moving the stored timestamps back.
 --   psql -v ON_ERROR_STOP=1 -f supabase/tests/migration_158_test.sql
@@ -16,7 +17,7 @@ CREATE OR REPLACE FUNCTION pg_temp.save(c uuid, m int, d int) RETURNS text LANGU
 $$;
 CREATE OR REPLACE FUNCTION pg_temp.issue(c uuid, y int, code text, src text DEFAULT 'automatic') RETURNS jsonb LANGUAGE sql AS $$
   SELECT public.issue_birthday_reward(c, y::smallint, s.birth_month, s.birth_day, s.birthday_updated_at,
-           CASE WHEN s.birth_month = 2 AND s.birth_day = 29 AND NOT (y % 4 = 0 AND (y % 100 <> 0 OR y % 400 = 0)) THEN make_date(y, 2, 28) ELSE make_date(y, s.birth_month, s.birth_day) END, code, 20, now() + interval '30 days', src, 'notice_met', 'test')
+           CASE WHEN s.birth_month = 2 AND s.birth_day = 29 AND NOT (y % 4 = 0 AND (y % 100 <> 0 OR y % 400 = 0)) THEN make_date(y, 2, 28) ELSE make_date(y, s.birth_month, s.birth_day) END, code, src, 'notice_met', 'test')
   FROM public.customer_settings s WHERE s.customer_id = c
 $$;
 
@@ -35,9 +36,9 @@ DO $$ BEGIN
     RAISE EXCEPTION 'ledger exposed'; END IF;
   IF has_function_privilege('anon', 'public.customer_save_birthday(uuid,smallint,smallint)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.admin_birthday_action(uuid,text,text,text,smallint,smallint,smallint)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.issue_birthday_reward(uuid,smallint,smallint,smallint,timestamptz,date,text,numeric,timestamptz,text,text,text)', 'EXECUTE') THEN
+     OR has_function_privilege('anon', 'public.issue_birthday_reward(uuid,smallint,smallint,smallint,timestamptz,date,text,text,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'function exposed'; END IF;
-  IF NOT has_function_privilege('service_role', 'public.issue_birthday_reward(uuid,smallint,smallint,smallint,timestamptz,date,text,numeric,timestamptz,text,text,text)', 'EXECUTE') THEN
+  IF NOT has_function_privilege('service_role', 'public.issue_birthday_reward(uuid,smallint,smallint,smallint,timestamptz,date,text,text,text,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'service role cannot issue'; END IF;
   RAISE NOTICE 'ok permissions';
 END $$;
@@ -82,8 +83,8 @@ SELECT pg_temp.save('00000000-0000-0000-0000-0000000000b3', 3, 10);
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b3', 2027, 'BDAY-T3A')->>'outcome', 'issued', 'first issue');
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b3', 2027, 'BDAY-T3B')->>'outcome', 'exists', 'retry finds the existing reward');
 SELECT pg_temp.eq((SELECT count(*)::text FROM public.coupon_campaigns WHERE customer_id = '00000000-0000-0000-0000-0000000000b3'), '1', 'one coupon only');
-SELECT pg_temp.eq((SELECT discount_type || ' ' || discount_value::int || ' ' || coalesce(minimum_order_amount::text, 'none') || ' ' || max_total_redemptions || ' ' || coupon_purpose || ' ' || (ends_at = now() + interval '30 days')::text
-                   FROM public.coupon_campaigns WHERE code = 'BDAY-T3A'), 'fixed 20 none 1 birthday true', 'coupon terms: $20, no minimum, single use, 30 days');
+SELECT pg_temp.eq((SELECT discount_type || ' ' || discount_value::int || ' ' || coalesce(minimum_order_amount::int::text, 'none') || ' ' || max_total_redemptions || ' ' || coupon_purpose || ' ' || (ends_at = now() + interval '30 days')::text
+                   FROM public.coupon_campaigns WHERE code = 'BDAY-T3A'), 'fixed 20 100 1 birthday true', 'coupon terms (default settings): $20, $100 minimum, single use, 30 days');
 SELECT pg_temp.eq((SELECT birthday_lock_reason FROM public.customer_settings WHERE customer_id = '00000000-0000-0000-0000-0000000000b3'), 'reward_issued', 'issuance locks the birthday inside the window');
 SELECT pg_temp.eq(pg_temp.save('00000000-0000-0000-0000-0000000000b3', 3, 11), 'locked', 'no edit after issuance');
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b3', 2028, 'BDAY-T3C')->>'outcome', 'issued', 'next year is separate');
@@ -108,12 +109,14 @@ SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b7', 2029, 'B
 SELECT pg_temp.save('00000000-0000-0000-0000-0000000000b4', 8, 8);
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b4', 2027, 'BDAY-T4A')->>'outcome', 'issued', 'mixed-case email issues');
 SELECT pg_temp.eq((SELECT email_hash FROM public.customer_birthday_rewards WHERE customer_id = '00000000-0000-0000-0000-0000000000b4'),
-                  encode(sha256(convert_to('di@example.test', 'UTF8')), 'hex'), 'email hash is normalised');
+                  birthday_private.email_fingerprint('di@example.test'), 'email fingerprint is normalised');
+SELECT pg_temp.eq((SELECT (email_hash <> encode(sha256(convert_to('di@example.test', 'UTF8')), 'hex'))::text FROM public.customer_birthday_rewards WHERE customer_id = '00000000-0000-0000-0000-0000000000b4'),
+                  'true', 'fingerprint is keyed, not a plain sha256');
 SELECT pg_temp.eq((SELECT count(*)::text FROM public.customer_birthday_rewards WHERE email_hash LIKE '%@%'), '0', 'no raw email in the ledger');
 
 -- 8. Stale snapshot, suspension, inactive account ---------------------------
 SELECT pg_temp.save('00000000-0000-0000-0000-0000000000b6', 2, 29);
-SELECT pg_temp.eq((public.issue_birthday_reward('00000000-0000-0000-0000-0000000000b6', 2027::smallint, 2::smallint, 28::smallint, now(), '2027-02-28', 'BDAY-T6A', 20, now() + interval '30 days', 'automatic', 'notice_met', 'test'))->>'outcome',
+SELECT pg_temp.eq((public.issue_birthday_reward('00000000-0000-0000-0000-0000000000b6', 2027::smallint, 2::smallint, 28::smallint, now(), '2027-02-28', 'BDAY-T6A', 'automatic', 'notice_met', 'test'))->>'outcome',
                   'stale', 'a changed birthday since the eligibility check issues nothing');
 SELECT public.admin_birthday_action('00000000-0000-0000-0000-0000000000b6', 'suspend', 'testing suspension', 'admin:test');
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b6', 2027, 'BDAY-T6B')->>'outcome', 'suspended', 'suspended → nothing');
@@ -123,7 +126,7 @@ INSERT INTO public.customer_settings (customer_id, birth_month, birth_day, birth
 SELECT pg_temp.eq(pg_temp.issue('00000000-0000-0000-0000-0000000000b5', 2027, 'BDAY-T5A')->>'outcome', 'inactive', 'closed account → nothing');
 SELECT pg_temp.eq((public.issue_birthday_reward('00000000-0000-0000-0000-0000000000b6', 2030::smallint, 2::smallint, 29::smallint,
                      (SELECT birthday_updated_at FROM public.customer_settings WHERE customer_id = '00000000-0000-0000-0000-0000000000b6'),
-                     '2030-02-28', 'bday-t6c', 20, now() + interval '30 days', 'admin', 'admin_override', 'test'))->>'outcome', 'code_taken', 'duplicate code reported, not a crash');
+                     '2030-02-28', 'bday-t6c', 'admin', 'admin_override', 'test'))->>'outcome', 'code_taken', 'duplicate code reported, not a crash');
 
 -- 9. Admin actions: reason required, audited with actor/previous/new ---------
 DO $$ BEGIN
@@ -163,4 +166,4 @@ SELECT pg_temp.eq((SELECT birthday_lock_reason || ' ' || (birthday_locked_at = b
 SELECT pg_temp.eq((SELECT birth_month || '-' || birth_day FROM public.customer_settings WHERE customer_id = '00000000-0000-0000-0000-0000000000b9'), '4-5', 'backfill keeps the birthday');
 
 ROLLBACK;
-\echo 'migration_158 tests passed'
+\echo 'migration_158 tests passed (with 159)'

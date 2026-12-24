@@ -23,17 +23,73 @@
  * Leap years: a February 29 birthday is celebrated on February 28 in a
  * non-leap year (the notice period and issuance date follow that date).
  *
- * Issuance: the coupon is issued 7 days before the occurrence (or on the
- * first daily run after that, up to the birthday itself), $20 off with no
- * minimum, valid 30 days from issuance.
+ * Issuance: the coupon is issued `issue_lead_days` before the occurrence
+ * (or on the first daily run after that, up to the birthday itself) on the
+ * terms in birthday_reward_settings (migration_159; admin-editable, copied
+ * into each coupon so a change never alters an issued one). Lead days are
+ * limited to 1–8: with the 10-day rule that leaves more than 24 hours
+ * between the latest qualifying save and the first issuance day, so
+ * eligibility is settled and the correction window has closed first.
  */
 
 export const BUSINESS_TIMEZONE = "America/Los_Angeles";
 export const CORRECTION_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const NOTICE_DAYS = 10;
-export const ISSUE_LEAD_DAYS = 7;
-export const REWARD_VALID_DAYS = 30;
-export const BIRTHDAY_REWARD_USD = 20;
+/** Admin "issue now" may still target a birthday this many days past. */
+export const ADMIN_LATE_ISSUE_DAYS = 30;
+
+// ── Reward settings ─────────────────────────────────────────────────────────
+
+export type BirthdayRewardSettings = {
+  discount_type: "fixed" | "percent";
+  discount_value: number;
+  /** Minimum merchandise subtotal in USD (shipping, insurance and tax never count); null = none. */
+  minimum_order_amount: number | null;
+  issue_lead_days: number;
+  valid_days: number;
+};
+
+export const DEFAULT_REWARD_SETTINGS: BirthdayRewardSettings = {
+  discount_type: "fixed", discount_value: 20, minimum_order_amount: 100, issue_lead_days: 7, valid_days: 30,
+};
+/** Keeps > 24h between the latest qualifying save and the first issuance day. */
+export const MAX_LEAD_DAYS = NOTICE_DAYS - 2;
+
+/** Validate the admin form. Mirrors the CHECKs in migration_159. */
+export function parseRewardSettings(body: unknown): { ok: true; value: BirthdayRewardSettings; reason: string } | { ok: false; error: string } {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const type = b.discount_type;
+  if (type !== "fixed" && type !== "percent") return { ok: false, error: "Choose a fixed amount or a percentage." };
+  const value = Number(b.discount_value);
+  if (!Number.isFinite(value) || value <= 0) return { ok: false, error: "Enter a discount greater than zero." };
+  if (type === "percent" && value > 100) return { ok: false, error: "A percentage can't be more than 100." };
+  if (type === "fixed" && value > 1000) return { ok: false, error: "A fixed discount can't be more than $1,000." };
+  if (Math.round(value * 100) !== value * 100) return { ok: false, error: "Use at most two decimal places." };
+  let min: number | null = null;
+  if (b.minimum_order_amount !== null && b.minimum_order_amount !== undefined && b.minimum_order_amount !== "") {
+    min = Number(b.minimum_order_amount);
+    if (!Number.isFinite(min) || min < 0 || min > 100000) return { ok: false, error: "Enter a minimum between $0 and $100,000, or leave it empty." };
+    if (min === 0) min = null;
+  }
+  if (type === "fixed" && min != null && value > min) return { ok: false, error: "A fixed discount can't be larger than the minimum purchase." };
+  const lead = Number(b.issue_lead_days);
+  if (!Number.isInteger(lead) || lead < 1 || lead > MAX_LEAD_DAYS) {
+    return { ok: false, error: `Issue 1–${MAX_LEAD_DAYS} days before the birthday, so the ${NOTICE_DAYS}-day registration rule and the 24-hour correction window are settled first.` };
+  }
+  const valid = Number(b.valid_days);
+  if (!Number.isInteger(valid) || valid < 1 || valid > 365) return { ok: false, error: "Validity must be 1–365 days." };
+  if (valid < lead + 1) return { ok: false, error: "The coupon must stay valid at least until the birthday." };
+  const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+  if (reason.length < 3 || reason.length > 500) return { ok: false, error: "Please give a reason (3–500 characters)." };
+  return { ok: true, value: { discount_type: type, discount_value: value, minimum_order_amount: min, issue_lead_days: lead, valid_days: valid }, reason };
+}
+
+/** "$20 off merchandise of $100 or more · valid 30 days". */
+export function describeRewardTerms(t: Pick<BirthdayRewardSettings, "discount_type" | "discount_value" | "minimum_order_amount"> & { valid_days?: number }): string {
+  const amount = t.discount_type === "percent" ? `${t.discount_value}% off` : `$${t.discount_value} off`;
+  const min = t.minimum_order_amount ? ` merchandise of $${t.minimum_order_amount} or more` : " merchandise";
+  return `${amount}${min}${t.valid_days ? ` · valid ${t.valid_days} days` : ""}`;
+}
 
 export type CalendarDate = { year: number; month: number; day: number };
 
@@ -131,8 +187,10 @@ export function noticeDays(updatedAt: string, occurrence: CalendarDate): number 
 }
 
 /** Eligibility for one specific occurrence. */
-export function evaluateOccurrence(s: BirthdayRewardInput, occurrence: CalendarDate, issuedYears: ReadonlySet<number>): BirthdayRewardDecision {
-  const base = { occurrence, rewardYear: occurrence.year, issueOn: fromDayNumber(dayNumber(occurrence) - ISSUE_LEAD_DAYS) };
+export function evaluateOccurrence(
+  s: BirthdayRewardInput, occurrence: CalendarDate, issuedYears: ReadonlySet<number>, leadDays = DEFAULT_REWARD_SETTINGS.issue_lead_days,
+): BirthdayRewardDecision {
+  const base = { occurrence, rewardYear: occurrence.year, issueOn: fromDayNumber(dayNumber(occurrence) - leadDays) };
   if (s.birth_month == null || s.birth_day == null) return { ...base, eligible: false, reason: "no_birthday" };
   if (issuedYears.has(occurrence.year)) return { ...base, eligible: false, reason: "already_issued" };
   if (s.birthday_rewards_suspended_at) return { ...base, eligible: false, reason: "suspended" };
@@ -143,17 +201,21 @@ export function evaluateOccurrence(s: BirthdayRewardInput, occurrence: CalendarD
 }
 
 /** Eligibility for the next occurrence on or after today. */
-export function evaluateNext(s: BirthdayRewardInput, now: Date, issuedYears: ReadonlySet<number>): BirthdayRewardDecision | null {
+export function evaluateNext(
+  s: BirthdayRewardInput, now: Date, issuedYears: ReadonlySet<number>, leadDays = DEFAULT_REWARD_SETTINGS.issue_lead_days,
+): BirthdayRewardDecision | null {
   if (s.birth_month == null || s.birth_day == null) return null;
-  return evaluateOccurrence(s, nextOccurrence(s.birth_month, s.birth_day, now), issuedYears);
+  return evaluateOccurrence(s, nextOccurrence(s.birth_month, s.birth_day, now), issuedYears, leadDays);
 }
 
 /**
- * What the automatic daily job should do today: issue for an occurrence
- * between today and today + 7 days (inclusive) that is eligible.
+ * What the automatic daily job should do today: issue for an eligible
+ * occurrence between today and today + leadDays (inclusive).
  */
-export function automaticIssueDue(s: BirthdayRewardInput, now: Date, issuedYears: ReadonlySet<number>): BirthdayRewardDecision | null {
-  const d = evaluateNext(s, now, issuedYears);
+export function automaticIssueDue(
+  s: BirthdayRewardInput, now: Date, issuedYears: ReadonlySet<number>, leadDays = DEFAULT_REWARD_SETTINGS.issue_lead_days,
+): BirthdayRewardDecision | null {
+  const d = evaluateNext(s, now, issuedYears, leadDays);
   if (!d || !d.eligible) return null;
   const today = dayNumber(businessDate(now));
   return today >= dayNumber(d.issueOn) && today <= dayNumber(d.occurrence) ? d : null;
@@ -161,13 +223,13 @@ export function automaticIssueDue(s: BirthdayRewardInput, now: Date, issuedYears
 
 /**
  * The occurrence an admin's manual issuance applies to: this year's if it
- * fell within the last 30 days and has no reward yet, otherwise the next.
+ * fell within the last ADMIN_LATE_ISSUE_DAYS days and has no reward yet, otherwise the next.
  */
 export function adminTargetOccurrence(month: number, day: number, now: Date, issuedYears: ReadonlySet<number>): CalendarDate {
   const today = businessDate(now);
   const thisYear = occurrenceIn(today.year, month, day);
   const daysSince = dayNumber(today) - dayNumber(thisYear);
-  if (daysSince > 0 && daysSince <= REWARD_VALID_DAYS && !issuedYears.has(today.year)) return thisYear;
+  if (daysSince > 0 && daysSince <= ADMIN_LATE_ISSUE_DAYS && !issuedYears.has(today.year)) return thisYear;
   return nextOccurrence(month, day, now);
 }
 

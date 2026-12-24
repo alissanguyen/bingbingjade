@@ -55,6 +55,7 @@ export type CouponRow = CouponStatusInput & {
   name: string;
   discount_type: "fixed" | "percent" | "tiered";
   discount_value: number | null;
+  minimum_order_amount?: number | null;
   customer_email: string | null;
   coupon_purpose: CouponPurpose | null;
   created_at: string;
@@ -122,7 +123,7 @@ export function buildCouponEmail(c: CouponRow, type: CouponEmailType): CouponEma
     const purpose = c.coupon_purpose ?? "thank_you";
     return {
       subject: customerCouponSubject(purpose, c.code, discountLabel),
-      html: buildCustomerCouponHtml({ couponCode: c.code, purpose, discountLabel, expiresAt }),
+      html: buildCustomerCouponHtml({ couponCode: c.code, purpose, discountLabel, expiresAt, minimumOrderUsd: c.minimum_order_amount }),
       expiresAt: c.ends_at,
     };
   }
@@ -204,6 +205,7 @@ export async function sendCouponEmail(
         purpose: coupon.coupon_purpose,
         discountLabel,
         expiresAt,
+        minimumOrderUsd: coupon.minimum_order_amount,
       });
     } else {
       await sendCustomerCouponReminderEmail({

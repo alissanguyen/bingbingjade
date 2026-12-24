@@ -1,6 +1,6 @@
 import { isUuid } from "@/lib/customer-platform/saved";
 import { formatBirthday } from "@/lib/customer-platform/customer-settings";
-import { BASIS_LABEL, BUSINESS_TIMEZONE, INELIGIBLE_LABEL, isoDate } from "@/lib/customer-platform/birthday-rewards";
+import { BASIS_LABEL, BUSINESS_TIMEZONE, INELIGIBLE_LABEL, describeRewardTerms, isoDate } from "@/lib/customer-platform/birthday-rewards";
 import { BirthdayRulesUnavailable, getAdminBirthdayState, type AdminBirthdayState } from "@/lib/customer-platform/birthday-rewards-server";
 import { BirthdayAdminControls } from "./BirthdayAdminControls";
 
@@ -89,13 +89,15 @@ export async function BirthdayRewardsPanel({ customerId }: { customerId: string 
             locked={s.lock.status === "locked"}
             overrideYear={s.settings?.birthday_notice_override_year ?? null}
             targetYear={thisYear}
+            termsLabel={describeRewardTerms(s.rewardSettings)}
           />
         </div>
 
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1.5">Birthday rewards issued</h3>
           {s.rewards.length === 0 ? <p className="text-xs text-gray-400">None</p> : (
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto -mx-1 px-1">
+            <table className="w-full min-w-[640px] text-xs whitespace-nowrap">
               <thead className="text-gray-500 text-left"><tr><th className="py-1 pr-3 font-medium">Year</th><th className="pr-3 font-medium">Coupon</th><th className="pr-3 font-medium">Status</th><th className="pr-3 font-medium">Issued</th><th className="pr-3 font-medium">Expires</th><th className="pr-3 font-medium">Emailed</th><th className="font-medium">How</th></tr></thead>
               <tbody>
                 {s.rewards.map((r) => (
@@ -111,6 +113,7 @@ export async function BirthdayRewardsPanel({ customerId }: { customerId: string 
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
 
@@ -125,7 +128,7 @@ export async function BirthdayRewardsPanel({ customerId }: { customerId: string 
                   {(h.action.includes("birthday_added") || h.action.includes("birthday_changed") || h.action === "admin.birthday_correct" || h.action.includes("refused")) && (
                     <span className="text-gray-600 dark:text-gray-300">{md(h.previous)} → {md(h.next)}</span>
                   )}
-                  <span className="text-gray-400">by {h.actor}</span>
+                  <span className="text-gray-400 break-all">by {h.actor}</span>
                   {h.reason && <span className="text-gray-600 dark:text-gray-300 italic">“{h.reason}”</span>}
                 </li>
               ))}

@@ -8,10 +8,9 @@ import { supabaseAdmin } from "../supabase-admin";
 import { getRedemptionCounts, sendCouponEmail } from "../coupon-lifecycle";
 import { getCouponEffectiveStatus } from "../coupon-status";
 import {
-  BIRTHDAY_REWARD_USD, ISSUE_LEAD_DAYS, REWARD_VALID_DAYS,
   adminTargetOccurrence, automaticIssueDue, birthdayCouponCode, birthdayLockState, businessDate, dayNumber,
   evaluateNext, evaluateOccurrence, fromDayNumber, isoDate, nextEligibleOccurrence,
-  type BirthdayLockState, type BirthdayRewardDecision, type BirthdayRewardInput, type CalendarDate,
+  type BirthdayLockState, type BirthdayRewardDecision, type BirthdayRewardInput, type BirthdayRewardSettings, type CalendarDate,
 } from "./birthday-rewards";
 
 const BIRTHDAY_COLUMNS =
@@ -108,12 +107,50 @@ export async function saveCustomerBirthday(customerId: string, month: number, da
 export type IssueOutcome = "issued" | "exists" | "stale" | "suspended" | "no_birthday" | "inactive" | "email_used" | "code_taken" | "not_eligible";
 export type IssueResult = { outcome: IssueOutcome; couponId?: string | null; rewardId?: string | null; decision?: BirthdayRewardDecision };
 
-function addDaysIso(now: Date, days: number): string {
-  return new Date(now.getTime() + days * 86_400_000).toISOString();
+// ── Reward settings (migration_159) ─────────────────────────────────────────
+
+export async function getRewardSettings(): Promise<BirthdayRewardSettings & { updated_at: string | null; updated_by: string | null }> {
+  const { data, error } = await supabaseAdmin
+    .from("birthday_reward_settings")
+    .select("discount_type, discount_value, minimum_order_amount, issue_lead_days, valid_days, updated_at, updated_by")
+    .eq("id", 1)
+    .maybeSingle();
+  if (isMissingSchema(error)) throw new BirthdayRulesUnavailable();
+  if (error) throw new Error("birthday_settings_read_failed");
+  if (!data) throw new BirthdayRulesUnavailable();
+  return {
+    discount_type: data.discount_type as "fixed" | "percent",
+    discount_value: Number(data.discount_value),
+    minimum_order_amount: data.minimum_order_amount == null ? null : Number(data.minimum_order_amount),
+    issue_lead_days: Number(data.issue_lead_days),
+    valid_days: Number(data.valid_days),
+    updated_at: (data.updated_at as string) ?? null,
+    updated_by: (data.updated_by as string) ?? null,
+  };
 }
 
-async function callIssue(s: BirthdaySettings, d: Extract<BirthdayRewardDecision, { eligible: true }>, source: "automatic" | "admin", actor: string, now: Date): Promise<IssueResult> {
+/** Admin change; affects coupons issued from now on only (each coupon carries its own terms). */
+export async function updateRewardSettings(v: BirthdayRewardSettings, reason: string, actor: string): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const { error } = await supabaseAdmin.rpc("admin_update_birthday_reward_settings", {
+    p_discount_type: v.discount_type,
+    p_discount_value: v.discount_value,
+    p_minimum: v.minimum_order_amount,
+    p_lead_days: v.issue_lead_days,
+    p_valid_days: v.valid_days,
+    p_reason: reason,
+    p_actor: actor,
+  });
+  if (isMissingSchema(error)) throw new BirthdayRulesUnavailable();
+  if (!error) return { ok: true };
+  if (error.code === "23514") return { ok: false, status: 400, error: "Those settings aren't allowed." };
+  return { ok: false, status: 500, error: "Could not save the settings." };
+}
+
+// ── Issuance ────────────────────────────────────────────────────────────────
+
+async function callIssue(s: BirthdaySettings, d: Extract<BirthdayRewardDecision, { eligible: true }>, source: "automatic" | "admin", actor: string): Promise<IssueResult> {
   for (let attempt = 0; attempt < 4; attempt++) {
+    // Amount, minimum and expiry come from birthday_reward_settings inside the database.
     const { data, error } = await supabaseAdmin.rpc("issue_birthday_reward", {
       p_customer: s.customer_id,
       p_year: d.rewardYear,
@@ -122,8 +159,6 @@ async function callIssue(s: BirthdaySettings, d: Extract<BirthdayRewardDecision,
       p_expected_updated_at: s.birthday_updated_at,
       p_occurrence: isoDate(d.occurrence),
       p_code: birthdayCouponCode((n) => randomBytes(n)),
-      p_discount: BIRTHDAY_REWARD_USD,
-      p_ends_at: addDaysIso(now, REWARD_VALID_DAYS),
       p_source: source,
       p_basis: d.basis,
       p_actor: actor,
@@ -147,7 +182,10 @@ async function notifyOnce(rewardId: string, couponId: string, consent: boolean, 
   const { data: coupon } = await supabaseAdmin.from("coupon_campaigns").select("email_sent_at").eq("id", couponId).maybeSingle();
   if (!coupon || coupon.email_sent_at) return "skipped";
   const r = await sendCouponEmail(couponId, "initial", { actor: "cron", source: "cron", now });
-  if (!r.ok) return "failed";
+  if (!r.ok) {
+    console.error("[birthday-rewards] email not sent; retried on the next run", { couponId, status: r.status, error: r.error });
+    return "failed";
+  }
   await supabaseAdmin.from("customer_birthday_rewards").update({ notified_at: r.sentAt }).eq("id", rewardId).is("notified_at", null);
   return "sent";
 }
@@ -160,76 +198,125 @@ export async function adminIssueBirthdayReward(customerId: string, actor: string
   const occurrence = adminTargetOccurrence(s.birth_month, s.birth_day, now, years);
   const d = evaluateOccurrence(s, occurrence, years);
   if (!d.eligible) return { outcome: d.reason === "already_issued" ? "exists" : d.reason === "suspended" ? "suspended" : "not_eligible", decision: d };
-  const r = await callIssue(s, d, "admin", actor, now);
+  const r = await callIssue(s, d, "admin", actor);
   if (r.outcome === "issued" && r.rewardId && r.couponId) await notifyOnce(r.rewardId, r.couponId, s.notify_birthday, now);
   return r;
 }
 
-export type BirthdayJobResult = { candidates: number; issued: number; notified: number; reconciled: number; skipped: number; failed: number };
+export type BirthdayJobResult = {
+  scanned: number; candidates: number; issued: number; notified: number; reconciled: number; skipped: number; failed: number;
+  pages: number;
+  /** True when the time budget ran out: the rest is picked up by the next run (still inside the issue window). */
+  incomplete: boolean;
+};
+
+export const BIRTHDAY_JOB_PAGE_SIZE = 500;
+type LedgerLite = { id: string; customer_id: string; reward_year: number; coupon_id: string | null; notified_at: string | null };
 
 /**
  * The automatic issuance, run once a day from the existing coupon job
- * (/api/cron/send-scheduled-coupons). Idempotent: a re-run or a concurrent
- * run finds each year's reward already recorded and only finishes any email
- * that did not go out.
+ * (/api/cron/send-scheduled-coupons).
+ *
+ * - Pages through every candidate in customer_id order (keyset pagination,
+ *   BIRTHDAY_JOB_PAGE_SIZE at a time), so no row limit can skip anyone and
+ *   the order is deterministic.
+ * - Each customer is handled on its own: a failure is counted and logged and
+ *   the job moves on.
+ * - Idempotent: a re-run, a concurrent run or a catch-up after a missed day
+ *   finds that year's reward already recorded (database uniqueness) and only
+ *   finishes an email that did not go out. A customer missed one day is
+ *   picked up the next, any day up to the birthday.
+ * - Stops cleanly at the time budget and reports incomplete = true.
  */
-export async function runBirthdayRewardJob(now = new Date()): Promise<BirthdayJobResult> {
-  const result: BirthdayJobResult = { candidates: 0, issued: 0, notified: 0, reconciled: 0, skipped: 0, failed: 0 };
+export async function runBirthdayRewardJob(
+  now = new Date(),
+  opts: { pageSize?: number; deadlineMs?: number } = {},
+): Promise<BirthdayJobResult> {
+  const result: BirthdayJobResult = { scanned: 0, candidates: 0, issued: 0, notified: 0, reconciled: 0, skipped: 0, failed: 0, pages: 0, incomplete: false };
+  const pageSize = opts.pageSize ?? BIRTHDAY_JOB_PAGE_SIZE;
+  const deadline = opts.deadlineMs ?? Date.now() + 240_000;
+  const { issue_lead_days: lead } = await getRewardSettings();
   const today = dayNumber(businessDate(now));
   const months = new Set<number>();
-  for (let i = 0; i <= ISSUE_LEAD_DAYS; i++) months.add(fromDayNumber(today + i).month);
-  const { data, error } = await supabaseAdmin
-    .from("customer_settings")
-    .select(BIRTHDAY_COLUMNS)
-    .not("birth_month", "is", null)
-    .in("birth_month", [...months])
-    .is("birthday_rewards_suspended_at", null);
-  if (isMissingSchema(error)) throw new BirthdayRulesUnavailable();
-  if (error) throw new Error("birthday_job_read_failed");
-  const rows = (data ?? []) as unknown as BirthdaySettings[];
-  if (rows.length === 0) return result;
+  for (let i = 0; i <= lead; i++) months.add(fromDayNumber(today + i).month);
 
-  const { data: ledger } = await supabaseAdmin
-    .from("customer_birthday_rewards")
-    .select("id, customer_id, reward_year, coupon_id, notified_at")
-    .in("customer_id", rows.map((r) => r.customer_id));
-  const byCustomer = new Map<string, { id: string; reward_year: number; coupon_id: string | null; notified_at: string | null }[]>();
-  for (const l of (ledger ?? []) as { id: string; customer_id: string; reward_year: number; coupon_id: string | null; notified_at: string | null }[]) {
-    byCustomer.set(l.customer_id, [...(byCustomer.get(l.customer_id) ?? []), l]);
-  }
+  let after: string | null = null;
+  for (;;) {
+    if (Date.now() > deadline) { result.incomplete = true; break; }
+    let q = supabaseAdmin
+      .from("customer_settings")
+      .select(BIRTHDAY_COLUMNS)
+      .not("birth_month", "is", null)
+      .in("birth_month", [...months])
+      .is("birthday_rewards_suspended_at", null)
+      .order("customer_id", { ascending: true })
+      .limit(pageSize);
+    if (after) q = q.gt("customer_id", after);
+    const { data, error } = await q;
+    if (isMissingSchema(error)) throw new BirthdayRulesUnavailable();
+    if (error) {
+      console.error("[birthday-rewards] page read failed; the rest runs next time", { after, code: error.code });
+      result.failed++;
+      result.incomplete = true;
+      break;
+    }
+    const rows = (data ?? []) as unknown as BirthdaySettings[];
+    if (rows.length === 0) break;
+    result.pages++;
+    result.scanned += rows.length;
+    after = rows[rows.length - 1].customer_id;
 
-  for (const s of rows) {
-    const own = byCustomer.get(s.customer_id) ?? [];
-    const years = new Set(own.map((r) => r.reward_year));
-    const next = evaluateNext(s, now, new Set());
-    // Retry: this year's reward exists but its email never went out.
-    const existing = next ? own.find((r) => r.reward_year === next.rewardYear) : undefined;
-    if (existing) {
-      if (existing.coupon_id && !existing.notified_at && today <= dayNumber(next!.occurrence)) {
-        const n = await notifyOnce(existing.id, existing.coupon_id, s.notify_birthday, now);
-        if (n === "sent") result.reconciled++;
-        if (n === "failed") result.failed++;
-      }
+    const { data: ledger, error: ledgerErr } = await supabaseAdmin
+      .from("customer_birthday_rewards")
+      .select("id, customer_id, reward_year, coupon_id, notified_at")
+      .in("customer_id", rows.map((r) => r.customer_id));
+    if (ledgerErr) {
+      // Without the ledger we can't tell retries apart; the database would still
+      // refuse duplicates, but skip this page and let the next run handle it.
+      console.error("[birthday-rewards] ledger read failed; page skipped", { code: ledgerErr.code });
+      result.failed += rows.length;
+      result.incomplete = true;
       continue;
     }
-    const due = automaticIssueDue(s, now, years);
-    if (!due || !due.eligible) continue;
-    result.candidates++;
-    try {
-      const r = await callIssue(s, due, "automatic", "cron:birthday-rewards", now);
-      if (r.outcome === "issued" && r.rewardId && r.couponId) {
-        result.issued++;
-        const n = await notifyOnce(r.rewardId, r.couponId, s.notify_birthday, now);
-        if (n === "sent") result.notified++;
-        if (n === "failed") result.failed++;
-      } else {
-        result.skipped++;
+    const byCustomer = new Map<string, LedgerLite[]>();
+    for (const l of (ledger ?? []) as LedgerLite[]) byCustomer.set(l.customer_id, [...(byCustomer.get(l.customer_id) ?? []), l]);
+
+    for (const s of rows) {
+      if (Date.now() > deadline) { result.incomplete = true; break; }
+      try {
+        const own = byCustomer.get(s.customer_id) ?? [];
+        const next = evaluateNext(s, now, new Set(), lead);
+        const existing = next ? own.find((r) => r.reward_year === next.rewardYear) : undefined;
+        if (existing) {
+          // Retry: this year's reward exists but its email never went out.
+          if (existing.coupon_id && !existing.notified_at && today <= dayNumber(next!.occurrence)) {
+            const n = await notifyOnce(existing.id, existing.coupon_id, s.notify_birthday, now);
+            if (n === "sent") result.reconciled++;
+            if (n === "failed") result.failed++;
+          }
+          continue;
+        }
+        const due = automaticIssueDue(s, now, new Set(own.map((r) => r.reward_year)), lead);
+        if (!due || !due.eligible) continue;
+        result.candidates++;
+        const r = await callIssue(s, due, "automatic", "cron:birthday-rewards");
+        if (r.outcome === "issued" && r.rewardId && r.couponId) {
+          result.issued++;
+          const n = await notifyOnce(r.rewardId, r.couponId, s.notify_birthday, now);
+          if (n === "sent") result.notified++;
+          if (n === "failed") result.failed++;
+        } else {
+          result.skipped++;
+        }
+      } catch (err) {
+        if (err instanceof BirthdayRulesUnavailable) throw err;
+        console.error("[birthday-rewards] customer failed", { customer: s.customer_id, err: err instanceof Error ? err.message : String(err) });
+        result.failed++;
       }
-    } catch (err) {
-      console.error("[birthday-rewards] issuance failed", { customer: s.customer_id, err: err instanceof Error ? err.message : String(err) });
-      result.failed++;
     }
+    if (result.incomplete || rows.length < pageSize) break;
   }
+  if (result.incomplete) console.warn("[birthday-rewards] stopped early; remaining customers are processed on the next run", { after });
   return result;
 }
 
@@ -263,6 +350,7 @@ export type AdminBirthdayState = {
   settings: BirthdaySettings | null;
   lock: BirthdayLockState;
   current: BirthdayRewardDecision | null;
+  rewardSettings: BirthdayRewardSettings;
   nextEligible: CalendarDate | null;
   rewards: (BirthdayRewardRow & { coupon: { code: string; status: string; ends_at: string | null; email_sent_at: string | null } | null })[];
   history: { at: string; actor: string; action: string; previous: unknown; next: unknown; reason: string | null }[];
@@ -275,12 +363,13 @@ const HISTORY_ACTIONS = [
 ];
 
 export async function getAdminBirthdayState(customerId: string, now = new Date()): Promise<AdminBirthdayState> {
-  const [s, rewards, audit] = await Promise.all([
+  const [s, rewards, audit, cfg] = await Promise.all([
     loadSettings(customerId),
     loadRewards(customerId),
     supabaseAdmin.from("audit_logs").select("created_at, actor_user_id, action, previous_value, new_value, metadata")
       .eq("entity_type", "customer").eq("entity_id", customerId).in("action", HISTORY_ACTIONS)
       .order("created_at", { ascending: false }).limit(50),
+    getRewardSettings(),
   ]);
   const years = new Set(rewards.map((r) => r.reward_year));
   const couponIds = rewards.map((r) => r.coupon_id).filter((x): x is string => !!x);
@@ -308,7 +397,8 @@ export async function getAdminBirthdayState(customerId: string, now = new Date()
       now,
       rewards.length > 0,
     ),
-    current: s ? evaluateNext(s, now, years) : null,
+    current: s ? evaluateNext(s, now, years, cfg.issue_lead_days) : null,
+    rewardSettings: cfg,
     nextEligible: s ? nextEligibleOccurrence(s, now, years) : null,
     rewards: rewards.map((r) => ({ ...r, coupon: r.coupon_id ? coupons.get(r.coupon_id) ?? null : null })),
     history: ((audit.data ?? []) as Record<string, unknown>[]).map((a) => ({

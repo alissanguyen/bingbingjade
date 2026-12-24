@@ -1237,7 +1237,7 @@ Verified the same day (local, Preview rules, test account `d5b9aab7…`): portra
 
 ## P19. Birthday reward protection (Phase 2.1, migration 158)
 
-**What it is.** An automatic, once-a-year birthday coupon: **$20 off, no minimum, single use, valid 30 days**, issued 7 days before the birthday by the existing daily coupon job (`/api/cron/send-scheduled-coupons`, no new cron). It appears in Rewards & Offers; it is emailed only if the customer opted in to *Birthday surprises*. Off until both `birthday` and `birthday_rewards` are in `CUSTOMER_PHASE2_FEATURES`.
+**What it is.** An automatic, once-a-year birthday coupon. Its terms are configurable (migration 159, below); the defaults are **$20 off merchandise of $100 or more, single use, valid 30 days**, issued 7 days before the birthday by the existing daily coupon job (`/api/cron/send-scheduled-coupons`, no new cron). It appears in Rewards & Offers; it is emailed only if the customer opted in to *Birthday surprises*. Off until both `birthday` and `birthday_rewards` are in `CUSTOMER_PHASE2_FEATURES`.
 
 **Rules** (`lib/customer-platform/birthday-rewards.ts`, enforced again in SQL):
 
@@ -1254,8 +1254,29 @@ Verified the same day (local, Preview rules, test account `d5b9aab7…`): portra
 
 **Atomicity.** `customer_save_birthday`, `admin_birthday_action` and `issue_birthday_reward` each take a row lock on the customer's settings. Issuance re-checks the birthday snapshot the app judged (`stale` if it changed), suspension, account status and both uniqueness keys, then inserts the coupon and the ledger row in one transaction. Retries and concurrent runs return `exists` (tested with 8 parallel calls locally: 1 issued). Emails go through `sendCouponEmail` (send lock; never changes `ends_at`); a failed email is retried on the next run until the birthday. Birthday coupons get no 30/60-day reminders.
 
-**Identity.** `email_hash` = sha256 of the trimmed, lower-cased email at issuance; the ledger holds no raw email. An email change, or deleting and recreating an account with the same email, does not reopen that year. Shared addresses, households and payment methods are not considered.
+**Identity.** Since migration 159, a keyed fingerprint (below). The ledger holds no raw email. An email change, or deleting and recreating an account with the same email, does not reopen that year. Shared addresses, households and payment methods are not considered.
 
 **Retention.** The retention job deletes ledger rows for reward years more than two years back; deleting a customer or coupon keeps the ledger row (FKs `ON DELETE SET NULL`).
 
-**Tests.** `__tests__/customer-platform/birthday-rewards.test.ts` (rules, routes, migration shape) and `supabase/tests/migration_158_test.sql` (run against a local database only).
+**Tests.** `__tests__/customer-platform/birthday-rewards.test.ts` (rules, routes, settings, Preview isolation, migration shape), `__tests__/customer-platform/birthday-job.test.ts` (paging, retries, recovery), `supabase/tests/migration_158_test.sql` and `supabase/tests/migration_159_test.sql` (run against a local database only).
+
+### P19.1 Migration 159: configurable terms, keyed identities, bounded job
+
+Applied after 158 (158 was applied to production manually on 2026-12-23 and is never edited). Additive and idempotent; the deployed app keeps working before and after it, because it never calls the issuance function this migration replaces.
+
+**Settings.** `birthday_reward_settings` is a single row (service role can read it; changes go through `admin_update_birthday_reward_settings`, which requires a reason and writes `audit_logs` action `admin.birthday_reward_settings` with the previous and new values). Edited in **Coupons → Birthday reward**.
+
+| Setting | Default | Allowed |
+|---|---|---|
+| Discount | fixed $20 | fixed $0.01–$1,000 (never more than the minimum) or percent 1–100 |
+| Minimum merchandise | $100 | none, or up to $100,000 |
+| Issued before the birthday | 7 days | 1–8 days |
+| Valid | 30 days | 1–365 days, and at least one day longer than the lead |
+
+Always single use, this customer only, and not combinable: the store accepts one discount per order, and discounts and minimums are computed on the item subtotal, so tax, shipping and insurance are never discounted. The coupon system has no category or fulfilment scoping, so none is offered. The lead is capped at 8 days so the latest qualifying save (10 days ahead) and its 24-hour correction window are settled before the first issuance day. The 10-day rule and once per year are not configurable.
+
+**Never retroactive.** Issuance reads the settings at that moment and copies them onto the new coupon; each ledger row also keeps a `terms` snapshot. Changing the settings never alters a coupon already issued.
+
+**Keyed fingerprint.** `email_hash` is now HMAC-SHA256 of the trimmed, lower-cased email, with a random 32-byte key generated inside the database (`birthday_private.identity_key`; the `birthday_private` schema is not readable by anon, authenticated or service_role). A copied ledger can't be matched against a list of emails. Losing the key would only reopen the once-per-year guard for past years. `customer_birthday_reward_identities` ties each reward to every fingerprint of that customer: the email at issuance, every address in `customer_emails`, and any address the account later changes to (triggers on `customers.customer_email` and `customer_emails`; both are exception-safe, so a failure never blocks an email change). Issuance refuses (`email_used`) when any of the customer's addresses already holds that year's reward. That covers: email A → reward → change to B → close account → new account with B or with A.
+
+**Bounded job.** The daily run pages through birthday settings by customer id (keyset, 500 per page, deterministic order, no row limit), handles each customer separately (one failure is counted and doesn't stop the run), and stops at a time budget (250 s of the route's 300 s) with `incomplete: true`; the next run resumes. Issuance is idempotent, so retries and missed days (any day from the lead up to the birthday) never create a duplicate. Unsent birthday emails are reconciled on every run.

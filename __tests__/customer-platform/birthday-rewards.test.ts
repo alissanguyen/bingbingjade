@@ -2,10 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  DEFAULT_REWARD_SETTINGS, MAX_LEAD_DAYS, describeRewardTerms, parseRewardSettings,
   NOTICE_DAYS, adminTargetOccurrence, automaticIssueDue, birthdayCouponCode, birthdayLockState, businessDate,
   evaluateNext, evaluateOccurrence, isoDate, nextEligibleOccurrence, nextOccurrence, noticeDays, occurrenceIn,
   type BirthdayRewardInput,
 } from "@/lib/customer-platform/birthday-rewards";
+import { testDeploymentAllows } from "@/lib/test-environment";
+import { TEST_DEPLOYMENT_CALLABLE_FUNCTIONS, TEST_DEPLOYMENT_WRITABLE_TABLES, TEST_DEPLOYMENT_WRITE_REFUSED, guardTestDeploymentWrites } from "@/lib/supabase-write-guard";
 
 // ── Fakes for the route tests ───────────────────────────────────────────────
 let rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
@@ -341,5 +344,182 @@ describe("migration_158", () => {
     expect(body).toContain("s.birthday_first_provided_at + interval '24 hours'");
     // birthday_first_provided_at is only ever set on the very first save.
     expect(body.match(/birthday_first_provided_at = v_now/g)?.length).toBe(1);
+  });
+});
+
+// ── Scenarios A–F (original specification) ─────────────────────────────────
+describe("specification scenarios A–F", () => {
+  const birthday = { birth_month: 6, birth_day: 20 };
+  const occ = occurrenceIn(2027, 6, 20);
+  const savedDaysBefore = (n: number) => la(isoDate({ year: 2027, month: 6, day: 20 - n }), "15:00").toISOString();
+
+  it("A. registered 15 days in advance → eligible", () => {
+    const d = evaluateOccurrence(s({ ...birthday, birthday_updated_at: savedDaysBefore(15) }), occ, none);
+    expect(d.eligible).toBe(true);
+  });
+  it("B. registered exactly 10 days in advance → eligible", () => {
+    const d = evaluateOccurrence(s({ ...birthday, birthday_updated_at: savedDaysBefore(10) }), occ, none);
+    expect(d.eligible).toBe(true);
+  });
+  it("C. registered 5 days in advance → not automatically eligible (an admin waiver can allow it)", () => {
+    const st = s({ ...birthday, birthday_updated_at: savedDaysBefore(5) });
+    const d = evaluateOccurrence(st, occ, none);
+    expect(d.eligible).toBe(false);
+    if (!d.eligible) expect(d.reason).toBe("registered_too_late");
+    expect(automaticIssueDue(st, la("2027-06-16"), none)).toBeNull();
+    expect(evaluateOccurrence({ ...st, birthday_notice_override_year: 2027 }, occ, none).eligible).toBe(true);
+  });
+  it("D. changing the birthday after a reward was issued → locked", () => {
+    const first = la("2027-06-01", "10:00");
+    // Even inside the 24h window, an issued reward locks it.
+    const st = birthdayLockState({ ...birthday, birthday_first_provided_at: first.toISOString(), birthday_locked_at: null }, new Date(first.getTime() + 3600_000), true);
+    expect(st.status).toBe("locked");
+    // (database: supabase/tests/migration_158_test.sql "no edit after issuance")
+  });
+  it("E. admin corrects the birthday after a reward was issued → no additional reward that year", () => {
+    // The correction resets the notice count and changes the date, but the year stays issued.
+    const corrected = s({ birth_month: 6, birth_day: 25, birthday_updated_at: la("2027-06-21").toISOString() });
+    const d = evaluateOccurrence(corrected, occurrenceIn(2027, 6, 25), new Set([2027]));
+    expect(d.eligible).toBe(false);
+    if (!d.eligible) expect(d.reason).toBe("already_issued");
+    expect(automaticIssueDue(corrected, la("2027-06-22"), new Set([2027]))).toBeNull();
+    // (database: migration_158_test.sql "correction keeps issuance history")
+  });
+  it("F. correcting within 24 hours recalculates eligibility but does not extend the window", () => {
+    const first = la("2027-06-08", "09:00");                   // 12 days ahead: eligible
+    const corrected = new Date(first.getTime() + 20 * 3600_000); // 2027-06-09 05:00 → still 11 days ahead
+    expect(evaluateOccurrence(s({ ...birthday, birthday_updated_at: first.toISOString() }), occ, none).eligible).toBe(true);
+    // Correcting the date to 6/18: now judged from the correction → 9 days ahead → not eligible.
+    const toEarlier = evaluateOccurrence(s({ birth_month: 6, birth_day: 18, birthday_updated_at: corrected.toISOString() }), occurrenceIn(2027, 6, 18), none);
+    expect(toEarlier.eligible).toBe(false);
+    // The window still ends 24h after the FIRST save, not the correction.
+    const lock = birthdayLockState({ birth_month: 6, birth_day: 18, birthday_first_provided_at: first.toISOString(), birthday_locked_at: null }, corrected, false);
+    expect(lock.status).toBe("open");
+    if (lock.status === "open") expect(lock.windowEndsAt).toBe(new Date(first.getTime() + 24 * 3600_000).toISOString());
+    expect(birthdayLockState({ birth_month: 6, birth_day: 18, birthday_first_provided_at: first.toISOString(), birthday_locked_at: null }, new Date(first.getTime() + 24 * 3600_000), false).status).toBe("locked");
+  });
+});
+
+// ── Reward settings ─────────────────────────────────────────────────────────
+describe("birthday reward settings", () => {
+  const ok = { ...DEFAULT_REWARD_SETTINGS, reason: "initial setup" };
+  it("defaults: $20 fixed, $100 minimum merchandise, 7 days before, 30 days", () => {
+    expect(DEFAULT_REWARD_SETTINGS).toEqual({ discount_type: "fixed", discount_value: 20, minimum_order_amount: 100, issue_lead_days: 7, valid_days: 30 });
+    expect(parseRewardSettings(ok).ok).toBe(true);
+    expect(describeRewardTerms(DEFAULT_REWARD_SETTINGS)).toBe("$20 off merchandise of $100 or more · valid 30 days");
+  });
+  it("issue timing must stay under the 10-day registration rule", () => {
+    expect(MAX_LEAD_DAYS).toBe(8);
+    expect(parseRewardSettings({ ...ok, issue_lead_days: 10 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, issue_lead_days: 9 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, issue_lead_days: 0 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, issue_lead_days: 8 }).ok).toBe(true);
+  });
+  it("rejects nonsense amounts and keeps the coupon valid through the birthday", () => {
+    expect(parseRewardSettings({ ...ok, discount_type: "percent", discount_value: 101 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, discount_value: 0 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, discount_value: 150, minimum_order_amount: 100 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, discount_type: "tiered" }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, valid_days: 7, issue_lead_days: 7 }).ok).toBe(false);
+    expect(parseRewardSettings({ ...ok, reason: "" }).ok).toBe(false);
+    const none = parseRewardSettings({ ...ok, minimum_order_amount: "" });
+    expect(none.ok && none.value.minimum_order_amount).toBeNull();
+  });
+  it("the configured lead decides when the automatic job issues", () => {
+    expect(automaticIssueDue(s(), la("2027-05-14"), new Set(), 3)).toBeNull();
+    expect(automaticIssueDue(s(), la("2027-05-17"), new Set(), 3)?.rewardYear).toBe(2027);
+    expect(automaticIssueDue(s(), la("2027-05-12"), new Set(), 8)?.rewardYear).toBe(2027);
+  });
+  it("with any allowed lead, a birthday saved in time is already past its 24h window when issuance starts", () => {
+    for (let lead = 1; lead <= MAX_LEAD_DAYS; lead++) {
+      const occD = occurrenceIn(2027, 5, 20);
+      const latestEligibleSave = la(isoDate({ year: 2027, month: 5, day: 20 - NOTICE_DAYS }), "23:59");
+      const issueStart = la(isoDate({ year: 2027, month: 5, day: 20 - lead }), "00:00");
+      expect(evaluateOccurrence(s({ birthday_updated_at: latestEligibleSave.toISOString() }), occD, none).eligible).toBe(true);
+      expect(issueStart.getTime() - latestEligibleSave.getTime()).toBeGreaterThan(24 * 3600_000);
+    }
+  });
+});
+
+describe("POST /api/admin/birthday-reward-settings", () => {
+  const call = async (body: unknown, origin?: string) =>
+    (await import("@/app/api/admin/birthday-reward-settings/route")).POST(req("/api/admin/birthday-reward-settings", "POST", body, origin));
+  const body = { ...DEFAULT_REWARD_SETTINGS, reason: "initial setup" };
+  it("admin only, same-origin only, validated", async () => {
+    expect((await call(body)).status).toBe(401);
+    staff = { type: "partner" };
+    expect((await call(body)).status).toBe(401);
+    staff = { type: "admin", sessionId: "abcdef1234" };
+    expect((await call(body, "https://evil.test")).status).toBe(403);
+    expect((await call({ ...body, issue_lead_days: 12 })).status).toBe(400);
+    expect(rpcCalls).toHaveLength(0);
+  });
+  it("saves through the audited database function with the admin identity", async () => {
+    staff = { type: "admin", sessionId: "abcdef1234" };
+    expect((await call(body)).status).toBe(200);
+    expect(rpcCalls[0]).toEqual({ fn: "admin_update_birthday_reward_settings", args: {
+      p_discount_type: "fixed", p_discount_value: 20, p_minimum: 100, p_lead_days: 7, p_valid_days: 30, p_reason: "initial setup", p_actor: "admin:abcdef12" } });
+  });
+});
+
+// ── Preview (shares the production database) ───────────────────────────────
+describe("Preview isolation", () => {
+  it("refuses the birthday cron, admin birthday actions and settings changes before any route code runs", () => {
+    expect(testDeploymentAllows("GET", "/api/cron/send-scheduled-coupons")).toBe(false);
+    expect(testDeploymentAllows("POST", `/api/admin/customers/${CUST}/birthday`)).toBe(false);
+    expect(testDeploymentAllows("POST", "/api/admin/birthday-reward-settings")).toBe(false);
+    // Customers' own birthday save is allowed; only a test account can hold a session there (session.ts).
+    expect(testDeploymentAllows("PUT", "/api/account/birthday")).toBe(true);
+  });
+  it("the database client cannot issue, run admin actions, change settings or write coupons", async () => {
+    const reached: string[] = [];
+    const builder = () => new Proxy({}, { get: (_t, m: string) => (...a: unknown[]) => { reached.push(m); void a; return Promise.resolve({ data: null, error: null }); } });
+    const fake = { from: (t: string) => { reached.push(`from:${t}`); return builder(); }, rpc: (fn: string) => { reached.push(`rpc:${fn}`); return Promise.resolve({ data: null, error: null }); } };
+    const guarded = guardTestDeploymentWrites(fake) as typeof fake;
+    for (const fn of ["issue_birthday_reward", "admin_birthday_action", "admin_update_birthday_reward_settings"]) {
+      expect(TEST_DEPLOYMENT_CALLABLE_FUNCTIONS.has(fn)).toBe(false);
+      const r = (await guarded.rpc(fn)) as unknown as { error: { code: string } };
+      expect(r.error.code).toBe(TEST_DEPLOYMENT_WRITE_REFUSED);
+    }
+    for (const t of ["coupon_campaigns", "customer_birthday_rewards", "customer_birthday_reward_identities", "birthday_reward_settings"]) {
+      expect(TEST_DEPLOYMENT_WRITABLE_TABLES.has(t)).toBe(false);
+      const b = guarded.from(t) as unknown as { insert: () => Promise<{ error: { code: string } }>; update: () => Promise<{ error: { code: string } }> };
+      expect((await b.insert()).error.code).toBe(TEST_DEPLOYMENT_WRITE_REFUSED);
+      expect((await b.update()).error.code).toBe(TEST_DEPLOYMENT_WRITE_REFUSED);
+    }
+    expect(reached.filter((x) => x.startsWith("rpc:") || ["insert", "update"].includes(x))).toEqual([]);
+  });
+  it("birthday emails use the guarded sender (Preview mails test recipients only)", () => {
+    const src = readFileSync(join(process.cwd(), "lib/discount-emails.ts"), "utf8");
+    expect(src).toMatch(/createResend\(key\)/);
+    expect(src).not.toMatch(/new Resend\(/);
+  });
+});
+
+// ── Migration 159 (shape; behaviour in supabase/tests/migration_159_test.sql) ─
+describe("migration_159", () => {
+  const sql = readFileSync(join(process.cwd(), "supabase/migration_159.sql"), "utf8");
+  it("lead days are capped below the 10-day rule in the database too", () => {
+    expect(sql).toMatch(/issue_lead_days\s+smallint\s+NOT NULL DEFAULT 7 CHECK \(issue_lead_days BETWEEN 1 AND 8\)/);
+  });
+  it("defaults match the approved terms", () => {
+    expect(sql).toMatch(/discount_type\s+text\s+NOT NULL DEFAULT 'fixed'/);
+    expect(sql).toMatch(/discount_value\s+numeric\s+NOT NULL DEFAULT 20/);
+    expect(sql).toMatch(/minimum_order_amount numeric\s+DEFAULT 100/);
+    expect(sql).toMatch(/valid_days\s+smallint\s+NOT NULL DEFAULT 30/);
+  });
+  it("issuance always creates single-use, owner-only coupons", () => {
+    const start = sql.indexOf("CREATE OR REPLACE FUNCTION public.issue_birthday_reward(");
+    const body = sql.slice(start, sql.indexOf("\n$$;", start));
+    expect(body).toMatch(/cfg\.minimum_order_amount, 1, 1,/);
+    expect(body).toContain("lower(btrim(c.customer_email)), p_customer, 'birthday'");
+  });
+  it("the key never leaves the database and the triggers cannot block a write", () => {
+    expect(sql).toContain("REVOKE ALL ON SCHEMA birthday_private FROM PUBLIC, anon, authenticated, service_role;");
+    expect(sql.match(/EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+  it("is non-destructive", () => {
+    expect(sql).not.toMatch(/DROP TABLE|DELETE FROM|TRUNCATE/i);
+    expect(sql.match(/DROP FUNCTION/g)?.length).toBe(1);
   });
 });

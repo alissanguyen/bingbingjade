@@ -331,9 +331,15 @@ export function buildCustomerCouponHtml(params: {
   purpose: "thank_you" | "retention" | "giveaway" | "birthday";
   discountLabel: string;
   expiresAt?: Date | null;
+  /** Birthday coupons only: shown under the expiry (other purposes unchanged). */
+  minimumOrderUsd?: number | null;
 }): string {
   const siteUrl = getSiteUrl();
   const { couponCode, purpose, discountLabel, expiresAt } = params;
+  const minimumLine =
+    purpose === "birthday" && params.minimumOrderUsd != null && params.minimumOrderUsd > 0
+      ? `<p style="margin:4px 0 0;font-size:13px;color:#6b7280;">With a merchandise purchase of $${Number(params.minimumOrderUsd).toFixed(0)} or more &middot; one use</p>`
+      : "";
 
   const eyebrow =
     purpose === "birthday"
@@ -425,6 +431,7 @@ export function buildCustomerCouponHtml(params: {
                   <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:44px;font-weight:800;color:#065f46;letter-spacing:0.22em;">${couponCode}</p>
                   <p style="margin:14px 0 0;font-size:17px;font-weight:700;color:#065f46;">${discountLabel}</p>
                   ${expiryStr ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Valid until ${expiryStr}</p>` : ""}
+                  ${minimumLine}
                 </td>
               </tr>
             </table>
@@ -495,6 +502,7 @@ export async function sendCustomerCouponEmail(params: {
   discountLabel: string;
   expiresAt?: Date | null;
   scheduledAt?: string | null;
+  minimumOrderUsd?: number | null;
 }): Promise<void> {
   const resend = getResend();
   if (!resend) return;
@@ -512,7 +520,8 @@ export async function sendCustomerCouponEmail(params: {
     couponCode,
     purpose,
     discountLabel,
-    expiresAt
+    expiresAt,
+    minimumOrderUsd: params.minimumOrderUsd ?? null
   });
 
   const subject = customerCouponSubject(purpose, couponCode, discountLabel);

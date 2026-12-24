@@ -1,0 +1,152 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// In-memory stand-in for the tables the job reads, with issue_birthday_reward
+// enforcing one reward per customer per year like the database does.
+type Row = Record<string, unknown>;
+const db: { settings: Row[]; ledger: Row[]; coupons: Row[]; failFor: Set<string>; queries: string[] } = { settings: [], ledger: [], coupons: [], failFor: new Set(), queries: [] };
+
+function table(name: string) {
+  const ops: [string, unknown[]][] = [];
+  let mode: "select" | "update" = "select";
+  let patch: Row = {};
+  const run = (): { data: unknown; error: unknown } => {
+    let rows: Row[] = name === "customer_settings" ? db.settings : name === "customer_birthday_rewards" ? db.ledger : name === "coupon_campaigns" ? db.coupons
+      : name === "birthday_reward_settings" ? [{ id: 1, discount_type: "fixed", discount_value: 20, minimum_order_amount: 100, issue_lead_days: 7, valid_days: 30, updated_at: null, updated_by: null }] : [];
+    let limit = Infinity;
+    for (const [op, a] of ops) {
+      if (op === "eq") rows = rows.filter((r) => r[a[0] as string] === a[1]);
+      if (op === "in") rows = rows.filter((r) => (a[1] as unknown[]).includes(r[a[0] as string]));
+      if (op === "is") rows = rows.filter((r) => (r[a[0] as string] ?? null) === a[1]);
+      if (op === "not") rows = rows.filter((r) => r[a[0] as string] != null);
+      if (op === "gt") rows = rows.filter((r) => String(r[a[0] as string]) > String(a[1]));
+      if (op === "order") rows = [...rows].sort((x, y) => (String(x[a[0] as string]) < String(y[a[0] as string]) ? -1 : 1));
+      if (op === "limit") limit = a[0] as number;
+    }
+    if (name === "customer_settings" && mode === "select") db.queries.push(ops.filter(([o]) => o === "gt" || o === "order" || o === "limit").map(([o, a]) => `${o}:${o === "gt" ? a[1] : a[0]}`).join(","));
+    if (mode === "update") { for (const r of rows) Object.assign(r, patch); return { data: rows, error: null }; }
+    return { data: rows.slice(0, limit), error: null };
+  };
+  const b: Record<string, unknown> = new Proxy({}, {
+    get(_t, prop: string) {
+      if (prop === "then") return (res: (v: unknown) => unknown) => Promise.resolve(run()).then(res);
+      if (prop === "maybeSingle") return () => { const r = run(); return Promise.resolve({ data: (r.data as Row[])[0] ?? null, error: null }); };
+      if (prop === "update") return (p: Row) => { mode = "update"; patch = p; return b; };
+      if (prop === "select") return () => b;
+      return (...a: unknown[]) => { ops.push([prop, a]); return b; };
+    },
+  });
+  return b;
+}
+
+let codeSeq = 0;
+vi.mock("@/lib/supabase-admin", () => ({
+  supabaseAdmin: {
+    from: (t: string) => table(t),
+    rpc: async (fn: string, a: Record<string, unknown>) => {
+      if (fn !== "issue_birthday_reward") return { data: null, error: { code: "X" } };
+      const customer = a.p_customer as string;
+      if (db.failFor.has(customer)) return { data: null, error: { code: "57014", message: "statement timeout" } };
+      const existing = db.ledger.find((r) => r.customer_id === customer && r.reward_year === a.p_year);
+      if (existing) return { data: { outcome: "exists", reward_id: existing.id, coupon_id: existing.coupon_id }, error: null };
+      const coupon = { id: `cp-${++codeSeq}`, email_sent_at: null };
+      db.coupons.push(coupon);
+      const reward = { id: `rw-${codeSeq}`, customer_id: customer, reward_year: a.p_year, coupon_id: coupon.id, notified_at: null };
+      db.ledger.push(reward);
+      return { data: { outcome: "issued", reward_id: reward.id, coupon_id: coupon.id }, error: null };
+    },
+  },
+}));
+const sent: string[] = [];
+vi.mock("@/lib/coupon-lifecycle", () => ({
+  sendCouponEmail: async (id: string) => { sent.push(id); const c = db.coupons.find((x) => x.id === id); if (c) c.email_sent_at = "now"; return { ok: true, sentAt: "now" }; },
+  getRedemptionCounts: async () => ({}),
+}));
+
+import { runBirthdayRewardJob } from "@/lib/customer-platform/birthday-rewards-server";
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+function seed(n: number, day = 20) {
+  db.settings = [];
+  // Inserted in scrambled order: the job must still process in customer_id order.
+  for (let i = n; i >= 1; i--) {
+    db.settings.push({
+      customer_id: id(i), birth_month: 5, birth_day: day, birthday_first_provided_at: "2027-01-01T20:00:00Z", birthday_updated_at: "2027-01-01T20:00:00Z",
+      birthday_change_count: 0, birthday_locked_at: "2027-01-02T20:00:00Z", birthday_lock_reason: "correction_window", birthday_notice_grandfathered: false,
+      birthday_rewards_suspended_at: null, birthday_rewards_suspended_reason: null, birthday_notice_override_year: null, notify_birthday: i % 2 === 0,
+    });
+  }
+}
+const at = (iso: string) => new Date(`${iso}T17:00:00Z`); // 10:00 PDT
+
+beforeEach(() => { db.ledger = []; db.coupons = []; db.failFor = new Set(); db.queries = []; sent.length = 0; codeSeq = 0; });
+
+describe("runBirthdayRewardJob — bounded, paginated, idempotent", () => {
+  it("processes every eligible customer past any single page size, in customer_id order", async () => {
+    seed(2_345);
+    const r = await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 500 });
+    expect(r.issued).toBe(2_345);
+    expect(r.pages).toBe(5);
+    expect(r.incomplete).toBe(false);
+    expect(new Set(db.ledger.map((l) => l.customer_id)).size).toBe(2_345);
+    // keyset pages: first without a cursor, then strictly after the last id seen
+    expect(db.queries[0]).toBe("order:customer_id,limit:500");
+    expect(db.queries[1]).toBe(`order:customer_id,limit:500,gt:${id(500)}`);
+    expect(db.ledger.slice(0, 3).map((l) => l.customer_id)).toEqual([id(1), id(2), id(3)]);
+    expect(sent.length).toBe(Math.floor(2_345 / 2)); // email only with consent
+  });
+
+  it("one failing customer does not stop the others", async () => {
+    seed(1_000);
+    db.failFor = new Set([id(3), id(777)]);
+    const r = await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 250 });
+    expect(r.issued).toBe(998);
+    expect(r.failed).toBe(2);
+    expect(r.incomplete).toBe(false);
+  });
+
+  it("a re-run issues nothing new, and the failed customers succeed next time", async () => {
+    seed(600);
+    db.failFor = new Set([id(10)]);
+    await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 200 });
+    db.failFor = new Set();
+    const again = await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 200 });
+    expect(again.issued).toBe(1);
+    expect(db.ledger.length).toBe(600);
+    expect(db.coupons.length).toBe(600);
+    const third = await runBirthdayRewardJob(at("2027-05-14"), { pageSize: 200 });
+    expect(third.issued).toBe(0);
+    expect(db.coupons.length).toBe(600);
+  });
+
+  it("recovers after missed runs without duplicates, up to the birthday itself", async () => {
+    seed(50);
+    expect((await runBirthdayRewardJob(at("2027-05-12"))).issued).toBe(0);    // 8 days before: not yet
+    expect((await runBirthdayRewardJob(at("2027-05-19"))).issued).toBe(50);   // job missed 5/13–5/18
+    expect((await runBirthdayRewardJob(at("2027-05-20"))).issued).toBe(0);
+    expect((await runBirthdayRewardJob(at("2027-05-21"))).issued).toBe(0);    // after the birthday: nothing
+    expect(db.coupons.length).toBe(50);
+  });
+
+  it("a failed email is retried on a later run without a new coupon", async () => {
+    seed(4);
+    await runBirthdayRewardJob(at("2027-05-13"));
+    const before = sent.length;
+    db.coupons.forEach((c) => (c.email_sent_at = null));
+    db.ledger.forEach((l) => (l.notified_at = null));
+    const r = await runBirthdayRewardJob(at("2027-05-14"));
+    expect(r.issued).toBe(0);
+    expect(r.reconciled).toBe(2); // the two who consented
+    expect(sent.length).toBe(before + 2);
+    expect(db.coupons.length).toBe(4);
+  });
+
+  it("stops cleanly at the time budget, reports it, and the next run finishes the rest", async () => {
+    seed(900);
+    const first = await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 300, deadlineMs: Date.now() - 1 });
+    expect(first.incomplete).toBe(true);
+    expect(first.issued).toBe(0);
+    const second = await runBirthdayRewardJob(at("2027-05-13"), { pageSize: 300 });
+    expect(second.issued).toBe(900);
+    expect(second.incomplete).toBe(false);
+  });
+});

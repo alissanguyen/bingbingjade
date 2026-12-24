@@ -16,7 +16,7 @@ const TITLES: Record<Action, string> = {
 };
 
 export function BirthdayAdminControls(props: {
-  customerId: string; month: number | null; day: number | null; suspended: boolean; locked: boolean; overrideYear: number | null; targetYear: number;
+  customerId: string; month: number | null; day: number | null; suspended: boolean; locked: boolean; overrideYear: number | null; targetYear: number; termsLabel: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState<Action | null>(null);
@@ -96,7 +96,7 @@ export function BirthdayAdminControls(props: {
                 </div>
               </>
             )}
-            {open === "issue" && <p className="text-xs text-gray-500">Issues the $20 birthday coupon (valid 30 days) for the current birthday year if this customer is eligible and hasn&rsquo;t received one. It&rsquo;s emailed only if they opted in to birthday surprises. For extra goodwill, issue a separate coupon or store credit instead.</p>}
+            {open === "issue" && <p className="text-xs text-gray-500">Issues the birthday coupon ({props.termsLabel}) for the current birthday year if this customer is eligible and hasn&rsquo;t received one. It&rsquo;s emailed only if they opted in to birthday surprises. For extra goodwill, issue a separate coupon or store credit instead.</p>}
             <label className="block text-xs">
               <span className="block mb-1 font-medium">Reason (required, recorded)</span>
               <textarea className={`${field} w-full`} rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />

@@ -18,7 +18,11 @@ import { runBirthdayRewardJob, type BirthdayJobResult } from "@/lib/customer-pla
 // fully redeemed coupons), shares its duplicate-send guard, and never changes
 // a coupon's expiration. email_sent_at is the FIRST initial send — resends no
 // longer overwrite it, so the reminder schedule doesn't reset.
+// Room for the birthday step's bounded batches; it stops itself well before this.
+export const maxDuration = 300;
+
 export async function GET(req: NextRequest) {
+  const startedAt = Date.now();
   const authHeader = req.headers.get("authorization");
   if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -106,7 +110,7 @@ export async function GET(req: NextRequest) {
   let birthday: BirthdayJobResult | "off" | "error" = "off";
   if (phase2AccountFeature("birthday") && phase2AccountFeature("birthday_rewards")) {
     try {
-      birthday = await runBirthdayRewardJob(now);
+      birthday = await runBirthdayRewardJob(now, { deadlineMs: startedAt + 250_000 });
     } catch (err) {
       console.error("[send-scheduled-coupons] birthday rewards failed:", err instanceof Error ? err.message : err);
       birthday = "error";
