@@ -6,7 +6,8 @@
 // Every send — successful or not — is logged to claim_communications so
 // there's a durable record of what the customer was told and when.
 
-import { Resend } from "resend";
+import { orderTrackUrl } from "./order-view-access";
+import { createResend } from "@/lib/email/guarded-resend";
 import { supabaseAdmin } from "./supabase-admin";
 
 export async function notifyCustomer(params: {
@@ -38,7 +39,7 @@ export async function notifyCustomer(params: {
   const from = process.env.RESEND_FROM_EMAIL_ORDER_CONFIRMATION ?? "BingBing Jade <orders@bingbingjade.com>";
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
   const orderNumber = (claim?.orders as unknown as { order_number: string } | null)?.order_number;
-  const trackUrl = orderNumber ? `${siteUrl}/orders/${orderNumber}` : siteUrl;
+  const trackUrl = orderNumber ? orderTrackUrl(siteUrl, orderNumber) : siteUrl;
 
   const html = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -60,7 +61,7 @@ export async function notifyCustomer(params: {
 </body></html>`;
 
   try {
-    const resend = new Resend(apiKey);
+    const resend = createResend(apiKey);
     await resend.emails.send({ from, to: recipient, subject: params.subject, html });
     await logCommunication(params, recipient, "sent", null);
   } catch (err) {

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { CreditHistoryRow, ReferralRow } from "@/lib/referral-admin";
+import { ReferralDetails } from "./ReferralDetails";
 import { useParams, useRouter } from "next/navigation";
 
 type CustomerStatus = "good_standing" | "frequent_client" | "high_risk";
@@ -55,6 +57,9 @@ interface Customer {
   customer_phones: CustomerPhone[];
   customer_addresses: CustomerAddress[];
   referral_stats: { pending: number; qualified: number; rewarded: number };
+  referrals_made?: ReferralRow[] | null;
+  referred_by?: ReferralRow[] | null;
+  credit_history?: CreditHistoryRow[] | null;
 }
 
 const STATUS_LABELS: Record<CustomerStatus, string> = {
@@ -568,6 +573,8 @@ export function CustomerDetailClient() {
                   </div>
                 ))}
               </div>
+
+              <ReferralDetails made={customer.referrals_made} referredBy={customer.referred_by} history={customer.credit_history} />
 
               {/* Send referral invite */}
               <button

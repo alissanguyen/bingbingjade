@@ -14,7 +14,10 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: (...args: unknow
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: vi.fn() }, checkout: { sessions: { retrieve: vi.fn(), listLineItems: vi.fn() } }, paymentIntents: { retrieve: vi.fn() } },
   webhookSecret: "whsec_test",
+  stripeLiveMode: false,
 }));
+// Handler tests: the cross-mode guard has its own suite (stripe-mode-guard.test.ts).
+vi.mock("@/lib/stripe-mode-guard", () => ({ rejectCrossModeEvent: async () => null }));
 
 vi.mock("@/lib/orders", () => ({
   upsertCustomer: vi.fn(),
@@ -33,7 +36,7 @@ vi.mock("@/lib/store-credit", () => ({ releaseStoreCreditReservation: vi.fn() })
 vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
 vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: vi.fn() }));
 vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: vi.fn() }));
-vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn() }));
+vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn(), reconcileServicePaymentIntent: vi.fn(async () => false) }));
 
 const { POST } = await import("@/app/api/stripe/webhook/route");
 

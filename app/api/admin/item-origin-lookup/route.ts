@@ -4,7 +4,7 @@
  * Returns all original (unwatermarked) images for a product listing,
  * identified by its 8-digit SKU. Vendor info comes from product_originals.
  *
- * Auth: requires admin_session cookie.
+ * Auth: requires an admin staff session (lib/staff-session.ts).
  */
 
 import { NextRequest, NextResponse } from "next/server";

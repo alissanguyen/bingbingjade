@@ -1212,17 +1212,17 @@ export function EditForm({ product, vendors, initialOptions = [], mode = "admin"
             </div>
           </div>
 
-          {isOval && form.category === "bangle" && (
+          {((isOval && form.category === "bangle") || form.category === "bracelet") && (
             <div>
               <label className={labelClass}>
                 Suitable for wrist size
-                <span className="ml-2 font-normal text-gray-400 dark:text-gray-500">text, e.g. up to 53mm</span>
+                <span className="ml-2 font-normal text-gray-400 dark:text-gray-500">optional{form.category === "bracelet" ? " — wrist circumference in cm, as measured" : ", e.g. up to 53mm"}</span>
               </label>
               <input
                 type="text"
                 value={wristSize}
                 onChange={(e) => setWristSize(e.target.value)}
-                placeholder="e.g. up to 53mm, fits wrist 14–16cm"
+                placeholder={form.category === "bracelet" ? "e.g. fits wrist 15–16 cm" : "e.g. up to 53mm, fits wrist 14–16cm"}
                 className={inputClass}
               />
             </div>

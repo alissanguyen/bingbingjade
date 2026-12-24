@@ -8,7 +8,12 @@ import { getActiveEventPrices } from "@/lib/active-event-prices";
 import { resolveFirstImageUrlFailSoft, resolveImageUrlsFailSoft, resolveVideoUrlsFailSoft } from "@/lib/storage";
 import { ProductPageClient } from "./ProductPageClient";
 import { BackToProductsLink } from "./BackToProductsLink";
-import { RelatedProductsCarousel } from "../RelatedProductsCarousel";
+import { ProductCarousel } from "@/app/components/discovery/ProductCarousel";
+import { DiscoverySections } from "@/app/components/discovery/DiscoverySections";
+import { getSimilarProducts } from "@/lib/discovery/server";
+import type { PublicCard } from "@/lib/catalog/public-cards";
+import { UnavailableProduct } from "./UnavailableProduct";
+import { isRetiredListing } from "@/lib/listings/visibility";
 
 
 interface Product {
@@ -23,6 +28,7 @@ interface Product {
   size: number;
   size_detailed: (number | null)[] | null;
   is_oval: boolean;
+  size_mm: number | null;
   wrist_size: string | null;
   price_display_usd: number | null;
   sale_price_usd: number | null;
@@ -39,25 +45,6 @@ interface Product {
   sku: string | null;
   reserved_until: string | null;
   reserved_for_handle: string | null;
-}
-
-interface RelatedProduct {
-  id: string;
-  name: string;
-  slug: string;
-  public_id: string;
-  category: string;
-  origin: string;
-  color: string[] | null;
-  tier: string[] | null;
-  size: number | null;
-  price_display_usd: number | null;
-  sale_price_usd: number | null;
-  is_clearance: boolean;
-  status: string;
-  quick_ship: boolean;
-  cardImages: string[];
-  colorOverlap: number;
 }
 
 interface ProductOptionRaw {
@@ -77,13 +64,13 @@ const getCachedProductByPublicId = unstable_cache(
   async (publicId: string) => {
     const { data } = await supabase
       .from("products")
-      .select("id, name, category, origin, images, videos, color, tier, size, size_detailed, is_oval, wrist_size, price_display_usd, sale_price_usd, show_price, description, blemishes, is_featured, is_clearance, is_published, quick_ship, status, slug, public_id, sku, reserved_until, reserved_for_handle")
+      .select("id, name, category, origin, images, videos, color, tier, size, size_detailed, is_oval, size_mm, wrist_size, price_display_usd, sale_price_usd, show_price, description, blemishes, is_featured, is_clearance, is_published, quick_ship, status, slug, public_id, sku, reserved_until, reserved_for_handle")
       .eq("public_id", publicId)
       .single<Product>();
 
     return data;
   },
-  ["product-detail-by-public-id-v4"],
+  ["product-detail-by-public-id-v5"],
   { revalidate: 120 }
 );
 
@@ -91,13 +78,13 @@ const getCachedProductMetadata = unstable_cache(
   async (publicId: string) => {
     const { data } = await supabase
       .from("products")
-      .select("name, category, origin, description, color, tier, price_display_usd, show_price, images")
+      .select("id, status, is_published, name, category, origin, description, color, tier, price_display_usd, show_price, images")
       .eq("public_id", publicId)
-      .single<{ name: string; category: string; origin: string | null; description: string | null; color: string[] | null; tier: string[] | null; price_display_usd: number | null; show_price: boolean; images: string[] }>();
+      .single<{ id: string; status: string; is_published: boolean; name: string; category: string; origin: string | null; description: string | null; color: string[] | null; tier: string[] | null; price_display_usd: number | null; show_price: boolean; images: string[] }>();
 
     return data;
   },
-  ["product-detail-metadata-v1"],
+  ["product-detail-metadata-v2"],
   { revalidate: 120 }
 );
 
@@ -112,24 +99,6 @@ const getCachedProductOptions = unstable_cache(
     return data ?? [];
   },
   ["product-detail-options-v1"],
-  { revalidate: 120 }
-);
-
-const getCachedRelatedProducts = unstable_cache(
-  async (category: string, productId: string) => {
-    const { data } = await supabase
-      .from("products")
-      .select("id, name, slug, public_id, category, origin, color, tier, size, price_display_usd, sale_price_usd, show_price, is_clearance, status, quick_ship, images")
-      .eq("category", category)
-      .eq("is_published", true)
-      .neq("id", productId)
-      .neq("status", "sold")
-      .neq("status", "archived")
-      .limit(12);
-
-    return data ?? [];
-  },
-  ["product-detail-related-v1"],
   { revalidate: 120 }
 );
 
@@ -149,6 +118,12 @@ export async function generateMetadata(
   const product = await getCachedProductMetadata(publicId);
 
   if (!product) return {};
+
+  // Unavailable pieces keep their URL but drop out of search results; a draft's name is never exposed.
+  if (await isRetiredListing(product)) {
+    return { title: product.name, description: "This piece is currently unavailable for purchase.", robots: { index: false, follow: true } };
+  }
+  if (!product.is_published && process.env.NODE_ENV !== "development") return { robots: { index: false } };
 
   const ogImage = await resolveFirstImageUrlFailSoft(product.images ?? []);
 
@@ -208,6 +183,25 @@ export async function generateMetadata(
   };
 }
 
+/**
+ * "You Might Also Like": attribute-ranked, purchasable pieces (category,
+ * size compatibility, price, texture, colour — lib/discovery/scoring.ts).
+ */
+async function loadRelated(product: Product): Promise<PublicCard[]> {
+  return getSimilarProducts({
+    id: product.id,
+    category: product.category,
+    size_mm: product.size_mm,
+    is_oval: product.is_oval,
+    price_display_usd: product.price_display_usd,
+    sale_price_usd: product.sale_price_usd,
+    show_price: product.show_price,
+    color: product.color,
+    tier: product.tier,
+    quick_ship: product.quick_ship,
+  });
+}
+
 export default async function ProductPage({
   params,
 }: {
@@ -221,6 +215,17 @@ export default async function ProductPage({
   const product = await getCachedProductByPublicId(publicId);
 
   if (!product) notFound();
+
+  if (await isRetiredListing(product)) {
+    const related = await loadRelated(product);
+    return (
+      <div className="mx-auto max-w-5xl px-6 py-12">
+        <BackToProductsLink />
+        <UnavailableProduct name={product.name} image={product.images?.[0] ?? null} />
+        <ProductCarousel title="Discover Similar Pieces" cards={related} section="similar" />
+      </div>
+    );
+  }
 
   // Draft products are only visible in development
   if (!product.is_published && process.env.NODE_ENV !== "development") notFound();
@@ -238,40 +243,7 @@ export default async function ProductPage({
   // Fetch product options
   const optionsWithResolvedImages = await getCachedProductOptions(product.id);
 
-  // Fetch related products: same category, exclude current, published only
-  const currentColors = product.color ?? [];
-  const relatedRaw = await getCachedRelatedProducts(product.category, product.id);
-
-  const relatedResolved: RelatedProduct[] = await Promise.all(
-    (relatedRaw ?? []).map(async (p) => {
-      const imgs = (p.images as string[]) ?? [];
-      const pColors = (p.color as string[] | null) ?? [];
-      const overlap = pColors.filter((c) => currentColors.includes(c)).length;
-      return {
-        id: p.id as string,
-        name: p.name as string,
-        slug: p.slug as string,
-        public_id: p.public_id as string,
-        category: p.category as string,
-        origin: (p.origin as string) ?? "",
-        color: p.color as string[] | null,
-        tier: p.tier as string[] | null,
-        size: p.size as number | null,
-        price_display_usd: (p.show_price as boolean) ? (p.price_display_usd as number | null) : null,
-        sale_price_usd:    (p.show_price as boolean) ? (p.sale_price_usd as number | null)    : null,
-        is_clearance: (p.is_clearance as boolean) ?? false,
-        status: p.status as string,
-        quick_ship: (p.quick_ship as boolean) ?? false,
-        cardImages: imgs.slice(0, 2).filter(Boolean),
-        colorOverlap: overlap,
-      };
-    })
-  );
-
-  // Sort: color-matching first, then by name; cap at 4
-  const related = relatedResolved
-    .sort((a, b) => b.colorOverlap - a.colorOverlap || a.name.localeCompare(b.name))
-    .slice(0, 8);
+  const related = await loadRelated(product);
 
   // Security: strip actual prices before passing to the client component.
   // ProductPageClient is a client component — its props are serialized into the browser's
@@ -355,7 +327,19 @@ export default async function ProductPage({
         </div>
       </div>
 
-      <RelatedProductsCarousel products={related} />
+      {product.status === "sold" ? (
+        <ProductCarousel
+          title="Discover Similar Pieces"
+          subtitle="This beautiful piece has found its home. Discover similar jadeite pieces below — or let us source one for you."
+          href="/custom-sourcing"
+          hrefLabel="Request sourcing"
+          cards={related}
+          section="similar"
+        />
+      ) : (
+        <ProductCarousel title="You Might Also Like" cards={related} section="similar" />
+      )}
+      <DiscoverySections context="product" productId={product.id} />
     </div>
   );
 }

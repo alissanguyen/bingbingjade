@@ -5,7 +5,7 @@
  * to the private jade-videos bucket without routing the file through the server.
  * This avoids serverless function body size limits for large video files.
  *
- * Auth: requires the admin_session cookie.
+ * Auth: requires a staff session (lib/staff-session.ts).
  *
  * Body: JSON { filename: string, contentType: string }
  *

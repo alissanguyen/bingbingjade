@@ -140,6 +140,8 @@ A luxury editorial system for curated collections with shoppable lifestyle photo
   - **Recipient tax ID, masked by default** — orders shipped to a customs-required country show only the last 4 characters; a "Reveal" button decrypts server-side on demand and writes an audit row (`tax_id_reveals` — who, when, which order) every time
 - **Accounting dashboard** (`/accounting-admin`) — financial reporting page with:
   - **KPI cards** — Total Collected (all payments including shipping/fees/tax), Item Revenue (jade product prices only), COGS, and Gross Profit with margin %
+  - **Pending Revenue** — orders authorized but not captured yet (`capture_status = 'authorized'`), kept out of every collected total
+  - **COGS (Estimate)** — rough figure from each product's imported price (`lib/estimated-cogs.ts`), with a count of pieces that have one. Admin-only, this page only, never stored; not used for taxes or Full Detailed Accounting
   - **Pure SVG bar chart** — no chart library dependencies; dual-series (emerald for revenue, rose for COGS) with year filter; overflow-scroll on mobile
   - **Annual summary table** — Total Collected / Item Revenue / COGS / Gross Profit / Margin % per year
   - **By payment source breakdown** — horizontal progress bars showing revenue split across Stripe, PayPal, Cash, Zelle, Wire, Manual
@@ -353,6 +355,24 @@ flowchart LR
 - **Like-for-like history.** Comparison periods are week, month, quarter, year or custom. Each compares the current period to date with the same elapsed length of the previous period. Sales-period and purchase-cohort figures are kept apart, and stock levels at each period end are rebuilt from recorded dates.
 - **Cost control.** Analysis runs only when an admin clicks Generate. The result is stored with a hash of the snapshot's financial content, deliberately ignoring fields that change just because a day passed. While the data is unchanged, clicking again reuses the stored analysis with no model call; when it changes, the panel shows a "data changed" indicator instead of regenerating automatically. A partial unique index stops two identical runs at once, and hourly request caps apply. Every call is logged with its token usage and estimated cost. The stable system prompt is prompt-cached.
 - **Safety and degradation.** The analyst is admin-only on every endpoint and the API key stays on the server. Only aggregated figures are sent: no customer names, emails, addresses, order contents or documents. Admin-typed names are sanitized and fenced as untrusted data, and the prompt says never to follow instructions found in the data. Model refusals reroute through server-side fallback. If the AI is disabled, misconfigured, rate-limited or down, every financial page keeps working and the panel says why.
+
+### Listing Health (`/admin/products/review`, migration_142)
+
+Keeps the catalog honest. Sourced For You pieces belong to suppliers and can sell elsewhere, so each one comes up for an availability check 60 days after it was listed or last confirmed. Nothing is ever delisted automatically, and a pending review never hides a listing.
+
+- **Queue** — metric cards, filters (age band, category, supplier, price, sale, premium), sorting and search, all paged in the database
+- **Actions, single or bulk** — confirm, delist with a reason, snooze, exempt, relist. "Select all matching" is re-resolved on the server; if more pieces match than the admin confirmed, nothing runs. Each action carries an operation id, so a retry never applies twice
+- **Mark sold** (migration_144) — marks a sourced listing and every size on it as sold. It stays on the storefront as sold; no order or revenue is recorded. Refused for owned stock (Ship Now or in an inventory batch), which needs an order instead. The sizes it changed are kept in the history
+- **Over 30 days unconfirmed** (migration_145) — card and view for public, available Sourced For You listings not confirmed in 30+ days, alongside the 90 and 120 day ones
+- **Protection** — reserved, deposit held, claimed in a livestream, in checkout, payment authorized or on an active order: can't be delisted or marked sold. Checked in the database under a row lock
+- **Delisted ≠ sold ≠ archived** — delisting clears `is_published` and records why in `product_listing_state`. The URL stays and says the piece is unavailable (noindex, no price or cart). Both checkouts refuse it, including stale carts. No revenue, cost or order is touched. A sale through the shop is still recorded as an order
+- **Inventory refresh tab** — Ship Now pieces that haven't been moved up in 90 days. Refreshing sets `renewed_at` (catalog order) and changes no original date
+- **Fulfillment mismatch** — `quick_ship` decides what customers see; `inventory_type` is an older copy. The "Check fulfillment type" view sets both at once, and the add form, edit form and bulk Ship Now toggle keep them in step
+- **Settings** — review interval, refresh interval, premium threshold, and optional intervals by regular price (off by default)
+- **AI summary** — optional and on demand; explains counts computed by the database, and sentences with any other number are dropped. It can't take actions
+- **History** — every action in `product_lifecycle_events` (append-only)
+
+Review state is calculated (`listing_health` view), never stored. Code: `lib/listings/`, `app/api/admin/listing-health/`. The old `auto-archive-products` cron, which archived anything older than 30 days, is retired.
 
 ### Customer Reviews
 
@@ -767,7 +787,7 @@ jade-shop/
 │                                        #   revenue calc, claims, employee workflow, and more
 │
 ├── supabase/
-│   └── migration_001.sql → migration_141.sql
+│   └── migration_001.sql → migration_153.sql
 │
 ├── middleware.ts
 └── next.config.ts
@@ -952,6 +972,11 @@ Page renders (RSC) → resolveImageUrl("wm/abc123.jpg")
 | `/api/admin/service-requests/[id]/quote` | POST | `admin_session` cookie | Send/revise a custom quote for a quote-required service |
 | `/api/admin/listing-approvals` | GET | `admin_session` cookie | List pending employee listing submissions |
 | `/api/admin/listing-approvals/[listingId]` | PATCH | `admin_session` cookie | Record a review decision on an employee listing submission |
+| `/api/admin/listing-health` | GET | `admin_session` cookie | Listing Health queue page, or totals with `?metrics=1` |
+| `/api/admin/listing-health/action` | POST | `admin_session` cookie | Preview or run confirm / delist / relist / snooze / exempt / refresh |
+| `/api/admin/listing-health/settings` | GET / PUT | `admin_session` cookie | Review policy |
+| `/api/admin/listing-health/history` | GET | `admin_session` cookie | Lifecycle events for one product |
+| `/api/admin/listing-health/ai` | GET / POST | `admin_session` cookie | Latest AI summary / generate one |
 | `/api/admin/payouts` | GET / POST | `admin_session` cookie | List payouts / create a payout for an employee + period |
 | `/api/admin/payouts/[payoutId]` | PATCH | `admin_session` cookie | Mark a payout paid or cancel it |
 
@@ -1019,9 +1044,17 @@ ADMIN_REMINDER_EMAIL=               # Optional; daily authorized-payment reminde
 
 # Background image uploads (optional)
 IMAGE_UPLOAD_SESSION_TTL_HOURS=72   # Unsaved upload sessions older than this are cleaned up (minimum 24)
+
+# Customer accounts (Phase 1) — all off by default; see docs/customer-platform-architecture.md
+CUSTOMER_ACCOUNTS_ENABLED=false          # /login, /account, navbar account link, account APIs, post-purchase invite
+CUSTOMER_HISTORICAL_LINKING_ENABLED=true # link past orders / store credits by verified email on first sign-in
+CUSTOMER_INVITATIONS_ENABLED=false       # allow admin-sent activation invitations (never automatic)
+ENGAGEMENT_TRACKING_ENABLED=false        # first-party product_view / cart / checkout_start events
+ENGAGEMENT_RETENTION_DAYS=90             # engagement event retention (minimum 7)
+CUSTOMER_AUTH_SECRET=                    # Server-only HMAC secret for sign-in rate limiting (openssl rand -hex 32)
 ```
 
-**Scheduled jobs** (`vercel.json`, all daily, UTC): `auto-archive-products` 02:00, `cleanup-image-uploads` 03:30, `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
+**Scheduled jobs** (`vercel.json`, all daily, UTC): `cleanup-image-uploads` 03:30, `customer-data-retention` 04:15 (engagement events, auth rate-limit rows, old customer sessions only), `send-scheduled-coupons` 09:00, `authorization-reminders` 16:00 (8 AM PST).
 
 ---
 
@@ -1151,6 +1184,13 @@ All schema changes are tracked as numbered SQL files in `/supabase/`. Run them i
 | 139 | Checkout simplification & pricing engine: pricing buffers + 25,200 VND default on `accounting_settings` (only an untouched 25,000 default is updated); product cost/currency/rate/pricing-version columns; `order_items.unit_cost_cents`/`cost_basis`; order review flags, authorization deadline source, checkout flow, `resources_released_at`; `checkout_holds` + `claim_checkout_holds()`; `stripe_webhook_events`. Additive only, no backfill, rollback block included |
 | 140 | 10% pricing buffer & base selling prices: `accounting_settings.pricing_contingency_buffer_pct` (1%); product/option base price, source, buffer breakdown, rounding adjustment and migration markers; `order_items` pricing snapshot (retail, base, basis, discount, actual and adjusted merchandise); `product_price_migration_runs` / `_items` log; `legacy_price_migration_blocker()`, `apply_legacy_price_migration()`, `rollback_legacy_price_migration()` (service role only). Additive, changes no price |
 | 141 | Cross-device listing drafts — `listing_drafts` (one row per unsaved listing session: owner, device label, form snapshot, status open / discarded / finalized; RLS on, service role only). Additive only |
+| 142 | Listing lifecycle — `product_listing_state`, `product_lifecycle_events` (append-only), `listing_review_settings`; `listing_health` view and queue / metrics / preview / apply functions; storefront filter counts; index on `order_items.product_id`; a delisted product can't be published or held for checkout. Additive, changes no product |
+| 143 | Limits the public API key to the product columns the storefront uses, so supplier cost, vendor and notes can't be read with it. Run after deploying the app version that ships with it |
+| 146 | Customer accounts (Phase 1) — account columns on `customers` (`auth_user_id`, `account_status`, activation/login dates, profile name/phone), `orders.placed_by_customer_id`, purchase-time `order_items.product_snapshot` (trigger + labelled backfill), `customer_sessions`, `customer_auth_rate_events`, `customer_link_reviews`, `customer_saved_addresses`, `customer_account_requests`, `customer_invitations`, `customer_account_link()`, `customer_admin_overview` view. RLS on, service role only. Additive, changes no price, total or balance. See `docs/customer-platform-architecture.md` |
+| 147 | `engagement_events` (first-party, deduplicated, 90-day retention) + `purge_engagement_events()`. Additive |
+| 148 | **Security hardening of the public API key**: RLS on + public grants revoked for internal tables that were readable with the browser key (staff users, subscribers, coupons, shipments, sourcing, referrals, ledgers); public review columns limited; EXECUTE on every `SECURITY DEFINER` function restricted to the service role. Plus `coupon_campaigns.customer_id` (display only), purchase-snapshot images protected from image cleanup, `inventory_type` dropped from future snapshots. Privileges + additive only — rotate staff passwords after applying |
+| 149 | Lock `site_banners` to the server: it had no RLS, so the public key could rewrite the site banner. Privileges only |
+| 150 | **Security remediation** (`docs/security-remediation.md`): `staff_sessions` table for server-side, revocable admin/partner/employee sessions (replaces the `admin_session` / `approved_session` cookies); removes every storage write policy for the public/anon/authenticated roles (incl. migration 002's public upload policies) and anon reads of private buckets; future tables/functions no longer granted to anon/authenticated by default. Additive. Apply **before** deploying the matching code |
 ---
 
 ## Local Development

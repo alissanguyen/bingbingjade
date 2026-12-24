@@ -9,6 +9,7 @@ import {
   removeFromCart as removeItem,
   clearCart as clearAll,
 } from "@/lib/cart";
+import { trackEngagement } from "@/lib/engagement/client";
 
 interface CartContextValue {
   items: CartItem[];
@@ -36,11 +37,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     const updated = addItem(item);
     setItems(updated);
     setDrawerOpen(true);
+    // Fire-and-forget; never delays the cart (no-op unless tracking is enabled).
+    trackEngagement({
+      type: "cart_add",
+      product_id: item.productId,
+      metadata: { option_id: item.optionId ?? undefined, fulfillment: item.fulfillmentType },
+    });
   }, []);
 
   const removeFromCart = useCallback((productId: string, optionId: string | null) => {
     const updated = removeItem(productId, optionId);
     setItems(updated);
+    trackEngagement({ type: "cart_remove", product_id: productId, metadata: { option_id: optionId ?? undefined } });
   }, []);
 
   const replaceItems = useCallback((newItems: CartItem[]) => {
@@ -51,6 +59,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const clearCart = useCallback(() => {
     clearAll();
     setItems([]);
+    // Ends this shopper's active-cart presence (e.g. after a completed order).
+    trackEngagement({ type: "cart_clear" });
   }, []);
 
   return (

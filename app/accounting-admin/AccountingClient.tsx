@@ -8,6 +8,10 @@ interface MonthlyRow {
   itemRevenue: number;
   inventoryExpense: number;
   profit: number;
+  /** Rough figure for this page only. See lib/estimated-cogs.ts. */
+  estCogs: number;
+  pieces: number;
+  piecesWithoutCost: number;
 }
 interface YearlyRow {
   year: string;
@@ -22,6 +26,7 @@ interface AccountingData {
   monthly: MonthlyRow[];
   yearly: YearlyRow[];
   bySource: SourceRow[];
+  pending: { count: number; amount: number };
   totalRevenue: number;
   totalItemRevenue: number;
   totalInventoryExpense: number;
@@ -173,9 +178,12 @@ export function AccountingClient() {
       acc.itemRevenue      += m.itemRevenue;
       acc.inventoryExpense += m.inventoryExpense;
       acc.profit           += m.profit;
+      acc.estCogs          += m.estCogs;
+      acc.pieces           += m.pieces;
+      acc.piecesWithoutCost += m.piecesWithoutCost;
       return acc;
     },
-    { revenue: 0, itemRevenue: 0, inventoryExpense: 0, profit: 0 }
+    { revenue: 0, itemRevenue: 0, inventoryExpense: 0, profit: 0, estCogs: 0, pieces: 0, piecesWithoutCost: 0 }
   );
 
   const marginPct = filtered.itemRevenue > 0
@@ -223,7 +231,7 @@ export function AccountingClient() {
       </div>
 
       {/* KPI cards */}
-      <div className={`grid gap-4 ${showExpense ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2 sm:grid-cols-3"}`}>
+      <div className={`grid gap-4 ${showExpense ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-5"}`}>
         <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4">
           <p className="text-[11px] sm:text-sm uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-1">
             {selectedYear === "all" ? "Total Collected" : `${selectedYear} Collected`}
@@ -241,6 +249,30 @@ export function AccountingClient() {
             {fmtUSDFull(filtered.itemRevenue)}
           </p>
           <p className="text-[10px] sm:text-[14px] text-gray-400 mt-0.5">excl. shipping & fees</p>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4">
+          <p className="text-[11px] sm:text-sm uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-1">
+            Pending Revenue
+          </p>
+          <p className="text-lg sm:text-xl font-bold text-sky-600 dark:text-sky-400">
+            {fmtUSDFull(data.pending.amount)}
+          </p>
+          <p className="text-[10px] sm:text-[14px] text-gray-400 mt-0.5">
+            {data.pending.count} order{data.pending.count !== 1 ? "s" : ""} awaiting capture, not in Collected
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-5 py-4">
+          <p className="text-[11px] sm:text-sm uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-1">
+            COGS (Estimate)
+          </p>
+          <p className="text-lg sm:text-xl font-bold text-amber-500 dark:text-amber-400">
+            {fmtUSDFull(filtered.estCogs)}
+          </p>
+          <p className="text-[10px] sm:text-[14px] text-gray-400 mt-0.5">
+            from imported price on {(filtered.pieces - filtered.piecesWithoutCost).toLocaleString()} of {filtered.pieces.toLocaleString()} pieces. Not for taxes
+          </p>
         </div>
 
         {showExpense ? (

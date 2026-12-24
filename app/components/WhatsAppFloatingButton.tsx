@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { mobileDockVisible } from "./mobile/dock-routes";
 
 const WHATSAPP_NUMBER = process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "";
 const MESSAGE = "Hi, I'd like to inquire about your jade pieces. Could you help me?";
@@ -19,7 +20,10 @@ export function WhatsAppFloatingButton() {
   const btnRef = useRef<HTMLAnchorElement>(null);
   // The checkout page pins its Proceed button to the bottom on mobile/tablet;
   // sit above it there instead of covering it.
-  const onCheckout = usePathname()?.startsWith("/checkout") ?? false;
+  const pathname = usePathname() ?? "";
+  const onCheckout = pathname.startsWith("/checkout");
+  // Below sm the mobile dock carries WhatsApp wherever it is shown.
+  const dock = mobileDockVisible(pathname);
   const [dismissed, setDismissed] = useState(true); // start hidden to avoid flash
 
   useEffect(() => {
@@ -49,7 +53,7 @@ export function WhatsAppFloatingButton() {
   if (dismissed) return null;
 
   return (
-    <div className={`fixed right-6 z-50 flex items-center gap-1.5 ${onCheckout ? "bottom-32 lg:bottom-6" : "bottom-6"}`}>
+    <div className={`fixed right-6 z-50 items-center gap-1.5 ${dock ? "hidden sm:flex" : "flex"} ${onCheckout ? "bottom-32 lg:bottom-6" : "bottom-6"}`}>
       <a
         ref={btnRef}
         href={href}

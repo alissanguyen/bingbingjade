@@ -1,7 +1,9 @@
+import { adminPasswordMatches } from "@/lib/staff-session";
 import { NextRequest, NextResponse } from "next/server";
 import { stripe } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { encodeCheckoutItems, encodeDiscountMeta } from "@/lib/stripe-metadata";
+import { unavailableReason } from "@/lib/listings/visibility";
+import { encodeCheckoutItems, encodeDiscountMeta, decodeDiscountMeta } from "@/lib/stripe-metadata";
 import { validateDiscount, normalizeEmail } from "@/lib/discount";
 import { computeAvailableCredit } from "@/lib/sourcing-classification";
 import type { LedgerRow } from "@/lib/sourcing-classification";
@@ -11,16 +13,25 @@ import { requiresTaxId, encryptTaxId, taxIdLast4 } from "@/lib/tax-id";
 import { checkCustomerRestriction, logBlockedAttempt } from "@/lib/customer-restrictions";
 import { validateStoreCredit, reserveStoreCredit, releaseStoreCreditReservation } from "@/lib/store-credit";
 import { finalizeProductOrder } from "@/lib/orders";
+import { accountMetadata, recordPlacedByCustomer, signedInCustomerIdForCheckout } from "@/lib/customer-platform/order-association";
 import { getDepositTotalCents } from "@/lib/reservations";
 import crypto from "crypto";
+import { isSharedDataTestDeployment, TEST_DEPLOYMENT_REFUSAL } from "@/lib/test-environment";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 
 export async function POST(req: NextRequest) {
+  // Preview shares the production database: checkout would create real
+  // orders, mark genuine pieces sold and consume real credits. Refused here
+  // as well as in middleware; test checkout locally instead.
+  if (isSharedDataTestDeployment()) {
+    return NextResponse.json({ error: TEST_DEPLOYMENT_REFUSAL }, { status: 403 });
+  }
+
   // In beta mode, checkout is admin-only
   if (process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live") {
     const adminPassword = req.headers.get("x-admin-password");
-    if (adminPassword !== process.env.ADMIN_PASSWORD) {
+    if (!adminPasswordMatches(adminPassword)) {
       return NextResponse.json({ error: "Checkout is currently unavailable." }, { status: 403 });
     }
   }
@@ -105,7 +116,7 @@ export async function POST(req: NextRequest) {
 
     const { data: product, error: pErr } = await supabase
       .from("products")
-      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until")
+      .select("id, name, status, price_display_usd, sale_price_usd, public_id, slug, quick_ship, reserved_until, is_published")
       .eq("id", item.productId)
       .single();
 
@@ -113,9 +124,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Product not found: ${item.productName}` }, { status: 400 });
     }
 
-    if (product.status === "sold") {
-      return NextResponse.json({ error: `"${product.name}" has already been sold.` }, { status: 409 });
-    }
+    const unavailable = unavailableReason(product);
+    if (unavailable) return NextResponse.json({ error: unavailable }, { status: 409 });
 
     // Reserved product: verify unlock token
     if (
@@ -381,6 +391,7 @@ export async function POST(req: NextRequest) {
       customerEmail: email,
       discountCode: body.discountCode ?? null,
       subtotalCents: itemsSubtotalCents,
+      verifiedCustomerId: await signedInCustomerIdForCheckout(),
     });
 
     if (discountResult.valid) {
@@ -583,19 +594,12 @@ export async function POST(req: NextRequest) {
 
   // Fee base excludes the deposit — deposit reduces payment but not the fee.
   const subtotalForFeeCents = discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents;
-  const transactionFeeAmount = paymentMethod === "bnpl"
-    ? calculateBnplFee(subtotalForFeeCents)
-    : calculateStripeFee(subtotalForFeeCents, zone);
-  const feeLabel = paymentMethod === "bnpl" ? "Installment Fee" : "Transaction Fee";
-  lineItems.push({
-    price_data: {
-      currency: "usd",
-      product_data: { name: feeLabel },
-      unit_amount: transactionFeeAmount,
-      tax_behavior: "exclusive",
-    },
-    quantity: 1,
-  });
+  const feeFor = (baseCents: number) => paymentMethod === "bnpl"
+    ? calculateBnplFee(baseCents)
+    : calculateStripeFee(baseCents, zone);
+  // Fee before any store credit. Sourcing credit's cap is computed from it, as
+  // before; the fee actually charged is settled once store credit is known.
+  const baseTransactionFeeCents = feeFor(subtotalForFeeCents);
 
   // ── Apply sourcing credit (Option B) ─────────────────────────────────────────
   // Credit is applied as a direct reduction — Stripe receives the adjusted amount.
@@ -643,7 +647,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Grand total before credit (items after coupon discount + shipping + tx fee)
-    const totalBeforeCredit = discountedItemsCents + transactionFeeAmount + shippingFee * 100;
+    const totalBeforeCredit = discountedItemsCents + baseTransactionFeeCents + shippingFee * 100;
     sourcingCreditApplied = Math.min(available, totalBeforeCredit);
 
     if (sourcingCreditApplied <= 0) {
@@ -677,22 +681,24 @@ export async function POST(req: NextRequest) {
   let storeCreditRowId: string | null = null;
   let storeCreditReservationRef: string | null = null;
 
+  // Everything owed except the processing fee. Store credit is capped to this:
+  // it never pays a processing fee, because the part it covers never goes
+  // through Stripe and so incurs no fee.
+  // (A sourcing credit can exceed this, eating into the fee: hence raw + clamp.)
+  const rawTotalExFeeCents = discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents
+    - sourcingCreditApplied - reservationDepositCents;
+  const totalBeforeStoreCreditExFeeCents = Math.max(0, rawTotalExFeeCents);
+
   if (body.storeCreditCode) {
     if (!body.customerEmail) {
       return NextResponse.json({ error: "Enter your email before applying a store credit code." }, { status: 400 });
     }
 
-    const grandTotalBeforeStoreCreditCents = Math.max(
-      0,
-      discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents + transactionFeeAmount
-        - sourcingCreditApplied - reservationDepositCents
-    );
-
     const validation = await validateStoreCredit({
       code: body.storeCreditCode,
       email: body.customerEmail,
       merchandiseSubtotalCents: discountedItemsCents,
-      orderTotalCents: grandTotalBeforeStoreCreditCents,
+      orderTotalCents: totalBeforeStoreCreditExFeeCents,
       items: validatedItems.map((i) => ({
         productId: i.productId,
         fulfillmentType: i.fulfillmentType ?? "sourced_for_you",
@@ -723,15 +729,32 @@ export async function POST(req: NextRequest) {
     storeCreditRowId = validation.storeCredit.id;
   }
 
+  // ── Processing fee, on what Stripe actually charges ──────────────────────────
+  // Store credit is a payment method that never reaches Stripe, so the fee is
+  // grossed up on the fee base less the credit (none when credit covers it all).
+  // Without store credit this is exactly the pre-credit fee.
+  const transactionFeeAmount = storeCreditAppliedCents <= 0
+    ? baseTransactionFeeCents
+    : storeCreditAppliedCents >= totalBeforeStoreCreditExFeeCents
+      ? 0
+      : feeFor(subtotalForFeeCents - storeCreditAppliedCents);
+  if (transactionFeeAmount > 0) {
+    lineItems.push({
+      price_data: {
+        currency: "usd",
+        product_data: { name: paymentMethod === "bnpl" ? "Installment Fee" : "Transaction Fee" },
+        unit_amount: transactionFeeAmount,
+        tax_behavior: "exclusive",
+      },
+      quantity: 1,
+    });
+  }
+
   // ── Zero-balance order: store credit covers the full remaining amount ────────
   // No Stripe Checkout Session is created — order creation runs synchronously
   // through the same shared logic the webhook uses (finalizeProductOrder),
   // including inventory reservation, shipments, and the confirmation email.
-  const grandTotalBeforeStoreCreditCents = Math.max(
-    0,
-    discountedItemsCents + insuranceFeeCents + shippingFee * 100 + taxAmountCents + transactionFeeAmount
-      - sourcingCreditApplied - reservationDepositCents
-  );
+  const grandTotalBeforeStoreCreditCents = Math.max(0, rawTotalExFeeCents + transactionFeeAmount);
   const remainingAfterStoreCreditCents = grandTotalBeforeStoreCreditCents - storeCreditAppliedCents;
 
   if (storeCreditAppliedCents > 0 && remainingAfterStoreCreditCents <= 0) {
@@ -783,11 +806,11 @@ export async function POST(req: NextRequest) {
         productNameMap,
         optionLabelMap,
         feeBreakdown: Object.keys(fees).length > 0 ? fees : null,
-        discountMeta: discountAmountCents > 0 ? {
-          source: (discountMetadata.disc ? JSON.parse(discountMetadata.disc).source : "campaign") as string,
-          amountCents: discountAmountCents,
-          subtotalBeforeCents: itemsSubtotalCents,
-        } : null,
+        // The same discount record a paid session carries to the webhook, so a
+        // referral or coupon is recorded the same way when credit covers the order.
+        discountMeta: discountAmountCents > 0
+          ? (decodeDiscountMeta(discountMetadata) ?? { source: "campaign", amountCents: discountAmountCents, subtotalBeforeCents: itemsSubtotalCents })
+          : null,
         shippingInsuranceAccepted: !!body.shippingInsurance,
         shippingInsuranceDeclinedAcknowledged: !!body.shippingInsuranceDeclinedAcknowledged,
         merchandiseSubtotalCents: itemsSubtotalCents,
@@ -816,6 +839,8 @@ export async function POST(req: NextRequest) {
       if (storeCreditReservationRef) await releaseStoreCreditReservation(storeCreditReservationRef);
       return NextResponse.json({ error: "This order could not be completed. Please try again." }, { status: 500 });
     }
+
+    await recordPlacedByCustomer(finalizeResult.orderId, await signedInCustomerIdForCheckout());
 
     if (sourcingRequestId && sourcingCreditApplied > 0) {
       await supabaseAdmin
@@ -889,6 +914,9 @@ export async function POST(req: NextRequest) {
   if (body.customerEmail) {
     emailMetadata.cust_email = normalizeEmail(body.customerEmail);
   }
+  // Signed-in account (resolved server-side from the session cookie, never
+  // from the request body) so the webhook can associate the order.
+  Object.assign(emailMetadata, accountMetadata(await signedInCustomerIdForCheckout()));
 
   // Sourcing credit metadata (for webhook to commit the ledger row)
   const sourcingMetadata: Record<string, string> = {};

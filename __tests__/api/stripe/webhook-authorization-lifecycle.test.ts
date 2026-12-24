@@ -10,17 +10,24 @@ vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: { from: (...a: unknown[]
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: vi.fn() }, checkout: { sessions: { retrieve: vi.fn(), listLineItems: vi.fn() } }, paymentIntents: { retrieve: (...a: unknown[]) => piRetrieve(...a) } },
   webhookSecret: "whsec_test",
+  stripeLiveMode: false,
 }));
+// Handler tests: the cross-mode guard has its own suite (stripe-mode-guard.test.ts).
+vi.mock("@/lib/stripe-mode-guard", () => ({ rejectCrossModeEvent: async () => null }));
 vi.mock("@/lib/orders", () => ({ upsertCustomer: vi.fn(), saveShippingAddress: vi.fn(), generateOrderNumber: vi.fn(), createShipmentsForOrder: vi.fn(), recordOrderPayment: vi.fn(), finalizeProductOrder: vi.fn() }));
 vi.mock("@/lib/discount", () => ({ normalizeEmail: (e: string) => e }));
 vi.mock("@/lib/sourcing-classification", () => ({ CREDIT_VALIDITY_DAYS: 30 }));
 vi.mock("@/lib/sourcing-emails", () => ({ sendDepositConfirmationEmail: vi.fn() }));
 vi.mock("@/lib/shipping", () => ({ MANUAL_CAPTURE_WINDOW_DAYS: { card: 7 } }));
 vi.mock("@/lib/store-credit", () => ({ releaseStoreCreditReservation: vi.fn() }));
-vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn() }));
+vi.mock("@/lib/service-requests", () => ({ handleServiceCheckoutCompleted: vi.fn(), reconcileServicePaymentIntent: vi.fn(async () => false) }));
 vi.mock("@/lib/stripe-webhook-events", () => ({ beginWebhookEvent: vi.fn(async () => "process"), finishWebhookEvent: vi.fn() }));
 vi.mock("@/lib/checkout/holds", () => ({ releaseHoldsForSession: (...a: unknown[]) => releaseHolds(...a) }));
 vi.mock("@/lib/order-resources", () => ({ releaseOrderResources: (...a: unknown[]) => releaseResources(...a) }));
+// Not a held sourcing deposit: these tests cover order authorizations.
+vi.mock("@/lib/sourcing-deposits", () => ({ recordDepositAuthorization: vi.fn(), reconcileDepositPaymentIntent: vi.fn(async () => false) }));
+vi.mock("@/lib/sourcing-orders", () => ({ createSourcingOrder: vi.fn() }));
+vi.mock("@/lib/sourcing-order-status", () => ({ onSourcingOrderCaptured: vi.fn(async () => {}) }));
 
 const { POST } = await import("@/app/api/stripe/webhook/route");
 

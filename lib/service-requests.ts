@@ -22,6 +22,7 @@ import { stripe } from "./stripe";
 import { SERVICE_REQUEST_BUCKET, resolveServiceAttachmentUrl } from "./storage";
 import { calculateStripeFee, MANUAL_CAPTURE_WINDOW_DAYS, ALLOWED_COUNTRIES } from "./shipping";
 import { logAudit } from "./audit";
+import { authorizationFacts } from "./stripe-authorization";
 import {
   sendServiceRequestReceivedEmail,
   sendAdminNewServiceRequestEmail,
@@ -635,22 +636,24 @@ export async function handleServiceCheckoutCompleted(session: Stripe.Checkout.Se
   const captureMode = session.metadata?.capture_mode === "manual" ? "manual" : "instant";
 
   if (captureMode === "manual") {
+    // The method the customer actually used and Stripe's own capture
+    // deadline (cards), not the first method the session offered plus a
+    // guessed window. Falls back to the conservative estimate if Stripe
+    // can't be reached.
     let capturePaymentMethod: string | null = null;
     let latestStripeStatus: string | null = null;
+    let authorizationExpiresAt = new Date(Date.now() + MANUAL_CAPTURE_WINDOW_DAYS.card * 86_400_000).toISOString();
     if (paymentIntentId) {
       try {
-        const pi = await stripe.paymentIntents.retrieve(paymentIntentId);
-        capturePaymentMethod = pi.payment_method_types?.[0] ?? null;
+        const pi = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
+        const facts = authorizationFacts(pi);
+        capturePaymentMethod = facts.paymentMethod;
+        authorizationExpiresAt = facts.expiresAt;
         latestStripeStatus = pi.status;
       } catch (err) {
         console.error("[service-requests] Failed to retrieve PaymentIntent (non-fatal):", err);
       }
     }
-    const windowDays =
-      capturePaymentMethod && capturePaymentMethod in MANUAL_CAPTURE_WINDOW_DAYS
-        ? MANUAL_CAPTURE_WINDOW_DAYS[capturePaymentMethod as keyof typeof MANUAL_CAPTURE_WINDOW_DAYS]
-        : 7;
-    const authorizationExpiresAt = new Date(Date.now() + windowDays * 24 * 60 * 60 * 1000).toISOString();
 
     const { data: updated } = await supabaseAdmin
       .from("service_requests")
@@ -708,6 +711,46 @@ export async function handleServiceCheckoutCompleted(session: Stripe.Checkout.Se
       console.error("[service-requests] shipping-instructions email failed", e)
     );
   }
+}
+
+// ── Webhook: a hold cancelled on Stripe's side ─────────────────────────────
+
+/**
+ * payment_intent.canceled for a service request's held payment. An admin
+ * release already marked the request (no-op here); otherwise the hold was
+ * cancelled on Stripe, almost always because the authorization window
+ * lapsed. The request is flagged so the daily admin reminder lists it: it
+ * can no longer be captured. Returns false when the PaymentIntent isn't a
+ * service request's, so the caller can try other handlers.
+ */
+export async function reconcileServicePaymentIntent(pi: Stripe.PaymentIntent): Promise<boolean> {
+  const { data: row } = await supabaseAdmin
+    .from("service_requests")
+    .select("id, capture_status")
+    .eq("stripe_payment_intent_id", pi.id)
+    .maybeSingle();
+  if (!row) return false;
+  if (pi.status !== "canceled" || !["authorized", "authorization_pending"].includes(row.capture_status ?? "")) return true;
+
+  const expired = pi.cancellation_reason === "automatic" || pi.cancellation_reason === null;
+  const capture_status = expired ? "authorization_expired" : "authorization_canceled";
+  const { data: flipped } = await supabaseAdmin
+    .from("service_requests")
+    .update({ capture_status, latest_stripe_status: pi.status, authorization_canceled_at: new Date().toISOString() })
+    .eq("id", row.id)
+    .in("capture_status", ["authorized", "authorization_pending"])
+    .select("id")
+    .maybeSingle();
+  if (flipped) {
+    await logAudit({
+      actorUserId: "stripe_webhook",
+      action: expired ? "authorization_expired" : "authorization_canceled_on_stripe",
+      entityType: "service_request",
+      entityId: row.id,
+      newValue: { capture_status, cancellation_reason: pi.cancellation_reason },
+    });
+  }
+  return true;
 }
 
 // ── Admin: capture / release (authorization_hold flow) ─────────────────────

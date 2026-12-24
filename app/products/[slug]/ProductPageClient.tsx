@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { trackEngagement } from "@/lib/engagement/client";
 import Link from "next/link";
 import { ProductGallery } from "./ProductGallery";
 import { buildWhatsAppLink } from "@/lib/whatsapp";
@@ -11,6 +12,9 @@ import { getCategoryLabel } from "../categories";
 import { BangleSizeGuide } from "@/app/components/BangleSizeGuide";
 import { RingSizeGuide } from "@/app/components/RingSizeGuide";
 import { PaymentMessaging } from "@/app/components/PaymentMessaging";
+import { SaveButton } from "@/app/components/saved/SaveButton";
+import { SocialProof } from "@/app/components/discovery/SocialProof";
+import { RecentlyViewedRecorder } from "@/app/components/discovery/RecentlyViewedRecorder";
 
 interface ProductOptionClient {
   id: string;
@@ -47,6 +51,7 @@ interface ProductClient {
   sku: string | null;
   reserved_until?: string | null;
   reserved_for_handle?: string | null;
+  is_published?: boolean;
 }
 
 const ORIGIN_BADGE: Record<string, string> = {
@@ -104,6 +109,12 @@ interface Props {
 export function ProductPageClient({ product, productImages, productVideos, options, eventPrice, campaignEventId }: Props) {
   const { addToCart, items: cartItems } = useCart();
   const [addedToCart, setAddedToCart] = useState(false);
+
+  // First-party product view (deduplicated server-side per tab-session per
+  // 30 min). Runs after render, never blocks the page; no-op unless enabled.
+  useEffect(() => {
+    trackEngagement({ type: "product_view", product_id: product.id });
+  }, [product.id]);
 
   // Reservation unlock state
   const [reservationCode, setReservationCode] = useState("");
@@ -232,6 +243,8 @@ export function ProductPageClient({ product, productImages, productVideos, optio
           category={getCategoryLabel(product.category)}
           activeIndex={activeImageIndex}
         />
+        {/* Same place as on product cards: top-right of the image. */}
+        <SaveButton productId={product.id} productName={product.name} variant="image" />
         {showImageSaleBadge && (
           <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 pointer-events-none">
             <div className="bg-red-500/90 text-white text-xs font-semibold px-2.5 py-1.5 shadow">
@@ -278,6 +291,7 @@ export function ProductPageClient({ product, productImages, productVideos, optio
             {product.origin}
           </span>
         </div>
+        <RecentlyViewedRecorder productId={product.id} published={product.is_published !== false} />
 
         {/* Option selector */}
         {hasSelector && (
@@ -457,7 +471,7 @@ export function ProductPageClient({ product, productImages, productVideos, optio
             </div>
           )}
 
-          {/* Wrist size (oval bangles only) */}
+          {/* Wrist size (oval bangles and bracelets; staff-entered text, shown as-is) */}
           {product.wrist_size && (
             <div className="IndividualProduct_WristSize">
               <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-1">Suitable Wrist Size</p>
@@ -635,6 +649,7 @@ export function ProductPageClient({ product, productImages, productVideos, optio
               </a>
             )}
           </div>
+          {!isEffectivelySold && !isReserved && <SocialProof productId={product.id} />}
           <div className="spacer-div h-4"></div>
           {/* Description */}
           {product.description && (

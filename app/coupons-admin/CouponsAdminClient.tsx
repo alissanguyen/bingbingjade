@@ -31,7 +31,7 @@ export type Campaign = {
   created_at: string;
   redemption_count: number;
   customer_email: string | null;
-  coupon_purpose: "thank_you" | "retention" | "giveaway" | null;
+  coupon_purpose: "thank_you" | "retention" | "giveaway" | "birthday" | null;
   /** First time the initial email went out (never overwritten by resends). */
   email_sent_at: string | null;
   last_email_sent_at?: string | null;
@@ -920,7 +920,7 @@ export function CouponsAdminClient({ campaigns: initial, serverNow }: { campaign
                             ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300"
                             : "bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300"
                         }`}>
-                          {c.coupon_purpose === "giveaway" ? "Giveaway" : c.coupon_purpose === "thank_you" ? "Thank You" : "Retention"} · {c.customer_email}
+                          {c.coupon_purpose === "birthday" ? "Birthday" : c.coupon_purpose === "giveaway" ? "Giveaway" : c.coupon_purpose === "thank_you" ? "Thank You" : "Retention"} · {c.customer_email}
                         </span>
                       )}
                       {c.customer_email && c.email_sent_at && new Date(c.email_sent_at) > new Date() && (

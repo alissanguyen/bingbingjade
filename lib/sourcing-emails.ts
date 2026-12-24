@@ -3,7 +3,7 @@
  * Uses Resend. SERVER-SIDE ONLY.
  */
 
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 const ADMIN_EMAIL = "contact@bingbingjade.com";
@@ -12,7 +12,7 @@ const JADE_BANNER = "https://images.unsplash.com/photo-1705931396849-93822983c1d
 function getResend() {
   const key = process.env.RESEND_API_KEY;
   if (!key) return null;
-  return new Resend(key);
+  return createResend(key);
 }
 
 function brandedLayout(bannerHeadline: string, bannerEyebrow: string, content: string): string {
@@ -205,6 +205,108 @@ export async function sendDepositConfirmationEmail(params: {
     });
   } catch (err) {
     console.error("[sourcing-emails] Deposit confirmation email failed:", err);
+  }
+}
+
+// ── Deposit authorized (hold placed, not charged yet) → customer ─────────────
+
+export async function sendDepositAuthorizedEmail(params: {
+  customerName: string;
+  customerEmail: string;
+  publicToken: string;
+  category: string;
+  requestType: string;
+  depositCents: number;
+}): Promise<void> {
+  const resend = getResend();
+  if (!resend) return;
+
+  const firstName = params.customerName.split(" ")[0];
+  const trackUrl  = `${SITE_URL}/custom-sourcing/${params.publicToken}`;
+  const tier      = params.requestType.charAt(0).toUpperCase() + params.requestType.slice(1);
+  const deposit   = `$${(params.depositCents / 100).toFixed(0)}`;
+  const category  = params.category.charAt(0).toUpperCase() + params.category.slice(1);
+
+  const content = `
+    <p style="margin:0 0 20px;font-size:16px;color:#111827;">Hi ${firstName},</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.6;">
+      Thank you for your custom sourcing request for a <strong>${category}</strong> (${tier} tier).
+      We&rsquo;ve placed a ${deposit} hold on your card for the deposit. <strong>You have not been charged yet.</strong>
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;margin-bottom:28px;">
+      <tr><td style="padding:20px 24px;">
+        <p style="margin:0 0 4px;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#059669;">What happens next</p>
+        <p style="margin:0;font-size:13px;color:#374151;line-height:1.7;">
+          We&rsquo;ll review your request and confirm we can take it on. The deposit is only charged
+          when we begin sourcing, and we&rsquo;ll email you when that happens. If we can&rsquo;t take on
+          your request, the hold is released and you won&rsquo;t be charged.
+        </p>
+      </td></tr>
+    </table>
+    <table cellpadding="0" cellspacing="0" style="margin-bottom:28px;">
+      <tr><td style="background:#065f46;border-radius:999px;">
+        <a href="${trackUrl}" style="display:inline-block;padding:13px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+          View My Request &rarr;
+        </a>
+      </td></tr>
+    </table>
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
+      This link is private and tied to your request &mdash; keep it safe.
+      Have questions? We are <a href="${SITE_URL}/contact" style="color:#059669;text-decoration:none;">here</a> to help.
+    </p>
+  `;
+
+  try {
+    await resend.emails.send({
+      from: process.env.RESEND_FORM_SOURCING_CONFIRMATION ?? "BingBing Jade <sourcing@bingbingjade.com>",
+      to:   params.customerEmail,
+      bcc:  ADMIN_EMAIL,
+      subject: `[BingBing Jade] We received your custom sourcing request`,
+      html: brandedLayout("Request Received", "BingBing Jade \u00b7 Custom Sourcing", content),
+    });
+  } catch (err) {
+    console.error("[sourcing-emails] Deposit authorized email failed:", err);
+  }
+}
+
+// ── Deposit hold released (request not taken on) → customer ──────────────────
+
+export async function sendDepositReleasedEmail(params: {
+  customerName: string;
+  customerEmail: string;
+  depositCents: number;
+}): Promise<void> {
+  const resend = getResend();
+  if (!resend) return;
+
+  const firstName = params.customerName.split(" ")[0];
+  const deposit   = `$${(params.depositCents / 100).toFixed(0)}`;
+
+  const content = `
+    <p style="margin:0 0 20px;font-size:16px;color:#111827;">Hi ${firstName},</p>
+    <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.6;">
+      Thank you for considering us for your custom sourcing request. Unfortunately we&rsquo;re not able
+      to take it on at this time.
+    </p>
+    <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.6;">
+      We&rsquo;ve released the ${deposit} hold on your card. <strong>You were not charged.</strong>
+      Depending on your bank, the hold may take a few business days to disappear from your statement.
+    </p>
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
+      Have questions? We are <a href="${SITE_URL}/contact" style="color:#059669;text-decoration:none;">here</a> to help.
+    </p>
+  `;
+
+  try {
+    await resend.emails.send({
+      from: process.env.RESEND_FORM_SOURCING_CONFIRMATION ?? "BingBing Jade <sourcing@bingbingjade.com>",
+      to:   params.customerEmail,
+      bcc:  ADMIN_EMAIL,
+      subject: `[BingBing Jade] Update on your custom sourcing request`,
+      html: brandedLayout("Request Update", "BingBing Jade \u00b7 Custom Sourcing", content),
+    });
+  } catch (err) {
+    console.error("[sourcing-emails] Deposit released email failed:", err);
   }
 }
 

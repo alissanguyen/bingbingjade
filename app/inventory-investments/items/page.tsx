@@ -1,10 +1,11 @@
 import { AdminBarServer } from "@/app/components/AdminBarServer";
-import { loadInvestmentDataset } from "@/lib/inventory-investments/load";
+import { loadInvestmentDataset, aggregate, agingReport } from "@/lib/inventory-investments/load";
 import { resolveFirstImageUrl } from "@/lib/storage";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { InvestmentsNav } from "../_components/InvestmentsNav";
 import { requireAdminPage } from "../_components/guard";
 import { ItemsClient, type ItemRow } from "./ItemsClient";
+import { ItemsSummary } from "./ItemsSummary";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Individual Items — Inventory Investments", robots: "noindex, nofollow" };
@@ -14,6 +15,8 @@ export default async function IndividualItemsPage({ searchParams }: { searchPara
   const sp = await searchParams;
   const ds = await loadInvestmentDataset();
   const individual = ds.items.filter((i) => i.method === "individual");
+  const summary = aggregate(ds.investments.filter((i) => i.method === "individual" && !i.archived));
+  const aging = agingReport(individual);
 
   const productIds = individual.map((i) => i.productId).filter((x): x is string => !!x);
   const images = new Map<string, string | null>();
@@ -59,6 +62,7 @@ export default async function IndividualItemsPage({ searchParams }: { searchPara
       <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8">
           <InvestmentsNav title="Self-Sourced Individual Items" subtitle="Pieces bought one at a time, each tracked as its own investment" />
+          <div className="mb-5"><ItemsSummary agg={summary} aging={aging} /></div>
           <ItemsClient
             rows={rows}
             trips={ds.trips.filter((t) => !t.archived_at).map((t) => ({ id: t.id, name: t.name }))}

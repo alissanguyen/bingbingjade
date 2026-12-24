@@ -175,12 +175,12 @@ export default async function CollectionPage({ params, searchParams = Promise.re
         id, image, mobile_image, caption, sort_order,
         collection_scene_tags (
           id, x, y, mobile_x, mobile_y,
-          products ( id, name, slug, public_id, images, price_display_usd, sale_price_usd, show_price, status )
+          products ( id, name, slug, public_id, images, price_display_usd, sale_price_usd, show_price, status, is_published )
         )
       ),
       collection_products (
         id, sort_order,
-        products ( id, name, slug, public_id, category, images, price_display_usd, sale_price_usd, show_price, status, quick_ship, size, tier, origin )
+        products ( id, name, slug, public_id, category, images, price_display_usd, sale_price_usd, show_price, status, is_published, quick_ship, size, tier, origin )
       )
     `)
     .eq("id", meta.id)
@@ -197,7 +197,7 @@ export default async function CollectionPage({ params, searchParams = Promise.re
   type RawTagProduct = {
     id: string; name: string; slug: string; public_id: string | null;
     images: string[]; price_display_usd: number | null; sale_price_usd: number | null;
-    show_price: boolean; status: string;
+    show_price: boolean; status: string; is_published: boolean;
   };
   type RawSceneTag = {
     id: string; x: number; y: number; mobile_x: number | null; mobile_y: number | null;
@@ -211,15 +211,18 @@ export default async function CollectionPage({ params, searchParams = Promise.re
     products: ({
       id: string; name: string; slug: string; public_id: string | null;
       category: string | null; images: string[]; price_display_usd: number | null;
-      sale_price_usd: number | null; show_price: boolean; status: string; quick_ship: boolean | null;
+      sale_price_usd: number | null; show_price: boolean; status: string; is_published: boolean; quick_ship: boolean | null;
       size: number | null; tier: string[] | null; origin: string | null;
     }) | ({
       id: string; name: string; slug: string; public_id: string | null;
       category: string | null; images: string[]; price_display_usd: number | null;
-      sale_price_usd: number | null; show_price: boolean; status: string; quick_ship: boolean | null;
+      sale_price_usd: number | null; show_price: boolean; status: string; is_published: boolean; quick_ship: boolean | null;
       size: number | null; tier: string[] | null; origin: string | null;
     })[] | null;
   };
+
+  // Drafts, delisted and archived pieces stay in the admin's collection but not on the page.
+  const isPublic = (p: { is_published: boolean; status: string }) => p.is_published && p.status !== "archived";
 
   const scenes = await Promise.all(
     ((collection.collection_scenes ?? []) as unknown as RawScene[])
@@ -237,13 +240,13 @@ export default async function CollectionPage({ params, searchParams = Promise.re
             mobile_y: tag.mobile_y ?? null,
             products: p,
           };
-        }).filter((t): t is typeof t & { products: RawTagProduct } => t.products != null),
+        }).filter((t): t is typeof t & { products: RawTagProduct } => t.products != null && isPublic(t.products)),
       }))
   );
 
   const products = ((collection.collection_products ?? []) as unknown as RawCollectionProduct[])
     .map((cp) => (Array.isArray(cp.products) ? cp.products[0] : cp.products))
-    .filter((p): p is NonNullable<typeof p> => p != null);
+    .filter((p): p is NonNullable<typeof p> => p != null && isPublic(p));
 
   const [, ...restScenes] = scenes;
 

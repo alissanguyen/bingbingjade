@@ -11,6 +11,8 @@ import { ALLOWED_COUNTRIES, getShippingZone, calculateShipping, calculateStripeF
 import { requiresTaxId } from "@/lib/tax-id-countries";
 import { Elements, AddressElement } from "@stripe/react-stripe-js";
 import type { StripeAddressElementChangeEvent } from "@stripe/stripe-js";
+import { loadCheckoutPrefill, type CheckoutPrefill } from "@/lib/customer-platform/checkout-prefill";
+import { trackEngagement } from "@/lib/engagement/client";
 import { stripePromise } from "@/lib/stripe-client";
 
 const isLiveMode = process.env.NEXT_PUBLIC_CHECKOUT_MODE === "live";
@@ -112,6 +114,19 @@ export function CheckoutClient() {
   // Customer email
   const [customerEmail, setCustomerEmail] = useState("");
 
+  // Signed-in customers: suggest their verified email + default saved
+  // address. Guests make no request; every field stays editable.
+  const [prefillAddress, setPrefillAddress] = useState<CheckoutPrefill["address"]>(null);
+  useEffect(() => {
+    let cancelled = false;
+    loadCheckoutPrefill().then((p) => {
+      if (cancelled) return;
+      if (p.email) setCustomerEmail((cur) => cur || p.email!);
+      if (p.address && ALLOWED_COUNTRIES.some((c) => c.code === p.address!.country)) setPrefillAddress(p.address);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
   // Submit
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,13 +156,15 @@ export function CheckoutClient() {
       const optionIds = items.map((i) => i.optionId).filter((id): id is string => id !== null);
 
       const [{ data: products }, { data: options }] = await Promise.all([
-        supabase.from("products").select("id, status, quick_ship").in("id", productIds),
+        supabase.from("products").select("id, status, is_published, quick_ship").in("id", productIds),
         optionIds.length > 0
           ? supabase.from("product_options").select("id, status").in("id", optionIds)
           : Promise.resolve({ data: [] }),
       ]);
 
-      const productStatus = new Map(products?.map((p: { id: string; status: string; quick_ship: boolean }) => [p.id, p.status]) ?? []);
+      // Delisted or archived pieces can't be bought either; treat them like sold ones.
+      const productStatus = new Map(products?.map((p: { id: string; status: string; is_published: boolean }) =>
+        [p.id, p.status === "archived" || (!p.is_published && process.env.NODE_ENV !== "development") ? "sold" : p.status]) ?? []);
       setQuickShipIds(new Set(products?.filter((p: { id: string; status: string; quick_ship: boolean }) => p.quick_ship).map((p: { id: string; status: string; quick_ship: boolean }) => p.id) ?? []));
       const optionStatus = new Map((options ?? []).map((o: { id: string; status: string }) => [o.id, o.status]));
 
@@ -156,7 +173,7 @@ export function CheckoutClient() {
       for (const item of items) {
         const key = `${item.productId}-${item.optionId}`;
         if (item.optionId !== null) {
-          if (optionStatus.get(item.optionId) === "sold") {
+          if (optionStatus.get(item.optionId) === "sold" || (optionStatus.has(item.optionId) && productStatus.get(item.productId) === "sold")) {
             sold.add(key);
           } else if (!optionStatus.has(item.optionId)) {
             if (productStatus.get(item.productId) === "sold") sold.add(key);
@@ -240,17 +257,27 @@ export function CheckoutClient() {
   const subtotalForFeeCents = shipping != null
     ? Math.round((discountedSubtotal + insuranceFee + shipping + taxAmount) * 100)
     : null;
-  const txFeeCents = subtotalForFeeCents != null && zone != null
-    ? (paymentMethod === "bnpl" ? calculateBnplFee(subtotalForFeeCents) : calculateStripeFee(subtotalForFeeCents, zone))
-    : null;
-  const txFee = txFeeCents != null ? txFeeCents / 100 : null;
-  const grandTotal = shipping != null && txFee != null
-    ? Math.round((discountedSubtotal - reservationDepositTotal + insuranceFee + shipping + taxAmount + txFee) * 100) / 100
+  // Everything owed except the processing fee: the store-credit cap (store
+  // credit never pays a processing fee). Mirrors app/api/stripe/checkout.
+  const totalExFeeCents = shipping != null
+    ? Math.max(0, Math.round((discountedSubtotal - reservationDepositTotal + insuranceFee + shipping + taxAmount) * 100))
     : null;
 
-  // Store credit reduces only the final amount due — never recomputes tax,
-  // shipping, insurance, or the processing fee above.
-  const storeCreditDollars = appliedStoreCredit ? appliedStoreCredit.eligibleAmountCents / 100 : 0;
+  // Store credit never recomputes tax, shipping or insurance. It does lower the
+  // processing fee: the part it covers is never charged through Stripe, so the
+  // fee is grossed up on the fee base less the credit (none if it covers all).
+  const storeCreditCents = appliedStoreCredit ? appliedStoreCredit.eligibleAmountCents : 0;
+  const storeCreditDollars = storeCreditCents / 100;
+  const feeFor = (baseCents: number) => paymentMethod === "bnpl" ? calculateBnplFee(baseCents) : calculateStripeFee(baseCents, zone!);
+  const txFeeCents = subtotalForFeeCents != null && zone != null && totalExFeeCents != null
+    ? (storeCreditCents <= 0
+        ? feeFor(subtotalForFeeCents)
+        : storeCreditCents >= totalExFeeCents ? 0 : feeFor(subtotalForFeeCents - storeCreditCents))
+    : null;
+  const txFee = txFeeCents != null ? txFeeCents / 100 : null;
+  const grandTotal = totalExFeeCents != null && txFeeCents != null
+    ? (totalExFeeCents + txFeeCents) / 100
+    : null;
   const finalGrandTotal = grandTotal != null ? Math.max(0, Math.round((grandTotal - storeCreditDollars) * 100) / 100) : null;
 
   const addressComplete = addressValue !== null;
@@ -383,7 +410,7 @@ export function CheckoutClient() {
       setStoreCreditError("Enter your email above before applying a store credit code.");
       return;
     }
-    if (grandTotal == null) {
+    if (totalExFeeCents == null) {
       setStoreCreditError("Enter your shipping address first so we can calculate your order total.");
       return;
     }
@@ -398,7 +425,7 @@ export function CheckoutClient() {
           code: storeCreditCode.trim(),
           customerEmail: customerEmail.trim(),
           merchandiseSubtotalCents: Math.round(discountedSubtotal * 100),
-          orderTotalCents: Math.round(grandTotal * 100),
+          orderTotalCents: totalExFeeCents,
           items: availableItems.map((i) => ({ productId: i.productId, fulfillmentType: getItemFulfillmentType(i) })),
           discountCodeApplied: appliedDiscount !== null,
           otherStoreCreditApplied: false,
@@ -459,6 +486,7 @@ export function CheckoutClient() {
     setInsuranceAckError(false);
     setLoading(true);
     setError(null);
+    trackEngagement({ type: "checkout_start", metadata: { item_count: items.length, flow: "legacy" } });
     try {
       const res = await fetch("/api/stripe/checkout", {
         method: "POST",
@@ -1119,10 +1147,28 @@ export function CheckoutClient() {
                       }}
                     >
                       <AddressElement
+                        // Remount once when a saved default address arrives
+                        // (before the customer has completed the form).
+                        key={prefillAddress && !addressValue ? "prefilled" : "blank"}
                         options={{
                           mode: "shipping",
                           allowedCountries: ALLOWED_COUNTRIES.map((c) => c.code),
                           fields: { phone: "never" },
+                          ...(prefillAddress
+                            ? {
+                                defaultValues: {
+                                  name: prefillAddress.name,
+                                  address: {
+                                    line1: prefillAddress.line1,
+                                    line2: prefillAddress.line2 || null,
+                                    city: prefillAddress.city,
+                                    state: prefillAddress.state || null,
+                                    postal_code: prefillAddress.postal || null,
+                                    country: prefillAddress.country,
+                                  },
+                                },
+                              }
+                            : {}),
                         }}
                         onChange={(e) => setAddressValue(e.complete ? e.value : null)}
                       />

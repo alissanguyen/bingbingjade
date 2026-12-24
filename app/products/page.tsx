@@ -1,14 +1,20 @@
-import { unstable_cache } from "next/cache";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { productSlug } from "@/lib/slug";
 import { supabase } from "@/lib/supabase";
 import { requiresInquiry } from "@/lib/price";
 import { getActiveEventPrices } from "@/lib/active-event-prices";
+import { getStorefrontFacets } from "@/lib/listings/facets";
 import { FilterSidebar } from "./FilterSidebar";
 import { SortSelect } from "./SortSelect";
 import { Pagination } from "./Pagination";
 import { ProductCardImage } from "./ProductCardImage";
+import { SaveButton } from "@/app/components/saved/SaveButton";
+import { CardBadges, ImageBadge, discountPercent, priceBadgeLabel } from "@/app/components/badges/ProductBadge";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { phase2Enabled } from "@/lib/customer-platform/flags";
+import { getTrendingIds, popularSortAvailable } from "@/lib/discovery/server";
+import { engagementTables } from "@/lib/engagement/scope";
 
 /** Format a card price; $25k+ items show "Inquire for Pricing". */
 function fmtCardPrice(price: number): string {
@@ -31,25 +37,12 @@ interface ProductCard {
   price_display_usd: number | null;
   sale_price_usd: number | null;
   show_price: boolean;
-  description: string | null;
-  is_featured: boolean;
   is_clearance: boolean;
   is_published: boolean;
   quick_ship: boolean;
   status: string;
   slug: string;
   public_id: string;
-  renewed_at: string | null;
-  created_at: string;
-}
-
-interface CountRow {
-  category: string;
-  status: string;
-  is_clearance: boolean;
-  origin: string | null;
-  color: string[] | null;
-  quick_ship: boolean;
 }
 
 interface OptionPriceRow {
@@ -84,8 +77,8 @@ import { ProductCardLink } from "./ProductCardLink";
 
 export const revalidate = 120;
 
-const PRODUCT_LIST_SELECT = "id, name, category, origin, color, tier, size, price_display_usd, sale_price_usd, show_price, is_featured, is_clearance, status, slug, public_id, is_published, quick_ship, renewed_at, created_at";
-const PRODUCT_CARD_SELECT = `${PRODUCT_LIST_SELECT}, images, description`;
+// Only what a card renders.
+const PRODUCT_CARD_SELECT = "id, name, category, origin, color, tier, size, price_display_usd, sale_price_usd, show_price, is_clearance, status, slug, public_id, is_published, quick_ship, images";
 const PAGE_SIZE = 18;
 
 export type ProductSearchParams = {
@@ -110,20 +103,6 @@ export type ProductListingIntro = {
   description: string;
   breadcrumbs?: { label: string; href?: string }[];
 };
-
-const getCachedCountData = unstable_cache(
-  async () => {
-    const { data } = await supabase
-      .from("products")
-      .select("category, status, is_clearance, origin, color, quick_ship")
-      .eq("is_published", true)
-      .limit(10000)
-      .returns<CountRow[]>();
-    return data ?? [];
-  },
-  ["products-count-data-v1"],
-  { revalidate: 120 }
-);
 
 export async function ProductListing({
   searchParams,
@@ -161,36 +140,33 @@ export async function ProductListing({
 
   const isDev = process.env.NODE_ENV === "development";
 
-  // Query A — sidebar counts (lightweight, cached)
-  const countData = await getCachedCountData();
+  // Query A — sidebar counts, aggregated in the database and cached
+  const {
+    status: statusCounts, origin: originCounts, color: colorCounts, shipping: shippingCounts, clearance: clearanceCount,
+  } = await getStorefrontFacets(selectedCategories);
 
-  // Compute counts from the lightweight rows scoped to the selected category.
-  const countBase = selectedCategories.length > 0
-    ? countData.filter((p) => selectedCategories.includes(p.category))
-    : countData;
-  const statusCounts: Record<string, number> = {};
-  const originCounts: Record<string, number> = {};
-  const colorCounts: Record<string, number> = {};
-  const shippingCounts: Record<string, number> = {};
-  let clearanceCount = 0;
-  for (const p of countBase) {
-    statusCounts[p.status] = (statusCounts[p.status] ?? 0) + 1;
-    if (p.is_clearance) clearanceCount++;
-    if (p.origin) originCounts[p.origin] = (originCounts[p.origin] ?? 0) + 1;
-    for (const c of p.color ?? []) {
-      if (c) colorCounts[c] = (colorCounts[c] ?? 0) + 1;
-    }
-    const shipKey = p.quick_ship ? "ship_now" : "standard";
-    shippingCounts[shipKey] = (shippingCounts[shipKey] ?? 0) + 1;
-  }
+  // Phase 2: optional "Most Popular" sort (genuine engagement only) and
+  // Trending badges — one cached lookup each, never per card.
+  const [popularAvailable, trendingIds] = await Promise.all([
+    phase2Enabled("popular") ? popularSortAvailable() : Promise.resolve(false),
+    phase2Enabled("trending") ? getTrendingIds() : Promise.resolve(new Set<string>()),
+  ]);
+  const sortPopular = sort === "popular" && popularAvailable;
 
-  // Query B — paginated product display with all filters pushed to the DB
-  let q: any = supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
+  // Query B — paginated product display with all filters pushed to the DB.
+  // The popular sort orders by the server-only aggregate table, so it runs
+  // with the service client and the SAME public column list + filters.
+  // Test deployments sort by the test aggregate (lib/engagement/scope.ts).
+  const statsTable = engagementTables().stats;
+  let q: any = sortPopular
+    ? supabaseAdmin.from("products").select(`${PRODUCT_CARD_SELECT}, ${statsTable}(popularity_score)`, { count: "exact" })
+    : supabase.from("products").select(PRODUCT_CARD_SELECT, { count: "exact" });
 
   // Published filter
   if (!isDev) {
     q = q.eq("is_published", true);
   }
+  q = q.neq("status", "archived");
 
   // Category filter
   if (selectedCategories.length > 0) {
@@ -257,7 +233,10 @@ export async function ProductListing({
   }
 
   // Sort
-  if (sort === "price_asc") {
+  if (sortPopular) {
+    q = q.order(`${statsTable}(popularity_score)`, { ascending: false, nullsFirst: false });
+    q = q.order("effective_date", { ascending: false });
+  } else if (sort === "price_asc") {
     q = q.order("price_display_usd", { ascending: true, nullsFirst: false });
   } else if (sort === "price_desc") {
     q = q.order("price_display_usd", { ascending: false, nullsFirst: false });
@@ -269,6 +248,8 @@ export async function ProductListing({
     // "newest", "featured", or default — sort by COALESCE(renewed_at, created_at)
     q = q.order("effective_date", { ascending: false });
   }
+  // Ties (same price, same size) would otherwise repeat or skip pieces between pages.
+  q = q.order("id");
 
   // Pagination range
   const from = (currentPage - 1) * PAGE_SIZE;
@@ -276,7 +257,13 @@ export async function ProductListing({
   q = q.range(from, to);
 
   const { data: rawData, count: rawCount, error } = await q;
-  const pageProducts = (rawData ?? []) as unknown as ProductCard[];
+  // Never pass engagement aggregates on to the page.
+  const pageProducts = ((rawData ?? []) as (ProductCard & Record<string, unknown>)[]).map((row) => {
+    const p = { ...row };
+    delete p.product_engagement_stats;
+    delete p.product_engagement_stats_test;
+    return p as ProductCard;
+  });
   const totalCount = rawCount ?? 0;
   const totalPages = Math.ceil(totalCount / PAGE_SIZE);
   const safePage = Math.min(currentPage, Math.max(1, totalPages));
@@ -407,7 +394,7 @@ export async function ProductListing({
               {totalCount} {totalCount === 1 ? "item" : "items"}
               {totalPages > 1 && <span className="ml-1">· page {safePage} of {totalPages}</span>}
             </p>
-            <SortSelect initialSort={sort} />
+            <SortSelect initialSort={sortPopular ? "popular" : sort === "popular" ? "" : sort} popularAvailable={popularAvailable} />
           </div>
           {totalCount === 0 ? (
             <p className="text-gray-400 dark:text-gray-600">
@@ -416,8 +403,8 @@ export async function ProductListing({
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:gap-6 sm:grid-cols-2 xl:grid-cols-3">
               {paginatedWithImages.map((product, i) => (
+                <div key={product.id} className="relative">
                 <ProductCardLink
-                  key={product.id}
                   href={`/products/${productSlug(product)}`}
                   className={`group rounded-2xl overflow-hidden transition-all duration-500 block ${product.status === "sold"
                     ? "bg-gray-100 dark:bg-gray-800/60 shadow-sm"
@@ -429,64 +416,37 @@ export async function ProductListing({
                     {product.status === "sold" && (
                       <div className="absolute inset-0 bg-black/45 z-10 pointer-events-none" />
                     )}
-                    {isDev && !product.is_published && (
-                      <div className="absolute top-2 right-2 sm:top-3 sm:right-3 z-10 bg-gray-600/90 backdrop-blur-sm text-white text-[10px] sm:text-[14px] font-medium tracking-widest uppercase px-2 py-0.5 rounded-full">
-                        Draft
-                      </div>
-                    )}
-                    {/* Left badge strip — sold + clearance can coexist */}
-                    <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 flex flex-col gap-1">
-                      {product.status === "sold" && (
-                        <div className="ProductCard_Badge_Sold self-start bg-white/80 dark:bg-gray-950/80 backdrop-blur-sm text-gray-500 dark:text-gray-400 text-[10px] sm:text-[14px] font-medium tracking-widest uppercase px-2.5 py-1 rounded-full">
-                          Sold
+                    {(() => {
+                      // One badge at most on the image (top-left); the heart owns top-right.
+                      const dp = product.show_price ? product.price_display_usd : null;
+                      const eventEntry = product.status !== "sold" ? eventPrices.get(product.id) : undefined;
+                      let label: string | null = null;
+                      if (product.status === "sold") label = "Sold";
+                      else if (eventEntry) label = priceBadgeLabel(eventEntry.campaignName, product.show_price ? discountPercent(dp, eventEntry.computedBasePrice) : null);
+                      else if (product.status === "on_sale") label = priceBadgeLabel("Sale", product.show_price ? discountPercent(dp, product.sale_price_usd) : null);
+                      else if (product.is_clearance) label = priceBadgeLabel("Clearance", product.show_price ? discountPercent(dp, product.sale_price_usd) : null);
+                      const draft = isDev && !product.is_published;
+                      if (!label && !draft) return null;
+                      return (
+                        <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 flex flex-col items-start gap-1">
+                          {draft && <ImageBadge tone="draft">Draft</ImageBadge>}
+                          {label && (
+                            <ImageBadge tone={product.status === "sold" ? "sold" : "price"} className={product.status === "sold" ? "ProductCard_Badge_Sold" : "ProductCard_Badge_Price"}>
+                              {label}
+                            </ImageBadge>
+                          )}
                         </div>
-                      )}
-                      {product.is_clearance && (
-                        <div className="ProductCard_Badge_Clearance self-start bg-amber-800/85 backdrop-blur-sm text-amber-100 text-[10px] sm:text-[13px] font-semibold uppercase tracking-widest px-2.5 py-1">
-                          Clearance
-                        </div>
-                      )}
-                      {product.status !== "sold" && (() => {
-                        const eventEntry = eventPrices.get(product.id);
-                        if (eventEntry) {
-                          return (
-                            <div className="self-start bg-emerald-600/90 backdrop-blur-sm text-white text-[10px] sm:text-[14px] font-semibold uppercase tracking-widest px-2.5 py-1">
-                              {eventEntry.campaignName}
-                            </div>
-                          );
-                        }
-                        if (product.status === "on_sale") {
-                          return (
-                            <div className="ProductCard_Badge_OnSale self-start flex items-center gap-1.5">
-                              <div className="bg-red-500/90 backdrop-blur-sm text-white text-[10px] sm:text-[14px] font-semibold tracking-wide px-2.5 py-1">
-                                Sale
-                              </div>
-                              {product.show_price && product.price_display_usd != null && product.sale_price_usd != null && (
-                                <div className="bg-amber-500/90 backdrop-blur-sm text-white text-[10px] sm:text-[14px] font-semibold tracking-wide px-2.5 py-1 rounded-full">
-                                  −{Math.round((1 - product.sale_price_usd / product.price_display_usd) * 100)}%
-                                </div>
-                              )}
-                            </div>
-                          );
-                        }
-                        return null;
-                      })()}
-                    </div>
-                    {product.quick_ship && product.status !== "sold" && (
-                      <div className="absolute bottom-2 right-2 sm:bottom-3 sm:right-3 z-10">
-                        <div
-                          className="flex items-center gap-1 sm:gap-1.5 bg-sky-950/90 backdrop-blur-sm border border-sky-400/40 text-sky-300 text-[10px] sm:text-[14px] font-medium tracking-wide px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full"
-                          style={{ boxShadow: "0 0 10px 1px rgba(56,189,248,0.25)" }}
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shadow-[0_0_4px_1px_rgba(56,189,248,0.8)]" />
-                          Ship Now
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </ProductCardImage>
 
+                  {(() => {
+                    const flags = { shipNow: product.quick_ship && product.status !== "sold", trending: product.status !== "sold" && trendingIds.has(product.id) };
+                    return <CardBadges {...flags} className="px-2 pt-2.5 sm:px-5 sm:pt-4" />;
+                  })()}
+
                   {/* Info — desktop */}
-                  <div className={`ProductCard_InfoDesktop hidden sm:block px-5 pt-4 pb-5 ${product.status === "sold" ? "opacity-60" : ""}`}>
+                  <div className={`ProductCard_InfoDesktop hidden sm:block px-5 pt-4 [.ProductCard_Badges~&]:pt-3 pb-5 ${product.status === "sold" ? "opacity-60" : ""}`}>
                     <div className="flex items-center gap-2 mb-1.5">
                       <span className="ProductCard_Category text-[14px] font-semibold uppercase tracking-[0.15em] text-emerald-700 dark:text-emerald-400">
                         {getCategoryLabel(product.category)}
@@ -568,7 +528,7 @@ export async function ProductListing({
                   </div>
 
                   {/* Info — mobile */}
-                  <div className={`ProductCard_InfoMobile sm:hidden px-2 pt-3 pb-3.5 flex flex-col gap-1 ${product.status === "sold" ? "opacity-70" : ""}`}>
+                  <div className={`ProductCard_InfoMobile sm:hidden px-2 pt-3 [.ProductCard_Badges~&]:pt-2 pb-3.5 flex flex-col gap-1 ${product.status === "sold" ? "opacity-70" : ""}`}>
                     <span className="ProductCard_Category text-[8px] font-semibold uppercase tracking-[0.15em] text-emerald-700 dark:text-emerald-400">{getCategoryLabel(product.category)}</span>
                     {product.tier?.length > 0 && (
                       <span className="ProductCard_Tier text-[8px] text-gray-400 dark:text-gray-500 italic">{product.tier.join(" · ")}</span>
@@ -638,6 +598,8 @@ export async function ProductListing({
                     </div>
                   </div>
                 </ProductCardLink>
+                <SaveButton productId={product.id} productName={product.name} />
+                </div>
               ))}
             </div>
           )}

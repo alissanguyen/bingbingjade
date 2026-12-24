@@ -2,6 +2,7 @@
 
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { useCallback, useState, useEffect, Suspense, useRef } from "react";
+import { setMobileChrome } from "@/app/components/mobile/mobileChrome";
 
 const ALL_COLORS = [
   { value: "white",    label: "White",    swatch: "bg-white border border-gray-300" },
@@ -167,6 +168,14 @@ export function FilterSidebar({
     (maxSize  ? 1 : 0) +
     (minPrice ? 1 : 0) +
     (maxPrice ? 1 : 0);
+
+  // Hand the mobile dock a Filters button while this page is mounted.
+  useEffect(() => {
+    setMobileChrome({ openFilters: () => setDrawerOpen(true) });
+    return () => setMobileChrome({ openFilters: null, activeFilters: 0, sheetOpen: false });
+  }, []);
+  useEffect(() => { setMobileChrome({ activeFilters: activeCount }); }, [activeCount]);
+  useEffect(() => { setMobileChrome({ sheetOpen: drawerOpen }); }, [drawerOpen]);
 
   // Prevent body scroll when drawer is open
   useEffect(() => {
@@ -411,10 +420,10 @@ export function FilterSidebar({
         </div>
       </aside>
 
-      {/* ── Mobile: floating pill button ── */}
+      {/* ── Tablet: floating pill button (phones use the mobile dock) ── */}
       <button
         onClick={() => setDrawerOpen(true)}
-        className="lg:hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-5 py-2.5 text-sm font-medium shadow-lg hover:bg-gray-700 dark:hover:bg-white transition-colors"
+        className="hidden sm:flex lg:hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-30 items-center gap-2 rounded-full bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 px-5 py-2.5 text-sm font-medium shadow-lg hover:bg-gray-700 dark:hover:bg-white transition-colors"
       >
         <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="4" y1="6" x2="16" y2="6" /><line x1="8" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="16" y2="18" />

@@ -2,6 +2,9 @@ export const dynamic = "force-dynamic";
 
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { isValidOrderViewKey } from "@/lib/order-view-access";
+import { getSessionUser } from "@/lib/approved-auth";
+import { OrderViewAccessForm } from "./OrderViewAccessForm";
 import Link from "next/link";
 import Image from "next/image";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -265,13 +268,29 @@ export async function generateMetadata({
 // ── Page ───────────────────────────────────────────────────────────────────
 export default async function TrackOrderPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ orderNumber: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { orderNumber } = await params;
   const order = await getOrder(orderNumber);
 
   if (!order) notFound();
+
+  // Personal details (first name, carrier tracking) need the order's view key
+  // or a staff session — the order number alone is guessable (lib/order-view-access.ts).
+  const sp = await searchParams;
+  const keyParam = typeof sp.k === "string" ? sp.k : null;
+  const canSeePersonal =
+    isValidOrderViewKey(order.order_number, keyParam) || (await getSessionUser().catch(() => null)) !== null;
+  if (!canSeePersonal) {
+    (order as Record<string, unknown>).customer_name = null;
+    for (const sh of ((order as Record<string, unknown>).shipments as { tracking_number?: unknown; tracking_url?: unknown }[] | undefined) ?? []) {
+      sh.tracking_number = null;
+      sh.tracking_url = null;
+    }
+  }
 
   const currentStatus = order.order_status as OrderStatus;
   const isCustom = resolveIsCustom(order.order_type as string | null, currentStatus);
@@ -362,6 +381,7 @@ export default async function TrackOrderPage({
             <> · <span className="text-gray-600 dark:text-gray-300">{order.customer_name.split(" ")[0]}</span></>
           )}
         </p>
+        {!canSeePersonal && <OrderViewAccessForm orderNumber={order.order_number} />}
       </div>
 
       {/* Availability confirmation in progress (Sourced for You, authorized not yet captured) */}

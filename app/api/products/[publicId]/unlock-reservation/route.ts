@@ -22,11 +22,11 @@ export async function POST(
 
   const { data: product } = await supabaseAdmin
     .from("products")
-    .select("id, status, reserved_until")
+    .select("id, status, reserved_until, is_published")
     .eq("public_id", publicId)
     .single();
 
-  if (!product || product.status !== "reserved") {
+  if (!product || product.status !== "reserved" || (!product.is_published && process.env.NODE_ENV !== "development")) {
     return NextResponse.json({ error: "This piece is not currently reserved." }, { status: 400 });
   }
 

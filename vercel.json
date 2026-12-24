@@ -5,16 +5,20 @@
       "schedule": "0 9 * * *"
     },
     {
-      "path": "/api/cron/auto-archive-products",
-      "schedule": "0 2 * * *"
-    },
-    {
       "path": "/api/cron/authorization-reminders",
       "schedule": "0 16 * * *"
     },
     {
       "path": "/api/cron/cleanup-image-uploads",
       "schedule": "30 3 * * *"
+    },
+    {
+      "path": "/api/cron/customer-data-retention",
+      "schedule": "15 4 * * *"
+    },
+    {
+      "path": "/api/cron/engagement-aggregate",
+      "schedule": "45 4 * * *"
     }
   ]
 }

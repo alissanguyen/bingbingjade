@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { stripe, webhookSecret } from "@/lib/stripe";
+import { stripe, webhookSecret, stripeLiveMode } from "@/lib/stripe";
+import { rejectCrossModeEvent } from "@/lib/stripe-mode-guard";
+import { deploymentKind, isSharedDataTestDeployment, TEST_DEPLOYMENT_REFUSAL } from "@/lib/test-environment";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { decodeCheckoutItems, decodeDiscountMeta } from "@/lib/stripe-metadata";
 import type { MetaItem } from "@/lib/stripe-metadata";
@@ -18,13 +20,17 @@ import { CREDIT_VALIDITY_DAYS } from "@/lib/sourcing-classification";
 import { sendDepositConfirmationEmail } from "@/lib/sourcing-emails";
 import { MANUAL_CAPTURE_WINDOW_DAYS } from "@/lib/shipping";
 import { releaseStoreCreditReservation } from "@/lib/store-credit";
-import { handleServiceCheckoutCompleted } from "@/lib/service-requests";
+import { handleServiceCheckoutCompleted, reconcileServicePaymentIntent } from "@/lib/service-requests";
 import { releaseHoldsForSession } from "@/lib/checkout/holds";
 import { releaseOrderResources } from "@/lib/order-resources";
+import { createSourcingOrder } from "@/lib/sourcing-orders";
+import { onSourcingOrderCaptured } from "@/lib/sourcing-order-status";
+import { recordDepositAuthorization, reconcileDepositPaymentIntent } from "@/lib/sourcing-deposits";
 import { authorizationFacts } from "@/lib/stripe-authorization";
 import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-events";
 import type Stripe from "stripe";
 import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
+import { ACCOUNT_METADATA_KEY, recordPlacedByCustomer } from "@/lib/customer-platform/order-association";
 import { paymentIntentIdOf, syncStripeRefundsForPaymentIntent } from "@/lib/stripe-refund-sync";
 
 export const runtime = "nodejs";
@@ -45,16 +51,27 @@ function firstNonEmpty(...values: Array<string | null | undefined>): string | nu
   return null;
 }
 
-const isLive = process.env.NEXT_PUBLIC_CHECKOUT_MODE === "live";
+// Live mode comes from lib/stripe.ts (never live on a test deployment).
+const isLive = stripeLiveMode;
+// Unsigned "test" events are a local-development convenience only. Every
+// deployment (production AND Preview, which share the production database)
+// requires a valid Stripe signature.
+const unsignedTestEventsAllowed = !isLive && deploymentKind() === "local";
 
 export async function POST(req: NextRequest) {
+  // Preview shares the production database: no payment event is processed
+  // there (also refused in middleware). Test webhooks locally.
+  if (isSharedDataTestDeployment()) {
+    return NextResponse.json({ error: TEST_DEPLOYMENT_REFUSAL }, { status: 403 });
+  }
+
   const rawBody = await req.arrayBuffer();
   const bodyBuffer = Buffer.from(rawBody);
 
   let event: Stripe.Event;
 
   const signature = req.headers.get("stripe-signature");
-  if (isLive || (signature && webhookSecret)) {
+  if (!unsignedTestEventsAllowed || (signature && webhookSecret)) {
     // Production always, and test mode whenever Stripe (or the Stripe CLI)
     // signed the request: require a valid signature.
     const sig = signature;
@@ -100,6 +117,10 @@ export async function POST(req: NextRequest) {
       event = parsed as Stripe.Event;
     }
   }
+
+  // ── Mode guard: a test event never touches a real order (or vice versa) ────────
+  const crossMode = await rejectCrossModeEvent(event, isLive);
+  if (crossMode) return NextResponse.json({ error: crossMode }, { status: 400 });
 
   // ── Idempotent event processing ──────────────────────────────────────────────
   // Every handler below is itself idempotent (conditional updates / unique
@@ -203,6 +224,10 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
   // authorization window expiring: cancellation_reason = "automatic").
   if (event.type === "payment_intent.canceled") {
     const pi = event.data.object as Stripe.PaymentIntent;
+    // A held custom-sourcing deposit (no order): released on Stripe's side.
+    if (await reconcileDepositPaymentIntent(pi)) return NextResponse.json({ received: true });
+    // A held service request (polishing): flagged for the admin reminder.
+    if (await reconcileServicePaymentIntent(pi)) return NextResponse.json({ received: true });
     const { data: existingOrder } = await supabase
       .from("orders")
       .select("id, order_number, capture_status")
@@ -286,6 +311,8 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
   // the order is already marked captured.
   if (event.type === "payment_intent.succeeded") {
     const pi = event.data.object as Stripe.PaymentIntent;
+    // A held custom-sourcing deposit (no order): captured outside the admin route.
+    if (await reconcileDepositPaymentIntent(pi)) return NextResponse.json({ received: true });
     const { data: existingOrder } = await supabase
       .from("orders")
       .select("id, order_number, capture_status")
@@ -310,6 +337,9 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
 
       if (updated) {
         await createShipmentsForOrder(existingOrder.id, existingOrder.order_number ?? null);
+        await onSourcingOrderCaptured(existingOrder.id).catch((err) =>
+          console.error("[webhook] Sourcing request update failed (non-fatal):", err)
+        );
         await recordOrderPayment({
           orderId: existingOrder.id,
           orderNumber: existingOrder.order_number ?? null,
@@ -579,18 +609,23 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
     for (const li of lineItems.data) {
       // Always trim — Stripe description whitespace is inconsistent
       const name = (li.description ?? "").trim();
+      // Pre-coupon amount, as Stripe's line item records it. The one checkout
+      // coupon carries discount, sourcing credit, deposit AND store credit, and
+      // Stripe spreads it over every line; amount_total would shrink the fee,
+      // insurance and tax by credits recorded separately on the order. Same
+      // convention as the sales report (lib/sales-report/stripe-parse.ts).
+      const amount = li.amount_subtotal ?? li.amount_total ?? 0;
       // Check insurance BEFORE generic shipping (both start with "Shipping")
       if (name.startsWith("Shipping Insurance")) {
-        insuranceCents += li.amount_total ?? 0;
+        insuranceCents += amount;
       } else if (name.startsWith("Shipping") || name.startsWith("Priority Sourcing")) {
-        shippingCents += li.amount_total ?? 0;
+        shippingCents += amount;
       } else if (name.toLowerCase().includes("sales tax") || name === "Tax") {
         // Includes "Washington State Sales Tax" — previously missed by an
         // exact "Sales Tax" match (see lib/sales-report/stripe-parse.ts).
-        // Custom tax line items (not Stripe Tax) — amount_total is what was charged
-        taxLineCents += li.amount_total ?? 0;
+        taxLineCents += amount;
       } else if (name.startsWith("Transaction Fee") || name.startsWith("Installment Fee")) {
-        txFeeCents += li.amount_total ?? 0;
+        txFeeCents += amount;
       }
     }
 
@@ -741,6 +776,10 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
     // already handled the idempotent markItemsAsSold no-op.
     return NextResponse.json({ received: true });
   }
+
+  // Signed-in checkout: associate the order with the account that placed it
+  // (additive; non-fatal; never alters amounts, status or capture).
+  await recordPlacedByCustomer(result.orderId, session.metadata?.[ACCOUNT_METADATA_KEY]);
 
   if (authorizationPending) {
     await supabase
@@ -1026,7 +1065,7 @@ async function handleSourcingOfferCheckout(
   // Idempotency: check if offer already paid
   const { data: offer } = await supabase
     .from("sourcing_checkout_offers")
-    .select("id, status, sourcing_request_id, sourcing_attempt_id, sourcing_attempt_option_id, sourcing_credit_applied_cents, customer_email, title_snapshot")
+    .select("id, status, sourcing_request_id, sourcing_attempt_id, sourcing_attempt_option_id, sourcing_credit_applied_cents, customer_email, title_snapshot, price_cents")
     .eq("id", offerId)
     .maybeSingle();
 
@@ -1036,6 +1075,28 @@ async function handleSourcingOfferCheckout(
   }
   if (offer.status === "paid") {
     return NextResponse.json({ received: true }); // idempotent
+  }
+
+  // Authorization hold: record a held order; the sourcing records settle when
+  // the admin captures or releases it (lib/sourcing-orders.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    try {
+      const { orderNumber } = await createSourcingOrder({
+        kind: "offer",
+        session,
+        sourcingRequestId: offer.sourcing_request_id,
+        offerId: offer.id,
+        itemName: offer.title_snapshot,
+        itemPriceCents: offer.price_cents,
+        sourcingCreditAppliedCents: parseInt(session.metadata?.sourcing_credit_applied_cents ?? "0", 10) || 0,
+        fallbackEmail: offer.customer_email,
+      });
+      console.info("[webhook/offer] Offer", offerId, "authorized as order", orderNumber);
+    } catch (err) {
+      console.error("[webhook/offer] Failed to create held order for offer", offerId, err);
+      return NextResponse.json({ error: "Failed to record sourcing order." }, { status: 500 });
+    }
+    return NextResponse.json({ received: true });
   }
 
   const now = new Date().toISOString();
@@ -1116,6 +1177,25 @@ async function handleSourcingPrivateCheckout(
   if (!sourcingRequestId) {
     console.error("[webhook/sourcing-private] Missing sourcing_request_id", session.id);
     return NextResponse.json({ error: "Missing sourcing_request_id." }, { status: 400 });
+  }
+
+  // Authorization hold: record a held order (lib/sourcing-orders.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    try {
+      const { orderNumber } = await createSourcingOrder({
+        kind: "private_link",
+        session,
+        sourcingRequestId,
+        itemName: session.metadata?.item_name ?? "Custom sourced piece",
+        itemPriceCents: parseInt(session.metadata?.item_price_cents ?? "0", 10) || 0,
+        sourcingCreditAppliedCents: appliedCentsStr ? parseInt(appliedCentsStr, 10) || 0 : 0,
+      });
+      console.info("[webhook/sourcing-private] Request", sourcingRequestId, "authorized as order", orderNumber);
+    } catch (err) {
+      console.error("[webhook/sourcing-private] Failed to create held order for request", sourcingRequestId, err);
+      return NextResponse.json({ error: "Failed to record sourcing order." }, { status: 500 });
+    }
+    return NextResponse.json({ received: true });
   }
 
   // Idempotency: check existing ledger row for this session
@@ -1258,6 +1338,13 @@ async function handleSourcingDeposit(
 
   if (existing.payment_status === "paid") {
     // Already processed — idempotent no-op
+    return NextResponse.json({ received: true });
+  }
+
+  // Authorization hold: the deposit is captured (and the credit created) when
+  // an admin takes the request on (lib/sourcing-deposits.ts).
+  if (session.metadata?.capture_mode === "manual") {
+    await recordDepositAuthorization(session, sourcingRequestId);
     return NextResponse.json({ received: true });
   }
 

@@ -11,6 +11,8 @@ export const dynamic = "force-dynamic";
 
 const PAYMENT_STATUS_COLORS: Record<string, string> = {
   awaiting_payment: "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300",
+  authorized:       "bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300",
+  authorization_released: "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400",
   paid:             "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300",
   refunded:         "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400",
   expired:          "bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400",
@@ -21,6 +23,7 @@ const SOURCING_STATUS_COLORS: Record<string, string> = {
   options_sent:                "bg-violet-100 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300",
   in_progress:                 "bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300",
   accepted_pending_checkout:   "bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300",
+  purchase_authorized:         "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300",
   checkout_expired:            "bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400",
   fulfilled:                   "bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300",
   cancelled:                   "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400",
@@ -103,6 +106,7 @@ export default async function SourcingAdminPage({
         <div className="flex flex-wrap gap-2 mb-6 text-xs">
           <Link href="/sourcing-admin" className={`px-3 py-1.5 rounded-full border font-medium transition-colors ${!payment && !sourcing && !type ? "border-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300" : "border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-gray-300"}`}>All</Link>
           <Link href="/sourcing-admin?payment=awaiting_payment" className="px-3 py-1.5 rounded-full border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/20 font-medium transition-colors">Awaiting Payment</Link>
+          <Link href="/sourcing-admin?payment=authorized" className="px-3 py-1.5 rounded-full border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/20 font-medium transition-colors">Deposit on Hold</Link>
           <Link href="/sourcing-admin?payment=paid" className="px-3 py-1.5 rounded-full border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 font-medium transition-colors">Paid</Link>
           <Link href="/sourcing-admin?sourcing=queued" className="px-3 py-1.5 rounded-full border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/20 font-medium transition-colors">Queued</Link>
           <Link href="/sourcing-admin?sourcing=options_sent" className="px-3 py-1.5 rounded-full border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/20 font-medium transition-colors">Options Sent</Link>

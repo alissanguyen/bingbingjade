@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { getSessionUser, isAdmin, isCatalogContributor } from "@/lib/approved-auth";
 
 // GET /api/admin/customers — list all customers with their order numbers
 export async function GET(req: NextRequest) {
-  if (!(await getSessionUser())) {
+  const session = await getSessionUser();
+  if (!session || isCatalogContributor(session)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -50,7 +51,14 @@ export async function GET(req: NextRequest) {
     ordersByCustomer[o.customer_id].push({ id: o.id, order_number: o.order_number });
   }
 
-  const customers = rows.map((c) => ({ ...c, orders: ordersByCustomer[c.id] ?? [] }));
+  // Test Account badge (migration_153). A separate query so the list still
+  // loads if the column is missing; errors simply show no badge.
+  const { data: testRows } = customerIds.length
+    ? await supabaseAdmin.from("customers").select("id").in("id", customerIds).eq("is_test_account", true)
+    : { data: [] };
+  const testIds = new Set((testRows ?? []).map((r) => r.id as string));
+
+  const customers = rows.map((c) => ({ ...c, is_test_account: testIds.has(c.id), orders: ordersByCustomer[c.id] ?? [] }));
 
   return NextResponse.json({ customers });
 }

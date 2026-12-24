@@ -12,6 +12,7 @@ interface CustomerOrder {
 interface Customer {
   id: string;
   customer_name: string;
+  is_test_account?: boolean;
   customer_email: string;
   customer_phone: string | null;
   number_of_orders: number;
@@ -229,7 +230,12 @@ export function CustomersAdminClient() {
                       <tr key={c.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
                         {/* Customer */}
                         <td className="px-4 py-3">
-                          <p className="font-medium text-gray-900 dark:text-gray-100">{c.customer_name || <span className="text-gray-400 italic">No name</span>}</p>
+                          <p className="font-medium text-gray-900 dark:text-gray-100">
+                            {c.customer_name || <span className="text-gray-400 italic">No name</span>}
+                            {c.is_test_account && (
+                              <span className="ml-2 inline-block rounded bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wide text-amber-900">Test account</span>
+                            )}
+                          </p>
                           <p className="text-xs text-gray-400 mt-0.5">{c.customer_email}</p>
                           {c.customer_phone && (
                             <p className="text-xs text-gray-400">{c.customer_phone}</p>

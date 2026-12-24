@@ -20,7 +20,9 @@ function SortSelectSync({ onSync }: { onSync: (sort: string) => void }) {
   return null;
 }
 
-export function SortSelect({ initialSort = "" }: { initialSort?: string }) {
+export function SortSelect({ initialSort = "", popularAvailable = false }: { initialSort?: string; popularAvailable?: boolean }) {
+  // "Most Popular" only appears when genuine engagement data backs it.
+  const options = popularAvailable ? [...SORT_OPTIONS, { value: "popular", label: "Most Popular" }] : SORT_OPTIONS;
   const router = useRouter();
   const pathname = usePathname();
   const [current, setCurrent] = useState(initialSort);
@@ -50,7 +52,7 @@ export function SortSelect({ initialSort = "" }: { initialSort?: string }) {
           onChange={onChange}
           className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-sm text-gray-700 dark:text-gray-300 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
         >
-          {SORT_OPTIONS.map((o) => (
+          {options.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>

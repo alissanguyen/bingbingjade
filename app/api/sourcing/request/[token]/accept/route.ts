@@ -25,6 +25,12 @@ export async function POST(
   if (sourcingReq.payment_status !== "paid") {
     return NextResponse.json({ error: "Deposit not paid." }, { status: 400 });
   }
+  if (sourcingReq.sourcing_status === "purchase_authorized") {
+    return NextResponse.json(
+      { error: "Your payment for the selected piece is being confirmed with our vendor. Please contact us if you'd like to change it." },
+      { status: 409 }
+    );
+  }
   if (["fulfilled", "cancelled", "closed"].includes(sourcingReq.sourcing_status)) {
     return NextResponse.json({ error: "Request is no longer active." }, { status: 400 });
   }

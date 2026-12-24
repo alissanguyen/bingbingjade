@@ -10,7 +10,7 @@ type Status = "idle" | "sending" | "success" | "error";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-interface ProductOption {
+export interface ContactProduct {
   id: string;        // internal UUID — used only for React keys, never sent to EmailJS
   name: string;
   category: string;
@@ -32,7 +32,7 @@ function fmtPrice(price: number): string {
   return requiresInquiry(price) ? obfuscatedPrice(price) : `$${price.toFixed(2)}`;
 }
 
-function formatPrice(p: ProductOption): string {
+function formatPrice(p: ContactProduct): string {
   if (p.status === "on_sale" && p.sale_price_usd != null) {
     const sale = fmtPrice(p.sale_price_usd);
     const original = p.price_display_usd != null ? ` (was ${fmtPrice(p.price_display_usd)})` : "";
@@ -50,7 +50,7 @@ function formatStatusLabel(s: string): string {
 
 /** Builds the canonical public product URL.
  *  Uses slug when present (new products), falls back to public_id only (legacy). */
-function buildProductUrl(p: ProductOption): string {
+function buildProductUrl(p: ContactProduct): string {
   const path = p.slug
     ? `/products/${p.slug}-${p.public_id}`
     : `/products/${p.public_id}`;
@@ -64,12 +64,12 @@ function buildProductUrl(p: ProductOption): string {
  * The contact page resolves signed URLs server-side before passing products here.
  * If that upstream resolution is skipped, email image cards will be broken.
  */
-function getFirstImageUrl(p: ProductOption): string {
+function getFirstImageUrl(p: ContactProduct): string {
   return p.images?.[0] ?? "";
 }
 
 /** Maps an array of products to a comma-separated string. Falls back to `fallback` if empty. */
-function joinField(products: ProductOption[], fn: (p: ProductOption) => string, fallback = "N/A"): string {
+function joinField(products: ContactProduct[], fn: (p: ContactProduct) => string, fallback = "N/A"): string {
   if (products.length === 0) return fallback;
   return products.map(fn).join(", ");
 }
@@ -108,7 +108,7 @@ interface EmailParams extends Record<string, unknown> {
 
 function buildEmailParams(
   fields: { from_name: string; from_email: string; message: string },
-  selectedProducts: ProductOption[],
+  selectedProducts: ContactProduct[],
 ): EmailParams {
   const hasProducts = selectedProducts.length > 0;
   const primary = hasProducts ? selectedProducts[0] : null;
@@ -150,7 +150,7 @@ function statusBadge(s: string) {
   return null;
 }
 
-function ProductCard({ p, onRemove }: { p: ProductOption; onRemove: () => void }) {
+function ProductCard({ p, onRemove }: { p: ContactProduct; onRemove: () => void }) {
   return (
     <div className="rounded-xl border border-emerald-100 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 overflow-hidden">
       <div className="flex items-stretch">
@@ -202,44 +202,52 @@ function ProductCard({ p, onRemove }: { p: ProductOption; onRemove: () => void }
 
 // ─── ContactForm ──────────────────────────────────────────────────────────────
 
-export function ContactForm({
-  products = [],
-  preselectedProductId,
-}: {
-  products?: ProductOption[];
-  preselectedProductId?: string;
-}) {
+interface SearchResult {
+  id: string; name: string; category: string; status: string; publicId: string; slugPrefix: string;
+  listPrice: number | null; salePrice: number | null; fullImage: string | null;
+}
+
+export function ContactForm({ preselected = null }: { preselected?: ContactProduct | null }) {
   const [status, setStatus] = useState<Status>("idle");
   const [fields, setFields] = useState({ from_name: "", from_email: "", message: "" });
-
-  // Use public_id as the selection key — never exposes internal UUIDs
-  const preselected = preselectedProductId
-    ? products.find((p) => p.public_id === preselectedProductId)
-    : null;
-  const [selectedPublicIds, setSelectedPublicIds] = useState<string[]>(
-    preselected ? [preselected.public_id] : [],
-  );
+  const [selectedProducts, setSelectedProducts] = useState<ContactProduct[]>(preselected ? [preselected] : []);
   const [query, setQuery] = useState("");
+  // The query each result list belongs to, so a slow old answer is never shown for a new query.
+  const [found, setFound] = useState<{ query: string; products: ContactProduct[] }>({ query: "", products: [] });
   const [open, setOpen] = useState(false);
   const comboRef = useRef<HTMLDivElement>(null);
 
-  const selectedProducts = selectedPublicIds
-    .map((pid) => products.find((p) => p.public_id === pid))
-    .filter(Boolean) as ProductOption[];
+  const term = query.trim();
+  useEffect(() => {
+    if (term.length < 2) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(term)}`, { signal: ctrl.signal });
+        const { results } = (await res.json()) as { results: SearchResult[] };
+        setFound({
+          query: term,
+          products: results.map((r) => ({
+            id: r.id, name: r.name, category: r.category, status: r.status, public_id: r.publicId, slug: r.slugPrefix,
+            price_display_usd: r.listPrice, sale_price_usd: r.salePrice, images: r.fullImage ? [r.fullImage] : [],
+          })),
+        });
+      } catch { /* aborted or offline — the form still works without a product */ }
+    }, 250);
+    return () => { clearTimeout(timer); ctrl.abort(); };
+  }, [term]);
 
-  const filtered = (query.trim()
-    ? products.filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
-    : products
-  ).filter((p) => !selectedPublicIds.includes(p.public_id));
+  const searched = term.length >= 2 && found.query === term;
+  const filtered = searched ? found.products.filter((p) => !selectedProducts.some((s) => s.public_id === p.public_id)) : [];
 
-  function addProduct(p: ProductOption) {
-    setSelectedPublicIds((ids) => [...ids, p.public_id]);
+  function addProduct(p: ContactProduct) {
+    setSelectedProducts((list) => [...list, p]);
     setQuery("");
     setOpen(false);
   }
 
   function removeProduct(publicId: string) {
-    setSelectedPublicIds((ids) => ids.filter((id) => id !== publicId));
+    setSelectedProducts((list) => list.filter((p) => p.public_id !== publicId));
   }
 
   useEffect(() => {
@@ -278,7 +286,7 @@ export function ContactForm({
       // selection — the customer may want to follow up about the same piece.
       // Otherwise clear the selection entirely for a clean slate.
       setFields({ from_name: "", from_email: "", message: "" });
-      setSelectedPublicIds(preselected ? [preselected.public_id] : []);
+      setSelectedProducts(preselected ? [preselected] : []);
       setQuery("");
     } catch (err) {
       console.error("EmailJS error:", err);
@@ -292,7 +300,6 @@ export function ContactForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       {/* Product search combobox */}
-      {products.length > 0 && (
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
             Inquiring about <span className="text-gray-400 font-normal">(optional)</span>
@@ -340,9 +347,9 @@ export function ContactForm({
               </ul>
             )}
 
-            {open && query.trim() && filtered.length === 0 && (
+            {open && term && filtered.length === 0 && (
               <div className="absolute z-50 mt-1 w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg px-4 py-3 text-sm text-gray-400 dark:text-gray-500">
-                No products found.
+                {term.length < 2 ? "Keep typing to search…" : searched ? "No products found." : "Searching…"}
               </div>
             )}
           </div>
@@ -355,7 +362,6 @@ export function ContactForm({
             </div>
           )}
         </div>
-      )}
 
       <div>
         <label htmlFor="from_name" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Name</label>

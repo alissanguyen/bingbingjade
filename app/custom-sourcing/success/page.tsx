@@ -26,14 +26,14 @@ export default async function SourcingSuccessPage({
 
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-400 mb-2">
-            Deposit Received
+            Deposit Authorized
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-gray-100">
-            {isBot ? "Request received." : "Your sourcing request is confirmed!"}
+            {isBot ? "Request received." : "We've received your sourcing request!"}
           </h1>
           {!isBot && (
             <p className="mt-3 text-sm text-gray-500 dark:text-gray-400 leading-relaxed">
-              Thank you for your deposit. We&apos;ll review your preferences and begin sourcing candidates. Expect to hear from us within <strong>3–5 business days</strong>.
+              Thank you! Your card has been authorized for the deposit but <strong>not yet charged</strong>. We&apos;ll review your request and charge the deposit when we begin sourcing; if we can&apos;t take it on, the hold is released. Expect to hear from us within <strong>3–5 business days</strong>.
             </p>
           )}
         </div>

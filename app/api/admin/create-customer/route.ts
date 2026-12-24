@@ -4,7 +4,7 @@
  * Manually create or update a customer record (for WhatsApp/cash/custom orders
  * where the customer isn't going through Stripe Checkout).
  *
- * Auth: requires admin_session cookie (same pattern as /api/upload-image).
+ * Auth: requires an admin staff session (lib/staff-session.ts) (same pattern as /api/upload-image).
  *
  * Body (JSON):
  *   customer_name   string  required
@@ -17,10 +17,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { upsertCustomer } from "@/lib/orders";
-import { getSessionUser } from "@/lib/approved-auth";
+import { getSessionUser, isCatalogContributor } from "@/lib/approved-auth";
 
 export async function POST(req: NextRequest) {
-  if (!(await getSessionUser())) {
+  const session = await getSessionUser();
+  if (!session || isCatalogContributor(session)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

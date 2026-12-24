@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { requireAdminSession } from "@/lib/approved-auth";
+import { creditHistory, customerReferrals } from "@/lib/referral-admin";
 
-async function isAdmin(): Promise<boolean> {
-  const cookieStore = await cookies();
-  const session = cookieStore.get("admin_session")?.value;
-  return !!session && session === process.env.ADMIN_PASSWORD;
-}
+const isAdmin = requireAdminSession;
 
 const VALID_STATUSES = ["good_standing", "frequent_client", "high_risk"];
 
@@ -66,6 +63,17 @@ export async function GET(
     rewarded: referralList.filter((r) => r.status === "rewarded").length,
   };
 
+  // Who they referred (and on which order), who referred them, and the
+  // history behind their balance. A failure here leaves the rest of the page.
+  const rewards = await Promise.all([
+    customerReferrals(id, [data.customer_email, ...(emails ?? []).map((e) => e.email)], (orders ?? []).map((o) => o.id)),
+    creditHistory(id),
+  ]).then(([refs, history]) => ({ referrals_made: refs.made, referred_by: refs.referredBy, credit_history: history }))
+    .catch((e) => {
+      console.error("[admin/customers] referral details:", e instanceof Error ? e.message : e);
+      return { referrals_made: null, referred_by: null, credit_history: null };
+    });
+
   return NextResponse.json({
     customer: {
       ...data,
@@ -74,6 +82,7 @@ export async function GET(
       customer_phones: phones ?? [],
       customer_addresses: addresses ?? [],
       referral_stats: referralStats,
+      ...rewards,
     },
   });
 }
@@ -121,7 +130,24 @@ export async function PATCH(
   }
   if (body.notes !== undefined) updates.notes = body.notes?.trim() || null;
   if (body.customer_name !== undefined) updates.customer_name = body.customer_name.trim();
-  if (body.customer_email !== undefined) updates.customer_email = body.customer_email.trim().toLowerCase();
+  if (body.customer_email !== undefined) {
+    const nextEmail = body.customer_email.trim().toLowerCase();
+    // An activated customer account signs in with this email; editing it here
+    // would silently desync it from the sign-in identity. Those changes go
+    // through Customer Accounts → email change (audited, sessions revoked).
+    const { data: current } = await supabaseAdmin
+      .from("customers")
+      .select("customer_email, auth_user_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (current?.auth_user_id && current.customer_email.trim().toLowerCase() !== nextEmail) {
+      return NextResponse.json(
+        { error: "This customer has an activated account. Change their email from Customer Accounts so their sign-in stays in sync." },
+        { status: 409 },
+      );
+    }
+    updates.customer_email = nextEmail;
+  }
   if (body.customer_phone !== undefined) updates.customer_phone = body.customer_phone?.trim() || null;
 
   const { data, error } = await supabaseAdmin

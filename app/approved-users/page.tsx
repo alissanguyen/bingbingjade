@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AdminBar } from "@/app/components/AdminBar";
+import { StaffSessionsPanel } from "./StaffSessionsPanel";
 
 type EmployeeProfile = {
   display_name: string;
@@ -201,6 +202,7 @@ export default function ApprovedUsersPage() {
     <>
       <AdminBar />
       <div className="mx-auto max-w-3xl px-6 py-12">
+        <StaffSessionsPanel />
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">Approved Users &amp; Employees</h1>

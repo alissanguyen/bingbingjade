@@ -8,6 +8,8 @@ import { insertOptionsWithBase, loadSavedOptionBases, saveProductPricingColumns 
 import { optionBaseColumns, parseExplicitBase, resolveBasePrices, savedBasePricesFrom } from "@/lib/pricing/base-price";
 import type { PricingBuffers } from "@/lib/pricing/engine";
 import { toStoragePath } from "@/lib/storage";
+import { fulfillmentColumns } from "@/lib/listings/types";
+import { publishErrorMessage } from "@/lib/listings/visibility";
 import { getSessionUser, isAdmin, isApproved } from "@/lib/approved-auth";
 import type { ProductCategory } from "@/types/product";
 import {
@@ -27,6 +29,7 @@ interface OptionInput {
 }
 
 export async function deleteProduct(id: string): Promise<{ error?: string; success?: boolean }> {
+  if (!isAdmin(await getSessionUser())) return { error: "Unauthorized" };
   const { error } = await supabaseAdmin.from("products").delete().eq("id", id);
   if (error) return { error: error.message };
   return { success: true };
@@ -274,7 +277,7 @@ export async function updateProduct(
       is_featured: formData.get("is_featured") === "true",
       // Admin: respect the published toggle. Non-admin path is handled above and never reaches here.
       is_published: adminUser ? formData.get("is_published") === "true" : false,
-      quick_ship: formData.get("quick_ship") === "true",
+      ...fulfillmentColumns(formData.get("quick_ship") === "true"),
       is_clearance: formData.get("is_clearance") === "true",
       status: productStatus,
       images: imageUrls,
@@ -283,7 +286,7 @@ export async function updateProduct(
     })
     .eq("id", id);
 
-  if (error) return { error: error.message };
+  if (error) return { error: publishErrorMessage(error.message) };
   await finalizeUploads();
 
   // Pricing version follows the saved price: reclassified only when the price

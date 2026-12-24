@@ -1,0 +1,172 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef } from "react";
+import { ProductCardImage } from "@/app/products/ProductCardImage";
+import { ProductCardLink } from "@/app/products/ProductCardLink";
+import { getCategoryLabel } from "@/app/products/categories";
+import { SaveButton } from "@/app/components/saved/SaveButton";
+import { COLOR_SWATCHES } from "@/lib/catalog/taxonomy";
+import { formatUsd } from "@/lib/catalog/effective-price";
+import type { PublicCard } from "@/lib/catalog/public-cards";
+import { CardBadges, ImageBadge, discountPercent, priceBadgeLabel } from "@/app/components/badges/ProductBadge";
+import { trackEngagement } from "@/lib/engagement/client";
+import type { RecommendationSection } from "@/lib/engagement/events";
+
+export type CarouselCard = PublicCard & { reasons?: string[] };
+
+const ORIGIN_TEXT: Record<string, string> = {
+  Myanmar: "text-emerald-600 dark:text-emerald-400",
+  Guatemala: "text-blue-600 dark:text-blue-400",
+};
+
+function ArrowBtn({ dir, onClick }: { dir: "left" | "right"; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={dir === "left" ? "Previous" : "Next"}
+      className="hidden sm:flex w-9 h-9 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 items-center justify-center text-gray-600 dark:text-gray-300 hover:border-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors shadow-sm shrink-0"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {dir === "left" ? <polyline points="15 18 9 12 15 6" /> : <polyline points="9 18 15 12 9 6" />}
+      </svg>
+    </button>
+  );
+}
+
+function priceLabel(c: PublicCard): string {
+  return c.price != null ? formatUsd(c.price) : "Inquire for Pricing";
+}
+
+/**
+ * Horizontal product row (same card design as the original "You Might Also
+ * Like" carousel). Reports one recommendation_view per section when it scrolls
+ * into view and a recommendation_click per card click — both deduplicated
+ * server-side and only when engagement tracking is on.
+ */
+export function ProductCarousel({
+  title,
+  subtitle,
+  href,
+  hrefLabel = "View all",
+  cards,
+  section,
+  bordered = true,
+}: {
+  title: string;
+  subtitle?: string;
+  href?: string;
+  hrefLabel?: string;
+  cards: CarouselCard[];
+  section?: RecommendationSection;
+  bordered?: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
+  const reported = useRef(false);
+
+  useEffect(() => {
+    if (!section || !rootRef.current || cards.length === 0) return;
+    const el = rootRef.current;
+    const io = new IntersectionObserver((entries) => {
+      if (reported.current || !entries.some((e) => e.isIntersecting)) return;
+      reported.current = true;
+      for (const c of cards.slice(0, 4)) trackEngagement({ type: "recommendation_view", product_id: c.id, metadata: { section } });
+      io.disconnect();
+    }, { threshold: 0.4 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [section, cards]);
+
+  if (cards.length === 0) return null;
+
+  function scroll(dir: "left" | "right") {
+    const el = scrollRef.current;
+    if (!el) return;
+    const cardW = el.firstElementChild ? (el.firstElementChild as HTMLElement).offsetWidth + 16 : 280;
+    el.scrollBy({ left: dir === "left" ? -cardW : cardW, behavior: "smooth" });
+  }
+
+  return (
+    <section ref={rootRef} aria-label={title} className={bordered ? "mt-16 pt-10 border-t border-gray-100 dark:border-gray-800" : "mt-10"}>
+      <div className="flex items-end justify-between gap-4 mb-6">
+        <div className="min-w-0">
+          <h2 className="text-xs font-semibold uppercase tracking-[0.2em] text-gray-400 dark:text-gray-500">{title}</h2>
+          {subtitle && <p className="mt-1.5 text-xs sm:text-sm text-gray-500 dark:text-gray-400">{subtitle}</p>}
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          {href && (
+            <Link href={href} className="text-xs sm:text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-2">
+              {hrefLabel}
+            </Link>
+          )}
+          <ArrowBtn dir="left" onClick={() => scroll("left")} />
+          <ArrowBtn dir="right" onClick={() => scroll("right")} />
+        </div>
+      </div>
+
+      <div
+        ref={scrollRef}
+        className="flex gap-4 overflow-x-auto scroll-smooth pb-2"
+        style={{ scrollSnapType: "x mandatory", WebkitOverflowScrolling: "touch", scrollbarWidth: "none", msOverflowStyle: "none" }}
+      >
+        {cards.map((p) => {
+          const isOnSale = p.onSale && p.availability === "available";
+          const sizeText = p.size ? `${p.size}mm` : "";
+          return (
+            <div key={p.id} className="relative shrink-0 w-[46vw] sm:w-[calc(33.33%-11px)]" style={{ scrollSnapAlign: "start" }}
+              onClickCapture={() => section && trackEngagement({ type: "recommendation_click", product_id: p.id, metadata: { section } })}>
+              <ProductCardLink
+                href={p.href}
+                className="group rounded-2xl overflow-hidden transition-all duration-500 block bg-white dark:bg-gray-900 shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.3)] hover:shadow-[0_16px_48px_rgba(0,0,0,0.13)] dark:hover:shadow-[0_16px_48px_rgba(0,0,0,0.5)] hover:-translate-y-1"
+              >
+                <ProductCardImage images={p.images} name={p.name}>
+                  {(isOnSale || p.isClearance) && (
+                    <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10">
+                      <ImageBadge tone="price">{priceBadgeLabel(isOnSale ? "Sale" : "Clearance", discountPercent(p.compareAt, p.price))}</ImageBadge>
+                    </div>
+                  )}
+                </ProductCardImage>
+
+                <CardBadges shipNow={p.quickShip} className="px-2.5 pt-2.5 sm:px-4 sm:pt-4" />
+                <div className="p-2.5 sm:p-4 [.ProductCard_Badges~&]:pt-2 sm:[.ProductCard_Badges~&]:pt-3">
+                  <div className="flex items-center gap-2 mb-1 sm:mb-2">
+                    <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">{getCategoryLabel(p.category)}</span>
+                    {p.textures.length > 0 && <span className="hidden sm:inline text-xs text-gray-400 dark:text-gray-500">· {p.textures.join(" · ")}</span>}
+                  </div>
+                  <h3 className="text-[11px] sm:text-base font-semibold text-gray-900 dark:text-gray-100 leading-snug">{p.name}</h3>
+                  {p.colors.length > 0 && (
+                    <div className="mt-1 sm:mt-2.5 flex flex-wrap gap-x-2 gap-y-1">
+                      {p.colors.map((c) => (
+                        <span key={c} className="inline-flex items-center gap-1 sm:gap-1.5 text-[8px] sm:text-xs text-gray-500 dark:text-gray-400">
+                          <span className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 ${COLOR_SWATCHES[c] ?? "bg-gray-300"}`} />
+                          {c.charAt(0).toUpperCase() + c.slice(1)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-2 pt-2 sm:mt-3 sm:pt-3 border-t border-gray-100 dark:border-gray-800 flex items-center justify-between gap-2">
+                    <span className="flex items-baseline gap-1.5">
+                      <span className={`text-xs sm:text-base font-medium ${isOnSale || p.isClearance ? "text-amber-600 dark:text-amber-400" : "text-gray-800 dark:text-gray-200"}`}>{priceLabel(p)}</span>
+                      {p.compareAt != null && <span className="hidden sm:inline text-xs text-gray-400 line-through">{formatUsd(p.compareAt)}</span>}
+                    </span>
+                    <span className="hidden sm:inline text-xs text-gray-400 dark:text-gray-500 text-right">
+                      {sizeText}
+                      {sizeText && p.origin ? " · " : ""}
+                      {p.origin && <span className={ORIGIN_TEXT[p.origin] ?? ""}>{p.origin}</span>}
+                    </span>
+                  </div>
+                  {p.reasons && p.reasons.length > 0 && (
+                    <p className="mt-2 text-[10px] sm:text-xs text-emerald-700/90 dark:text-emerald-400/90 leading-snug">{p.reasons.join(" · ")}</p>
+                  )}
+                </div>
+              </ProductCardLink>
+              <SaveButton productId={p.id} productName={p.name} />
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

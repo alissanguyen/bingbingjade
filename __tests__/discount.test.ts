@@ -50,7 +50,8 @@ import {
  * - Terminal methods resolve to { data: null, error: null } by default
  */
 function resetMocks() {
-  vi.clearAllMocks();
+  // resetAllMocks (not clearAllMocks) so queued *Once values never leak between tests.
+  vi.resetAllMocks();
 
   // All chain methods return mockChain so callers can keep chaining
   mockChain.from.mockReturnValue(mockChain);
@@ -144,115 +145,27 @@ describe("generateReferralCode", () => {
 //   2. validateWelcomeDiscount     → maybySingle (email_subscribers table)
 //   3. validateWelcomeDiscount     → maybySingle (customers table, paid_order_count check)
 
-describe("validateDiscount — welcome discount", () => {
+describe("validateDiscount — email-only welcome discount (disabled 2026-12-15)", () => {
   beforeEach(resetMocks);
 
-  it("grants $10 when subtotal is $149 and no prior orders", async () => {
-    mockChain.maybeSingle
-      .mockResolvedValueOnce({ data: null, error: null })         // (1) no store credit
-      .mockResolvedValueOnce({                                     // (2) subscribed, not redeemed
-        data: { id: "sub-1", welcome_discount_redeemed_at: null },
-        error: null,
-      });
-    // (3) customer check uses default → null (no customer record) → pass
-
-    const result = await validateDiscount({
-      customerEmail: "buyer@test.com",
-      subtotalCents: 14900,
+  // Security remediation: a benefit is never granted just because an email was
+  // typed at checkout. Every current subscriber has a welcome CODE (tested in
+  // the subscriber-coupon suite); the codeless path is off.
+  it("does not auto-apply a welcome discount from the email alone", async () => {
+    mockChain.maybeSingle.mockResolvedValue({
+      data: { id: "sub-1", welcome_discount_redeemed_at: null, welcome_coupon_code: null },
+      error: null,
     });
-
-    expect(result.valid).toBe(true);
-    if (result.valid) {
-      expect(result.source).toBe("welcome");
-      expect(result.discountAmountCents).toBe(1000);
-      expect(result.displayMessage).toContain("$10");
-    }
-  });
-
-  it("grants $20 when subtotal is $150 and no prior orders", async () => {
-    mockChain.maybeSingle
-      .mockResolvedValueOnce({ data: null, error: null })
-      .mockResolvedValueOnce({
-        data: { id: "sub-1", welcome_discount_redeemed_at: null },
-        error: null,
-      });
-
-    const result = await validateDiscount({
-      customerEmail: "buyer@test.com",
-      subtotalCents: 15000,
-    });
-
-    expect(result.valid).toBe(true);
-    if (result.valid) {
-      expect(result.discountAmountCents).toBe(2000);
-      expect(result.displayMessage).toContain("$20");
-    }
-  });
-
-  it("blocks if welcome discount already redeemed on subscriber record", async () => {
-    mockChain.maybeSingle
-      .mockResolvedValueOnce({ data: null, error: null })  // (1) no store credit
-      .mockResolvedValueOnce({                              // (2) already redeemed
-        data: { id: "sub-1", welcome_discount_redeemed_at: "2025-01-01T00:00:00Z" },
-        error: null,
-      });
-
-    const result = await validateDiscount({
-      customerEmail: "buyer@test.com",
-      subtotalCents: 14900,
-    });
-
+    const result = await validateDiscount({ customerEmail: "new@test.com", subtotalCents: 14900 });
     expect(result.valid).toBe(false);
-    if (!result.valid) {
-      expect(result.error).toContain("already been used");
-    }
+    if (!result.valid) expect(result.error).toBe("A discount code is required.");
   });
 
-  it("blocks returning customers (paid_order_count > 0)", async () => {
-    mockChain.maybeSingle
-      .mockResolvedValueOnce({ data: null, error: null })  // (1) no store credit
-      .mockResolvedValueOnce({                              // (2) subscribed, not redeemed
-        data: { id: "sub-1", welcome_discount_redeemed_at: null },
-        error: null,
-      })
-      .mockResolvedValueOnce({                              // (3) customer has paid orders
-        data: { id: "cust-1", paid_order_count: 2, welcome_discount_redeemed_at: null },
-        error: null,
-      });
-
-    const result = await validateDiscount({
-      customerEmail: "buyer@test.com",
-      subtotalCents: 14900,
-    });
-
-    expect(result.valid).toBe(false);
-    if (!result.valid) {
-      expect(result.error).toContain("first-time customers");
-    }
-  });
-
-  it("returns invalid for non-subscribers (no explicit code)", async () => {
-    // Both credit and subscriber checks return null (defaults)
-    const result = await validateDiscount({
-      customerEmail: "nobody@test.com",
-      subtotalCents: 14900,
-    });
-
-    expect(result.valid).toBe(false);
+  it("does not look up the email at all when no code is given", async () => {
+    await validateDiscount({ customerEmail: "anyone@test.com", subtotalCents: 20000 });
+    expect(mockChain.from).not.toHaveBeenCalled();
   });
 });
-
-// ── validateDiscount — referral flow ──────────────────────────────────────────
-//
-// When a code is provided, the call order in validateReferralDiscount is:
-//   1. maybySingle (customers by referral_code)
-//   2. maybySingle (customers by referred email — paid_order_count)
-//   3. maybySingle (referrals table — existing referral check)
-//
-// NOTE: validateDiscount always falls through to validateCampaignDiscount if
-// validateReferralDiscount returns invalid. Campaign uses its own maybySingle
-// call, which resolves to null by default → "Invalid discount code."
-// Tests for referral blocking therefore only assert result.valid === false.
 
 describe("validateDiscount — referral discount", () => {
   beforeEach(resetMocks);
@@ -263,6 +176,7 @@ describe("validateDiscount — referral discount", () => {
         data: { id: "referrer-1", customer_email: "referrer@test.com", referral_code: "ABCD1234" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({ data: null, error: null })  // (2) referred: new customer
       .mockResolvedValueOnce({ data: null, error: null }); // (3) no existing referral
 
@@ -284,7 +198,7 @@ describe("validateDiscount — referral discount", () => {
     mockChain.maybeSingle.mockResolvedValueOnce({  // (1) referrer = same email as buyer
       data: { id: "cust-1", customer_email: "user@test.com", referral_code: "SELFREF1" },
       error: null,
-    });
+    }).mockResolvedValueOnce({ data: { customer_email: "user@test.com" }, error: null });
     // Falls through to campaign lookup → default null → "Invalid discount code."
 
     const result = await validateDiscount({
@@ -296,12 +210,28 @@ describe("validateDiscount — referral discount", () => {
     expect(result.valid).toBe(false);
   });
 
+  it("blocks the owner's code when they are signed in, even with another email typed", async () => {
+    mockChain.maybeSingle.mockResolvedValueOnce({
+      data: { id: "cust-1", customer_email: "user@test.com", referral_code: "SELFREF2" }, error: null,
+    });
+
+    const result = await validateDiscount({
+      customerEmail: "someone-else@test.com",
+      discountCode: "SELFREF2",
+      subtotalCents: 14900,
+      verifiedCustomerId: "cust-1",
+    });
+
+    expect(result).toMatchObject({ valid: false });
+  });
+
   it("blocks referral for returning customers (result is invalid)", async () => {
     mockChain.maybeSingle
       .mockResolvedValueOnce({  // (1) referrer found
         data: { id: "ref-1", customer_email: "referrer@test.com", referral_code: "REFCODE1" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({  // (2) referred customer has paid orders → blocked
         data: { id: "existing-cust", paid_order_count: 3 },
         error: null,
@@ -322,6 +252,7 @@ describe("validateDiscount — referral discount", () => {
         data: { id: "ref-1", customer_email: "referrer@test.com", referral_code: "DUPREF12" },
         error: null,
       })
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }) // owner's own email (self-referral check)
       .mockResolvedValueOnce({ data: null, error: null })  // (2) new customer
       .mockResolvedValueOnce({                              // (3) existing active referral found
         data: { id: "existing-referral", status: "pending" },
@@ -380,8 +311,8 @@ describe("validateDiscount — no stacking (single discount per checkout)", () =
     }
   });
 
-  it("auto-applies store credit (not welcome) when no code and credit balance exists", async () => {
-    mockChain.maybeSingle.mockResolvedValueOnce({  // customer has credit
+  it("never auto-applies legacy store credit from a typed email (remediation 2026-12-15)", async () => {
+    mockChain.maybeSingle.mockResolvedValue({  // customer has credit
       data: { id: "cust-1", store_credit_balance: 15.0 },
       error: null,
     });
@@ -391,11 +322,8 @@ describe("validateDiscount — no stacking (single discount per checkout)", () =
       subtotalCents: 20000,
     });
 
-    expect(result.valid).toBe(true);
-    if (result.valid) {
-      expect(result.source).toBe("store_credit");
-      expect(result.discountAmountCents).toBe(1500); // $15 in cents
-    }
+    expect(result.valid).toBe(false);
+    expect(mockChain.from).not.toHaveBeenCalledWith("customers");
   });
 });
 
@@ -483,8 +411,24 @@ describe("commitDiscount", () => {
       referralCode: "ABCD1234",
     });
 
-    expect(mockChain.insert).toHaveBeenCalled();
+    expect(mockChain.insert).toHaveBeenCalledWith(expect.objectContaining({ status: "pending" }));
     expect(result.referralId).toBe("referral-1");
+  });
+
+  it("records a self-referral as cancelled so it can never be paid", async () => {
+    mockChain.single.mockResolvedValueOnce({ data: { id: "referral-2" }, error: null });
+
+    await commitDiscount({
+      source: "referral",
+      customerEmail: "sandy@test.com",
+      customerId: "sandy",
+      orderId: "order-456",
+      discountAmountCents: 2000,
+      referrerCustomerId: "sandy",
+      referralCode: "FGVAYW38",
+    });
+
+    expect(mockChain.insert).toHaveBeenCalledWith(expect.objectContaining({ status: "cancelled" }));
   });
 
   it("returns empty object for store_credit (no additional DB write at commit time)", async () => {
@@ -538,6 +482,9 @@ describe("processReferralRewardOnDelivery", () => {
       },
       error: null,
     });
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { customer_id: "buyer-1", customer_email: "buyer@test.com" }, error: null }) // the order as placed
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }); // referrer's email
     mockChain.single.mockResolvedValueOnce({  // referrer customer lookup
       data: { id: "referrer-1", store_credit_balance: 0 },
       error: null,
@@ -573,6 +520,9 @@ describe("processReferralRewardOnDelivery", () => {
       data: { id: "ref-1", status: "pending", referrer_customer_id: "ref-cust", discount_amount_cents: 1000 },
       error: null,
     });
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { customer_id: "buyer-1", customer_email: "buyer@test.com" }, error: null }) // the order as placed
+      .mockResolvedValueOnce({ data: { customer_email: "referrer@test.com" }, error: null }); // referrer's email
     mockChain.single.mockResolvedValueOnce({
       data: { id: "ref-cust", store_credit_balance: 0 },
       error: null,
@@ -600,6 +550,43 @@ describe("processReferralRewardOnDelivery", () => {
     const second = await processReferralRewardOnDelivery("order-1", "ref-1", 30000);
     expect(second).toBeNull();
     expect(mockChain.insert).not.toHaveBeenCalled();
+  });
+
+  it("pays nothing when the referrer placed the order themselves, and cancels the referral", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "sandy", discount_amount_cents: 2000 }, error: null })
+      .mockResolvedValueOnce({ data: { customer_id: "sandy", customer_email: "sandy@test.com" }, error: null });
+
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 203842);
+
+    expect(result).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled(); // no ledger credit
+    expect(mockChain.update).toHaveBeenCalledWith({ status: "cancelled" });
+  });
+
+  it("pays nothing when the order used another email saved on the referrer's record", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "sandy", discount_amount_cents: 2000 }, error: null })
+      .mockResolvedValueOnce({ data: { customer_id: "other-record", customer_email: "Sandy.Alt@Test.com " }, error: null })
+      .mockResolvedValueOnce({ data: { customer_email: "sandy@test.com" }, error: null });
+    // The referrer's other saved emails (customer_emails) end their query on .eq().
+    mockChain.from.mockImplementation((t: string) =>
+      t === "customer_emails" ? ({ select: () => ({ eq: () => Promise.resolve({ data: [{ email: "sandy.alt@test.com" }], error: null }) }) } as never) : mockChain);
+
+    const result = await processReferralRewardOnDelivery("order-123", "ref-1", 203842);
+
+    expect(result).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled();
+  });
+
+  it("pays nothing, and leaves the referral pending, when it can't check the order", async () => {
+    mockChain.maybeSingle
+      .mockResolvedValueOnce({ data: { id: "ref-1", status: "pending", referrer_customer_id: "r", discount_amount_cents: 1000 }, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: "timeout" } });
+
+    expect(await processReferralRewardOnDelivery("order-123", "ref-1", 30000)).toBeNull();
+    expect(mockChain.insert).not.toHaveBeenCalled();
+    expect(mockChain.update).not.toHaveBeenCalled();
   });
 
   it("does not issue reward for cancelled referrals", async () => {

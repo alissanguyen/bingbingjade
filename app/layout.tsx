@@ -14,9 +14,15 @@ import { AnalyticsPageView } from "./components/analytics/AnalyticsPageView";
 import { AnnouncementBanner } from "./components/AnnouncementBanner";
 import { BannerErrorBoundary } from "./components/BannerErrorBoundary";
 import { WhatsAppFloatingButton } from "./components/WhatsAppFloatingButton";
+import { SiteHeader } from "./components/mobile/SiteHeader";
+import { MobileDock } from "./components/mobile/MobileDock";
+import { STAFF_PREFIXES } from "./components/mobile/dock-routes";
 import { RefCapture } from "./components/RefCapture";
-import { Analytics } from "@vercel/analytics/next";
-import { SpeedInsights } from "@vercel/speed-insights/next";
+import { EngagementConfig } from "./components/EngagementConfig";
+import { customerAccountsEnabled, engagementTrackingEnabled, phase2Enabled } from "@/lib/customer-platform/flags";
+import { SavedProvider, type Phase2ClientFeatures } from "./components/saved/SavedProvider";
+import { ConsentAwareAnalytics } from "./components/analytics/ConsentAwareAnalytics";
+import { isSharedDataTestDeployment } from "@/lib/test-environment";
 import { Suspense } from "react";
 import "./globals.css";
 
@@ -58,7 +64,7 @@ export const metadata: Metadata = {
   },
 };
 
-const ADMIN_PREFIXES = ["/orders-admin", "/customers-admin", "/edit", "/add", "/admin", "/products-admin", "/vendors", "/profile", "/coupons-admin", "/subscribers-admin", "/upload-bingbing-gallery"];
+const ADMIN_PREFIXES = STAFF_PREFIXES;
 
 const GA_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID;
 const CLARITY_ID = process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID;
@@ -70,8 +76,26 @@ export default async function RootLayout({
 }>) {
   const headersList = await headers();
   const pathname = headersList.get("x-pathname") ?? "";
+  // Preview / test deployments: no third-party analytics (keeps production
+  // Google Analytics and Vercel Analytics free of test traffic) and a
+  // visible notice that writes are restricted (lib/test-environment.ts).
+  const testDeployment = isSharedDataTestDeployment();
   const isAdmin = ADMIN_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isStudio = headersList.get("x-is-studio") === "1";
+  const accountsEnabled = customerAccountsEnabled();
+  // Never collect engagement on staff pages.
+  const engagementEnabled = engagementTrackingEnabled() && !isAdmin && !isStudio;
+  // Phase 2 storefront features (CUSTOMER_PHASE2_FEATURES); never on staff pages.
+  const storefront = !isAdmin && !isStudio;
+  const phase2: Phase2ClientFeatures = {
+    saved: storefront && phase2Enabled("saved_pieces"),
+    accountSaved: storefront && accountsEnabled && phase2Enabled("saved_pieces"),
+    recent: storefront && phase2Enabled("recently_viewed"),
+    accountRecent: storefront && accountsEnabled && phase2Enabled("recently_viewed"),
+    socialProof: storefront && phase2Enabled("social_proof"),
+    discovery: storefront && (["recently_viewed", "personalized", "affinity", "popular", "trending"] as const).some((f) => phase2Enabled(f)),
+    accountsEnabled,
+  };
 
   const { data: navCollections } = await supabaseAdmin
     .from("collections")
@@ -84,13 +108,21 @@ export default async function RootLayout({
       <body className={`${montserrat.variable} antialiased min-h-screen flex flex-col bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100`}>
         <ThemeProvider>
           <CartProvider>
+          <SavedProvider features={phase2}>
+          <EngagementConfig enabled={engagementEnabled} />
           {isStudio ? (
             <>{children}</>
           ) : (
             <>
-              <header className="sticky top-0 z-40 bg-white dark:bg-gray-950">
+              <SiteHeader
+                banners={<>
                 {/* New drop / announcement banner */}
                 <BannerErrorBoundary><AnnouncementBanner /></BannerErrorBoundary>
+                {testDeployment && (
+                  <div className="bg-amber-100 border-b border-amber-300 px-4 py-1.5 text-center text-[12px] text-amber-900">
+                    <span className="font-semibold">Test deployment.</span> Shares production data: checkout, staff edits and emails are disabled; only designated test accounts can sign in.
+                  </div>
+                )}
                 {/* Beta banner — only shown in beta mode */}
                 {process.env.NEXT_PUBLIC_CHECKOUT_MODE !== "live" && (
                   <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 px-4 py-2 text-center text-[12px] sm:text-xs text-amber-800 dark:text-amber-300">
@@ -107,11 +139,13 @@ export default async function RootLayout({
                     .
                   </div>
                 )}
+                </>}
+              >
                 <div className="border-b border-gray-200 dark:border-gray-800">
-                  <Navbar collections={navCollections ?? []} />
+                  <Navbar collections={navCollections ?? []} accountsEnabled={accountsEnabled} />
                 </div>
                 {!isAdmin && <CategoryBar />}
-              </header>
+              </SiteHeader>
 
               {/* CartDrawer must be outside the header so it sits in the root stacking context,
                   allowing the sticky header (z-40) to always render above it (z-30) */}
@@ -195,19 +229,28 @@ export default async function RootLayout({
                   </div>
                 </div>
               </footer>
+              <MobileDock />
             </>
           )}
+          </SavedProvider>
           </CartProvider>
         </ThemeProvider>
 
         {/* ── Analytics — loaded only when env vars are set ── */}
-        {GA_ID && (
+        {GA_ID && !testDeployment && (
           <>
             <Script
               src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`}
               strategy="afterInteractive"
             />
             <Script id="ga4-init" strategy="afterInteractive">{`
+              // Respect the device analytics choice (/privacy-policy) and GPC / Do Not Track.
+              try {
+                var n = navigator;
+                if (n.globalPrivacyControl === true || n.doNotTrack === '1' || localStorage.getItem('bbj_eng_optout') === '1') {
+                  window['ga-disable-${GA_ID}'] = true;
+                }
+              } catch (e) { window['ga-disable-${GA_ID}'] = true; }
               window.dataLayer = window.dataLayer || [];
               function gtag(){dataLayer.push(arguments);}
               gtag('js', new Date());
@@ -215,9 +258,8 @@ export default async function RootLayout({
             `}</Script>
           </>
         )}
-        <AnalyticsPageView />
-        <Analytics />
-        <SpeedInsights />
+        {!testDeployment && <AnalyticsPageView />}
+        {!testDeployment && <ConsentAwareAnalytics />}
       </body>
     </html>
   );

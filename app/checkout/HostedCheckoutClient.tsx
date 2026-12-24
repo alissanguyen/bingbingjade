@@ -20,6 +20,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCart } from "@/app/components/CartContext";
+import { trackEngagement } from "@/lib/engagement/client";
 import { supabase } from "@/lib/supabase";
 import { ALLOWED_COUNTRIES } from "@/lib/shipping";
 import { requiresTaxId } from "@/lib/tax-id-countries";
@@ -104,13 +105,15 @@ export function HostedCheckoutClient() {
       const productIds = [...new Set(items.map((i) => i.productId))];
       const optionIds = items.map((i) => i.optionId).filter((x): x is string => !!x);
       const [{ data: products }, { data: options }] = await Promise.all([
-        supabase.from("products").select("id, status, quick_ship").in("id", productIds),
+        supabase.from("products").select("id, status, is_published, quick_ship").in("id", productIds),
         optionIds.length ? supabase.from("product_options").select("id, status").in("id", optionIds) : Promise.resolve({ data: [] as { id: string; status: string }[] }),
       ]);
-      const p = new Map((products ?? []).map((r: { id: string; status: string }) => [r.id, r.status]));
+      // Delisted or archived pieces can't be bought either; show them like sold ones.
+      const gone = (r: { status: string; is_published: boolean }) => r.status === "sold" || r.status === "archived" || (!r.is_published && process.env.NODE_ENV !== "development");
+      const unavailable = new Set((products ?? []).filter(gone).map((r: { id: string }) => r.id));
       setQuickShipIds(new Set((products ?? []).filter((r: { quick_ship?: boolean }) => r.quick_ship).map((r: { id: string }) => r.id)));
       const o = new Map((options ?? []).map((r: { id: string; status: string }) => [r.id, r.status]));
-      setSoldKeys(new Set(items.filter((i) => (i.optionId ? o.get(i.optionId) === "sold" : p.get(i.productId) === "sold")).map(itemKey)));
+      setSoldKeys(new Set(items.filter((i) => unavailable.has(i.productId) || (!!i.optionId && o.get(i.optionId) === "sold")).map(itemKey)));
     })().catch(() => {});
   }, [items]);
 
@@ -182,6 +185,7 @@ export function HostedCheckoutClient() {
     if (creditPreview?.forfeit && !forfeitAck) { setError("Please confirm the store credit terms below."); return; }
     setLoading(true);
     setError(null);
+    trackEngagement({ type: "checkout_start", metadata: { item_count: available.length, flow: "hosted" } });
     try {
       const res = await fetch("/api/stripe/hosted-checkout", {
         method: "POST",

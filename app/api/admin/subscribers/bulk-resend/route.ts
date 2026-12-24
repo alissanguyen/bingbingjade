@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { buildCustomerCouponReminderHtml } from "@/lib/discount-emails";
-import { Resend } from "resend";
+import { createResend } from "@/lib/email/guarded-resend";
 
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.bingbingjade.com").replace(/\/$/, "");
 const BATCH_SIZE = 50;
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
   const key = process.env.RESEND_API_KEY;
   if (!key) return NextResponse.json({ error: "Email service not configured." }, { status: 500 });
 
-  const resend = new Resend(key);
+  const resend = createResend(key);
   const rawFrom = process.env.RESEND_FROM_EMAIL_GENERIC ?? "hello@bingbingjade.com";
   const from = rawFrom.includes("<") ? rawFrom : `BingBing Jade <${rawFrom}>`;
 
