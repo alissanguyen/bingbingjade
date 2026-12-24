@@ -13,7 +13,7 @@ import {
   storeCreditRefundCentsByOrder,
   type OrderPaymentLedgerRow,
 } from "@/lib/revenue";
-import { analyzeOrderMoney, storeCreditSummary, type MoneyOrder } from "@/lib/accounting/order-money";
+import { analyzeOrderMoney, salesEventTotals, storeCreditSummary, type MoneyOrder } from "@/lib/accounting/order-money";
 import { buildReport, type RawData, type RawOrder } from "@/lib/sales-report/build";
 
 const pay = (amount: number, status: OrderPaymentLedgerRow["payment_status"] = "paid", type: string | null = "checkout"): OrderPaymentLedgerRow =>
@@ -233,9 +233,12 @@ describe("Full Accounting: #BBJ-1320 → #BBJ-1361", () => {
   it("sales are counted once: $2,299 total, not $210.63 (no double reduction)", () => {
     const m = scenario1320();
     const c = m.cancelled.find((x) => x.orderId === O1320.id)!;
-    // Full Accounting: live orders' gross + cancelled add-back − refund-like credit at issue date
-    const sales = O1361.amount + c.salesAddBackCents - 208_837;
+    // Full Accounting: live orders' gross + paid cancelled order at its order
+    // date − refund-like credit at issue date − money refunds at refund date
+    const ev = salesEventTotals(m.salesEvents, null, null);
+    const sales = O1361.amount + ev.cancelledSaleCents - 208_837 - ev.moneyRefundCents - ev.creditRestoredCents;
     expect(c.keptCents).toBe(0);
+    expect(c.paidInCents).toBe(208_837);
     expect(c.creditIssuedCents).toBe(208_837);
     expect(sales).toBe(229_900);
   });
@@ -265,13 +268,39 @@ describe("Full Accounting: #BBJ-1320 → #BBJ-1361", () => {
     expect(m.needsReconciliation.map((n) => n.reconciliation.code)).toEqual(["cancelled_payment_unexplained"]);
   });
 
-  it("reports credits whose balance exceeds what was issued", () => {
-    const m = analyzeOrderMoney({
-      orders: [], payments: [], claimRefunds: [], creditTxns: [], stripeTxns: null,
-      storeCredits: [{ id: "vip", source_order_id: null, reason: "loyalty_vip", original_amount_cents: 15_000, remaining_amount_cents: 25_000, status: "active", issued_at: "2026-09-01T00:00:00Z" }],
-    });
-    expect(m.storeCreditAnomalies).toEqual([{ storeCreditId: "vip", originalCents: 15_000, remainingCents: 25_000 }]);
+  // 4f578e77: $150 loyalty credit, +$100 manual goodwill adjustment → $250 remaining.
+  const vip = { id: "vip", source_order_id: "o-vip", reason: "loyalty_vip", original_amount_cents: 15_000, remaining_amount_cents: 25_000, status: "active", issued_at: "2026-09-01T22:06:28Z" };
+  const vipTxns = [
+    { store_credit_id: "vip", order_id: null, transaction_type: "issued", amount_cents: 15_000, created_at: "2026-09-01T22:06:28Z" },
+    { store_credit_id: "vip", order_id: null, transaction_type: "adjusted", amount_cents: 10_000, created_at: "2026-09-13T05:11:07Z" },
+  ];
+
+  it("4f578e77: a manual top-up explains a balance above the original — not an anomaly", () => {
+    const m = analyzeOrderMoney({ orders: [], payments: [], claimRefunds: [], creditTxns: vipTxns, stripeTxns: null, storeCredits: [vip] });
+    expect(m.storeCreditAnomalies).toEqual([]);
     expect(m.storeCreditOutstandingCents).toBe(25_000);
+  });
+
+  it("manual adjustments count as promotional credit issued, in the month they were made", () => {
+    const m = analyzeOrderMoney({ orders: [], payments: [], claimRefunds: [], creditTxns: vipTxns, stripeTxns: null, storeCredits: [vip] });
+    expect(storeCreditSummary(m.storeCreditActivity, "2026-09-01", "2026-09-30T23:59:59Z").issuedPromotionalCents).toBe(25_000);
+    expect(storeCreditSummary(m.storeCreditActivity, "2026-09-01", "2026-09-10T23:59:59Z").issuedPromotionalCents).toBe(15_000);
+    expect(storeCreditSummary(m.storeCreditActivity, "2026-09-11", "2026-09-30T23:59:59Z").issuedPromotionalCents).toBe(10_000);
+  });
+
+  it("flags a balance its history doesn't explain", () => {
+    const m = analyzeOrderMoney({ orders: [], payments: [], claimRefunds: [], creditTxns: [vipTxns[0]], stripeTxns: null, storeCredits: [vip] });
+    expect(m.storeCreditAnomalies).toEqual([{ storeCreditId: "vip", originalCents: 15_000, remainingCents: 25_000, expectedCents: 15_000 }]);
+  });
+
+  it("loyalty credit with a source order never reduces that order's sales", () => {
+    const m = analyzeOrderMoney({
+      orders: [moneyOrder({ id: "o-vip", amount_total: 40_000 })],
+      payments: [{ order_id: "o-vip", amount_paid_usd: 400, payment_status: "paid", payment_type: "checkout", payment_date: "2026-08-20T00:00:00Z" }],
+      claimRefunds: [], creditTxns: vipTxns, stripeTxns: null, storeCredits: [vip],
+    });
+    expect(m.byOrder.get("o-vip")!.storeCreditRefundCents).toBe(0);
+    expect(m.byOrder.get("o-vip")!.netSalesCents).toBe(40_000);
   });
 
   it("monetary refunds on live orders are listed by refund date (Zelle positive row included)", () => {
@@ -283,7 +312,39 @@ describe("Full Accounting: #BBJ-1320 → #BBJ-1361", () => {
       ],
       claimRefunds: [], storeCredits: [], creditTxns: [], stripeTxns: null,
     });
-    expect(m.liveMonetaryRefunds).toEqual([{ orderId: "z", date: "2026-09-02T18:00:00Z", cents: 6_000 }]);
+    expect(m.salesEvents).toEqual([{ orderId: "z", date: "2026-09-02T18:00:00Z", cents: 6_000, kind: "money_refund" }]);
+  });
+
+  // Period attribution: a cancellation refunded in a later year must not
+  // rewrite the year the sale was made.
+  it("a cancelled order refunded in a later year: sale stays in the order year, refund lands in the refund year", () => {
+    const m = analyzeOrderMoney({
+      orders: [moneyOrder({ id: "c", amount_total: 30_000, order_status: "order_cancelled", created_at: "2025-12-30T18:00:00Z" })],
+      payments: [
+        { order_id: "c", amount_paid_usd: 300, payment_status: "paid", payment_type: "checkout", payment_date: "2025-12-30T18:00:00Z" },
+        { order_id: "c", amount_paid_usd: -291.0, payment_status: "paid", payment_type: "refund", payment_date: "2026-01-05T18:00:00Z" },
+      ],
+      claimRefunds: [], storeCredits: [], creditTxns: [], stripeTxns: null,
+    });
+    const y2025 = salesEventTotals(m.salesEvents, "2025-01-01", "2025-12-31T23:59:59Z");
+    const y2026 = salesEventTotals(m.salesEvents, "2026-01-01", "2026-12-31T23:59:59Z");
+    expect(y2025.cancelledSaleCents - y2025.moneyRefundCents).toBe(30_000); // unchanged by the January refund
+    expect(y2026.cancelledSaleCents - y2026.moneyRefundCents).toBe(-29_100);
+    expect(m.byOrder.get("c")!.netSalesCents).toBe(900); // all periods: the kept $9 fee
+  });
+
+  it("a Stripe-only refund (not yet synced) is dated by Stripe's refund record", () => {
+    const m = analyzeOrderMoney({
+      orders: [moneyOrder({ id: "s", amount_total: 10_000, stripe_payment_intent_id: "pi_s", created_at: "2026-03-30T00:00:00Z" })],
+      payments: [{ order_id: "s", amount_paid_usd: 100, payment_status: "paid", payment_type: "checkout", payment_date: "2026-03-30T00:00:00Z" }],
+      claimRefunds: [], storeCredits: [], creditTxns: [],
+      stripeTxns: [
+        { payment_intent_id: "pi_s", reporting_category: "charge", amount_cents: 10_000, created_at_stripe: "2026-03-30T00:00:00Z" },
+        { payment_intent_id: "pi_s", reporting_category: "refund", amount_cents: -2_000, created_at_stripe: "2026-04-02T00:00:00Z" },
+      ],
+    });
+    expect(m.salesEvents).toEqual([{ orderId: "s", date: "2026-04-02T00:00:00Z", cents: 2_000, kind: "money_refund" }]);
+    expect(salesEventTotals(m.salesEvents, "2026-01-01", "2026-03-31T23:59:59Z").moneyRefundCents).toBe(0); // Q1 untouched
   });
 });
 

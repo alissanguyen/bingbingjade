@@ -115,17 +115,26 @@ export function ledgerRowCashCents(p: OrderPaymentLedgerRow, orderHasRefundRows:
  * processor fee). A refund row's net is −|amount|: refunds carry no fee here,
  * and a manually typed refund may have a positive net_received_usd.
  */
-export function ledgerRowNetCents(p: OrderPaymentLedgerRow & { net_received_usd?: number | string | null }, orderHasRefundRows: boolean): number {
+export function ledgerRowNetCents(p: OrderPaymentLedgerRow & { net_received_usd?: number | string | null; payment_fee_usd?: number | string | null }, orderHasRefundRows: boolean): number {
   if (NOT_SETTLED.has(p.payment_status)) return 0;
   if (isRefundRow(p)) return -toCentsAbs(p.amount_paid_usd);
   const counts = p.payment_status === "paid" || p.payment_status === "partially_refunded" || (p.payment_status === "refunded" && orderHasRefundRows);
-  return counts ? Math.round(Number(p.net_received_usd ?? 0) * 100) : 0;
+  if (counts) return Math.round(Number(p.net_received_usd ?? 0) * 100);
+  // Older full-refund label: the payment came in and went back out, but the
+  // processor kept its fee (Stripe doesn't return fees on refunds).
+  if (p.payment_status === "refunded") return -Math.round(Number(p.payment_fee_usd ?? 0) * 100);
+  return 0;
 }
 
-/** Fee of one ledger row, counted when the row counts as money in (refund rows carry none). */
-export function ledgerRowFeeCents(p: OrderPaymentLedgerRow & { payment_fee_usd?: number | string | null }, orderHasRefundRows: boolean): number {
+/**
+ * Actual processing fee of one ledger row (what Stripe charged the business,
+ * not the transaction fee charged to the customer). Counted on every settled
+ * payment row, refunded ones included: Stripe keeps its fee when a payment is
+ * refunded. Refund rows carry none.
+ */
+export function ledgerRowFeeCents(p: OrderPaymentLedgerRow & { payment_fee_usd?: number | string | null }, _orderHasRefundRows?: boolean): number {
   if (NOT_SETTLED.has(p.payment_status) || isRefundRow(p)) return 0;
-  const counts = p.payment_status === "paid" || p.payment_status === "partially_refunded" || (p.payment_status === "refunded" && orderHasRefundRows);
+  const counts = p.payment_status === "paid" || p.payment_status === "partially_refunded" || p.payment_status === "refunded";
   return counts ? Math.round(Number(p.payment_fee_usd ?? 0) * 100) : 0;
 }
 

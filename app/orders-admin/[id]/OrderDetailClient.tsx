@@ -410,7 +410,7 @@ export function OrderDetailClient({
       if (!res.ok) { setRefundSync({ busy: false, message: j.error ?? "Sync failed.", error: true }); return; }
       setRefundSync({
         busy: false, error: false,
-        message: j.recorded ? `Recorded ${j.recorded} refund${j.recorded === 1 ? "" : "s"} from Stripe.` : j.refundedCents ? "Refunds already up to date." : "No refunds in Stripe for this order.",
+        message: j.skipped === "no_original_payment" ? "Nothing recorded: this order has no payment row in the ledger, so its refunds are read from Stripe directly." : j.recorded ? `Recorded ${j.recorded} refund${j.recorded === 1 ? "" : "s"} from Stripe.` : j.refundedCents ? "Refunds already up to date." : "No refunds in Stripe for this order.",
       });
       router.refresh();
     } catch {

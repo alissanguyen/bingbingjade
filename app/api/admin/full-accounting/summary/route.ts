@@ -178,14 +178,17 @@ export async function POST() {
     }
   }
 
-  // Cancelled / refunded orders: kept amount + refund-like store credit
-  // issued from them go back into gross sales at the order date (the credit
-  // is subtracted at its issue date above) — see overview/route.ts.
-  for (const c of money.cancelled) {
-    if (c.salesAddBackCents <= 0) continue;
-    const d = c.orderDate;
+  // Dated sales events, same as overview/route.ts: a paid cancelled order is
+  // a sale at its order date; store credit restored after a cancellation
+  // comes off at the restore date (as a store credit refund adjustment).
+  for (const e of money.salesEvents) {
+    if (e.kind === "money_refund") continue;
+    const d = e.date;
     const qKey = `${d.slice(0, 4)}-Q${getQuarter(d)}`;
-    for (const key of [d.slice(0, 7), qKey, d.slice(0, 4)]) getBucket(key).gross_sales += c.salesAddBackCents / 100;
+    for (const key of [d.slice(0, 7), qKey, d.slice(0, 4)]) {
+      if (e.kind === "cancelled_sale") getBucket(key).gross_sales += e.cents / 100;
+      else refundAdjByBucket[key] = (refundAdjByBucket[key] ?? 0) + e.cents / 100;
+    }
   }
 
   // Aggregate payments (cash by payment_date), one ledger rule for every row
@@ -195,7 +198,7 @@ export async function POST() {
     const hasRefundRows = money.ordersWithRefundRows.has(p.order_id as string);
     const amt  = ledgerRowCashCents(row, hasRefundRows) / 100;
     const fee  = ledgerRowFeeCents({ ...row, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
-    const net  = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number }, hasRefundRows) / 100;
+    const net  = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
     const pd   = p.payment_date as string;
     const month = pd.slice(0, 7);
     const year  = pd.slice(0, 4);

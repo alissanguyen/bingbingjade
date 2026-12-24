@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { ledgerRowCashCents, ledgerRowFeeCents, ledgerRowNetCents, type OrderPaymentStatus } from "@/lib/revenue";
 import { loadOrderMoneyAnalysis } from "@/lib/accounting/order-money-load";
-import { storeCreditSummary, sumInRange } from "@/lib/accounting/order-money";
+import { salesEventTotals, storeCreditSummary } from "@/lib/accounting/order-money";
 
 export const dynamic = "force-dynamic";
 
@@ -262,23 +262,23 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // Cancelled / refunded orders are left out of the order loop above, but
-  // two things about them still belong in sales, at the order date:
-  //   - what the business kept (e.g. the Stripe fee or shipping that wasn't
-  //     refunded), and
-  //   - refund-like store credit issued from them, which the loop above
-  //     subtracts at its issue date. Without adding it back, a cancelled
-  //     order refunded in store credit was reduced twice (#BBJ-1320: its
-  //     $2,088.37 credit was subtracted although the order was never in
-  //     gross sales, so #BBJ-1361, where the credit was spent, netted to
-  //     only $210.63 of sales instead of $2,299).
-  let cancelledKeptTotal = 0;
-  for (const c of money.cancelled) {
-    if (!inRange(c.orderDate) || c.salesAddBackCents <= 0) continue;
-    const amount = c.salesAddBackCents / 100;
-    cancelledKeptTotal += (c.keptCents ?? 0) / 100;
+  // Dated sales events (lib/accounting/order-money SalesEvent), so a period
+  // shows what happened in it and a later refund never rewrites it:
+  //   + a cancelled / refunded order that was paid is a sale at its order
+  //     date (the order loop above skips cancelled orders). Without this, a
+  //     cancelled order refunded in store credit was reduced twice (#BBJ-1320:
+  //     its $2,088.37 credit was subtracted although the order was never in
+  //     gross sales, so #BBJ-1361, where it was spent, netted to $210.63);
+  //   - store credit restored after a cancellation, at the restore date.
+  // Money refunds (also dated) come off Net Sales below.
+  let cancelledSalesTotal = 0;
+  for (const e of money.salesEvents) {
+    if (!inRange(e.date) || e.kind === "money_refund") continue;
+    const amount = (e.kind === "cancelled_sale" ? e.cents : -e.cents) / 100;
+    if (e.kind === "cancelled_sale") cancelledSalesTotal += amount;
+    else revenueAdjustments -= amount; // a restore is a store credit refund
     grossSales += amount;
-    const month = c.orderDate.slice(0, 7);
+    const month = e.date.slice(0, 7);
     if (!monthlyMap[month]) {
       monthlyMap[month] = {
         revenue: 0, discount: 0, tax: 0, cashReceived: 0, paymentFee: 0,
@@ -286,7 +286,7 @@ export async function GET(req: NextRequest) {
       };
     }
     monthlyMap[month].revenue += amount;
-    if (year && c.orderDate.slice(0, 4) === year) qRev[getQuarter(c.orderDate)].revenue += amount;
+    if (year && e.date.slice(0, 4) === year) qRev[getQuarter(e.date)].revenue += amount;
   }
 
   // ── 4. Aggregate cash (payment basis) ─────────────────────────────────────
@@ -311,7 +311,7 @@ export async function GET(req: NextRequest) {
     const hasRefundRows = money.ordersWithRefundRows.has(p.order_id as string);
     const amt = ledgerRowCashCents(row, hasRefundRows) / 100;
     const fee = ledgerRowFeeCents({ ...row, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
-    const net = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number }, hasRefundRows) / 100;
+    const net = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
     if (amt < 0) ledgerRefundTotal -= amt;
     cashReceived    += amt;
     paymentFeeTotal += fee;
@@ -464,10 +464,10 @@ export async function GET(req: NextRequest) {
   }
   const outstandingBalance = r2(outstandingCents / 100);
 
-  // Operational net sales = gross sales (already net of store credit refunds,
-  // plus cancelled-order kept amounts) − monetary refunds on live orders.
-  const liveMonetaryRefunds = sumInRange(money.liveMonetaryRefunds, from, toEnd) / 100;
-  const netSales = r2(grossSales - liveMonetaryRefunds);
+  // Operational net sales = gross sales (already net of store credit refunds)
+  // − money refunds dated in the period, on any order.
+  const moneyRefundsInRange = salesEventTotals(money.salesEvents, from, toEnd).moneyRefundCents / 100;
+  const netSales = r2(grossSales - moneyRefundsInRange);
   const sc = storeCreditSummary(money.storeCreditActivity, from, toEnd);
   const needsReconciliation = money.needsReconciliation.map((n) => ({
     orderId: n.orderId, orderNumber: n.orderNumber, code: n.reconciliation.code, amount: r2(n.reconciliation.cents / 100),
@@ -544,8 +544,8 @@ export async function GET(req: NextRequest) {
     outstandingBalance,
     // Operational sales
     netSales,
-    liveOrderMonetaryRefunds: r2(liveMonetaryRefunds),
-    cancelledKeptTotal:      r2(cancelledKeptTotal),
+    salesRefunds:            r2(moneyRefundsInRange), // money refunds in range, subtracted from grossSales to give netSales
+    cancelledOrderSales:     r2(cancelledSalesTotal), // paid cancelled orders, included in grossSales at their order date
     // Store credit liability (not revenue, not cash)
     storeCredit: {
       issuedAsRefund:      r2(sc.issuedRefundCents / 100),
@@ -553,8 +553,9 @@ export async function GET(req: NextRequest) {
       redeemed:            r2(sc.redeemedCents / 100),
       restored:            r2(sc.restoredCents / 100),
       revokedOrExpired:    r2(sc.revokedOrExpiredCents / 100),
+      adjustedNet:         r2(sc.adjustedNetCents / 100), // already included in the two "issued" figures
       outstandingNow:      r2(money.storeCreditOutstandingCents / 100),
-      anomalies:           money.storeCreditAnomalies.map((a) => ({ storeCreditId: a.storeCreditId, issued: r2(a.originalCents / 100), remaining: r2(a.remainingCents / 100) })),
+      anomalies:           money.storeCreditAnomalies.map((a) => ({ storeCreditId: a.storeCreditId, issued: r2(a.originalCents / 100), remaining: r2(a.remainingCents / 100), expected: r2(a.expectedCents / 100) })),
     },
     // All-time lists, not limited to the date range
     needsReconciliation,

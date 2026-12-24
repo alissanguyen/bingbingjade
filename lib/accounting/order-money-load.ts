@@ -35,7 +35,7 @@ export async function loadOrderMoneyAnalysis(): Promise<OrderMoneyAnalysis> {
       .select("store_credit_id, order_id, transaction_type, amount_cents, created_at")
       .order("id").range(f, t) as never),
     optional(fetchAllRows<MoneyStripeTxn>((f, t) => sb.from("stripe_balance_transactions")
-      .select("payment_intent_id, reporting_category, amount_cents")
+      .select("payment_intent_id, reporting_category, amount_cents, created_at_stripe")
       .not("payment_intent_id", "is", null)
       .order("id").range(f, t) as never)),
   ]);

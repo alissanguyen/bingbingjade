@@ -55,6 +55,13 @@ export interface RefundLedgerPlan {
   inserts: { refund: StripeRefundLite }[];
   /** Status / net corrections for existing rows. */
   updates: { id: string; payment_status?: string; net_received_usd?: number }[];
+  /**
+   * Set when nothing was recorded on purpose. "no_original_payment" — the
+   * ledger has no row for the payment itself, so a refund row alone would
+   * read as money going out that never came in; reports read such orders
+   * from Stripe's own records instead.
+   */
+  skipped?: "no_original_payment";
 }
 
 const cents = (v: number | string | null | undefined) => (v == null || v === "" ? 0 : Math.round(Number(v) * 100));
@@ -68,6 +75,11 @@ export function planRefundLedger(input: {
   claimRefundIds: Set<string>;
   rows: LedgerRowLite[];
 }): RefundLedgerPlan {
+  // Nothing was captured (an authorization hold released, or never
+  // captured): there is no money to refund, so record nothing — releasing a
+  // hold can mark the charge "refunded" without any money having moved.
+  if (input.chargedCents <= 0) return { refundedCents: 0, fullyRefunded: false, inserts: [], updates: [] };
+
   // De-duplicate by refund id: a repeated id (overlapping pages, a retried
   // webhook) must never be counted or inserted twice. The database's unique
   // index on (payment_provider, provider_transaction_id) is the backstop.
@@ -85,6 +97,9 @@ export function planRefundLedger(input: {
   // other Stripe rows only when none carries the payment intent id.
   const byPi = input.rows.filter((r) => r.payment_type !== "refund" && r.provider_transaction_id === input.paymentIntentId);
   const originals = byPi.length ? byPi : input.rows.filter((r) => r.payment_type !== "refund" && r.payment_type !== "order_backfill" && cents(r.amount_paid_usd) > 0);
+  if (!originals.some((r) => LIVE_OR_REFUNDED.has(r.payment_status))) {
+    return { refundedCents, fullyRefunded, inserts: [], updates: [], skipped: "no_original_payment" };
+  }
   const originalStatus = fullyRefunded ? "refunded" : refundedCents > 0 ? "partially_refunded" : "paid";
   for (const r of originals) {
     if (!LIVE_OR_REFUNDED.has(r.payment_status)) continue; // never touch failed / pending rows
@@ -103,6 +118,15 @@ export function planRefundLedger(input: {
     if (r.payment_type !== "refund" || !r.provider_transaction_id || !refundIds.has(r.provider_transaction_id)) continue;
     if (r.payment_status === "refunded") updates.push({ id: r.id, payment_status: "paid" });
   }
+  // A refund that later failed or was canceled on Stripe's side (e.g. the
+  // card was closed) never left the account: mark its row failed, which every
+  // ledger reader ignores. The money stays counted on the original row.
+  const notSent = new Set(input.refunds.filter((r) => r.status === "failed" || r.status === "canceled").map((r) => r.id));
+  for (const r of input.rows) {
+    if (r.payment_type === "refund" && r.provider_transaction_id && notSent.has(r.provider_transaction_id) && !refundIds.has(r.provider_transaction_id) && r.payment_status !== "failed") {
+      updates.push({ id: r.id, payment_status: "failed" });
+    }
+  }
   return { refundedCents, fullyRefunded, inserts, updates };
 }
 
@@ -113,6 +137,7 @@ export interface RefundSyncResult {
   fullyRefunded: boolean;
   recorded: number;
   updated: number;
+  skipped?: RefundLedgerPlan["skipped"];
 }
 
 /**
@@ -178,7 +203,7 @@ export async function syncStripeRefundsForPaymentIntent(paymentIntentId: string)
     const { error } = await supabaseAdmin.from("order_payments").update(patch).eq("id", id);
     if (error) throw new Error(`order_payments ${id}: ${error.message}`);
   }
-  return { ...base, refundedCents: plan.refundedCents, fullyRefunded: plan.fullyRefunded, recorded, updated: plan.updates.length };
+  return { ...base, refundedCents: plan.refundedCents, fullyRefunded: plan.fullyRefunded, recorded, updated: plan.updates.length, skipped: plan.skipped };
 }
 
 /** Payment intent id carried by a Stripe object field (string or expanded). */

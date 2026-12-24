@@ -67,6 +67,24 @@ describe("planRefundLedger", () => {
     expect(plan.updates).toEqual([{ id: "row-orig", payment_status: "refunded" }]);
   });
 
+  it("released authorization hold (nothing captured): records nothing", () => {
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 0, refunds: [refund("re_1", 48672)], claimRefundIds: new Set(), rows: [] });
+    expect(plan).toEqual({ refundedCents: 0, fullyRefunded: false, inserts: [], updates: [] });
+  });
+
+  it("pending refunds are not recorded until they succeed", () => {
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [{ ...refund("re_1", 10000), status: "pending" }], claimRefundIds: new Set(), rows: [original()] });
+    expect(plan.inserts).toEqual([]);
+    expect(plan.refundedCents).toBe(0);
+  });
+
+  it("a recorded refund that later failed on Stripe is marked failed and stops counting", () => {
+    const rows = [original({ payment_status: "partially_refunded" }), { id: "row-re1", payment_type: "refund", provider_transaction_id: "re_1", payment_status: "paid", amount_paid_usd: -100, payment_fee_usd: 0, net_received_usd: -100 }];
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [{ ...refund("re_1", 10000), status: "failed" }], claimRefundIds: new Set(), rows });
+    expect(plan.updates).toEqual(expect.arrayContaining([{ id: "row-orig", payment_status: "paid" }, { id: "row-re1", payment_status: "failed" }]));
+    expect(plan.inserts).toEqual([]);
+  });
+
   it("a refund id listed twice in one run is counted and inserted once", () => {
     const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 10000), refund("re_1", 10000)], claimRefundIds: new Set(), rows: [original()] });
     expect(plan.refundedCents).toBe(10000);
@@ -86,6 +104,13 @@ describe("planRefundLedger", () => {
     expect(byId.updates).toEqual([{ id: "row-orig", payment_status: "partially_refunded" }]);
     const byMeta = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_x", 5000, { metadata: { source: "claim" } })], claimRefundIds: new Set(), rows });
     expect(byMeta.inserts).toEqual([]);
+  });
+
+  it("no payment row in the ledger (#1310/#1386/#1418/#1419/#1423): records nothing, so cash never goes negative", () => {
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 47500)], claimRefundIds: new Set(), rows: [] });
+    expect(plan).toMatchObject({ inserts: [], updates: [], skipped: "no_original_payment", refundedCents: 47500 });
+    const onlyFailed = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 47500)], claimRefundIds: new Set(), rows: [original({ payment_status: "failed" })] });
+    expect(onlyFailed.inserts).toEqual([]);
   });
 
   it("ignores pending and failed refunds, and never touches failed payment rows", () => {

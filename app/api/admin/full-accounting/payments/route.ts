@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { isRefundRow } from "@/lib/revenue";
 
 export const dynamic = "force-dynamic";
 
@@ -120,8 +121,13 @@ export async function GET(req: NextRequest) {
     }
 
     const entry = orderMap[oid];
+    // Shared ledger rule (lib/revenue): a refund row is money out, at |amount|.
+    // "Paid" means received before refunds, so a refund never shows as due.
+    const settled = p.payment_status !== "failed" && p.payment_status !== "pending";
     const isPaid = ["paid", "partially_refunded"].includes(p.payment_status);
-    if (isPaid) {
+    if (settled && isRefundRow(p)) {
+      entry.total_net -= Math.abs(Number(p.amount_paid_usd));
+    } else if (isPaid) {
       entry.total_paid += Number(p.amount_paid_usd);
       entry.total_fees += Number(p.payment_fee_usd);
       entry.total_net  += Number(p.net_received_usd);
@@ -149,9 +155,14 @@ export async function GET(req: NextRequest) {
 
   // Aggregate totals for the entire page
   const pageTotals = {
-    total_paid: r2((payments ?? []).filter(p => ["paid","partially_refunded"].includes(p.payment_status)).reduce((s, p) => s + Number(p.amount_paid_usd), 0)),
-    total_fees: r2((payments ?? []).reduce((s, p) => s + Number(p.payment_fee_usd), 0)),
-    total_net:  r2((payments ?? []).filter(p => ["paid","partially_refunded"].includes(p.payment_status)).reduce((s, p) => s + Number(p.net_received_usd), 0)),
+    // Received (before refunds), fees, and net after fees and refunds.
+    total_paid: r2((payments ?? []).filter(p => !isRefundRow(p) && ["paid","partially_refunded"].includes(p.payment_status)).reduce((s, p) => s + Number(p.amount_paid_usd), 0)),
+    total_fees: r2((payments ?? []).filter(p => !isRefundRow(p)).reduce((s, p) => s + Number(p.payment_fee_usd), 0)),
+    total_net:  r2((payments ?? []).reduce((s, p) => {
+      if (p.payment_status === "failed" || p.payment_status === "pending") return s;
+      if (isRefundRow(p)) return s - Math.abs(Number(p.amount_paid_usd));
+      return ["paid","partially_refunded"].includes(p.payment_status) ? s + Number(p.net_received_usd) : s;
+    }, 0)),
   };
 
   return NextResponse.json({
