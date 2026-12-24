@@ -4,6 +4,8 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ThemeToggle } from "./ThemeToggle";
+import { setMobileChrome, useMobileChrome } from "./mobile/mobileChrome";
+import { mobileDockVisible } from "./mobile/dock-routes";
 import { useCart } from "./CartContext";
 import { AccountAvatarMobile, AccountMenuDesktop, AccountMenuMobile } from "./AccountMenu";
 import Image from "next/image";
@@ -57,7 +59,12 @@ const NAV_SERVICES = [
 interface NavCollection { id: string; name: string; slug: string; status: string; }
 
 export function Navbar({ collections = [], accountsEnabled = false }: { collections?: NavCollection[]; accountsEnabled?: boolean }) {
-  const [open, setOpen] = useState(false);
+  // Menu state is shared with the mobile dock, which also toggles it.
+  const open = useMobileChrome((s) => s.menuOpen);
+  const setOpen = useCallback((v: boolean | ((o: boolean) => boolean)) => {
+    setMobileChrome((s) => ({ menuOpen: typeof v === "function" ? v(s.menuOpen) : v }));
+  }, []);
+  const compact = useMobileChrome((s) => s.compact);
   const [productsOpen, setProductsOpen] = useState(false);
   const [mobileProductsOpen, setMobileProductsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -70,6 +77,8 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
   const pathname = usePathname();
   const router = useRouter();
   const { count, openDrawer, closeDrawer } = useCart();
+  // Below sm the dock carries cart + menu, except where it is hidden.
+  const dock = mobileDockVisible(pathname ?? "");
 
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus();
@@ -130,7 +139,7 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
   return (
     <nav className="relative mx-auto max-w-7xl flex items-center justify-between px-6 py-1 sm:py-4">
       <Link href="/" onClick={() => setOpen(false)}>
-        <svg viewBox="60 30 750 260" preserveAspectRatio="xMinYMid meet" fill="none" xmlns="http://www.w3.org/2000/svg" className="translate-x-[-10px] sm:translate-x-0 h-20 sm:h-24 md:h-28 lg:h-32 xl:h-36 w-auto text-[#23443D] dark:text-[#9ED9CB]">
+        <svg viewBox="60 30 750 260" preserveAspectRatio="xMinYMid meet" fill="none" xmlns="http://www.w3.org/2000/svg" className={`translate-x-[-10px] sm:translate-x-0 ${compact ? "h-12" : "h-20"} sm:h-24 md:h-28 lg:h-32 xl:h-36 w-auto transition-[height] duration-300 ease-out text-[#23443D] dark:text-[#9ED9CB]`}>
           <defs>
             <radialGradient id="jadeBase" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
               gradientTransform="translate(126 118) rotate(35) scale(115 115)">
@@ -483,6 +492,7 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
         {accountsEnabled && (
           <AccountAvatarMobile menuOpen={open} onOpenMenu={() => { setSearchOpen(false); setOpen((o) => { if (!o) closeDrawer(); return !o; }); }} />
         )}
+        {!dock && (<>
         <button
           onClick={() => { setOpen(false); setMobileProductsOpen(false); openDrawer(); }}
           aria-label={`Open cart (${count} items)`}
@@ -514,6 +524,7 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
             </svg>
           )}
         </button>
+        </>)}
       </div>
 
       {/* Search overlay */}
@@ -589,7 +600,7 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
       {/* Mobile dropdown */}
       {open && (
         <div className="absolute top-full left-0 right-0 z-50 bg-white dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 sm:hidden overflow-y-auto max-h-[calc(100dvh-5rem)]">
-          <ul className="flex flex-col px-6 py-4 gap-1 text-sm font-medium text-gray-600 dark:text-gray-300">
+          <ul className={`flex flex-col px-6 pt-4 ${dock ? "pb-24" : "pb-4"} gap-1 text-sm font-medium text-gray-600 dark:text-gray-300`}>
             <li>
               <Link
                 href="/"

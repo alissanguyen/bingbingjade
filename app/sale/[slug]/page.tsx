@@ -9,6 +9,7 @@ import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { categoryLabel, categoryEmoji } from "@/lib/campaign-categories";
 import { ProductCardImage } from "@/app/products/ProductCardImage";
 import { ProductCardLink } from "@/app/products/ProductCardLink";
+import { CardBadges, ImageBadge, discountPercent, priceBadgeLabel } from "@/app/components/badges/ProductBadge";
 
 export const revalidate = 120;
 
@@ -280,24 +281,21 @@ export default async function SalePage({ params }: { params: Promise<{ slug: str
                     {isSold && (
                       <div className="absolute inset-0 bg-black/40 z-10 pointer-events-none" />
                     )}
-                    {isSold && (
-                      <div className="absolute top-2 left-2 z-20 bg-white/80 dark:bg-gray-950/80 backdrop-blur-sm text-gray-500 dark:text-gray-400 text-[9px] sm:text-[12px] font-medium tracking-widest uppercase px-2.5 py-1 rounded-full">Sold</div>
-                    )}
-                    {/* Status badges (only for available products) */}
-                    {!isSold && p.status === "on_sale" && !cp.resolvedEventPrice && (
-                      <div className="absolute top-2 left-2 z-10 bg-rose-500 text-white text-[9px] sm:text-[12px] font-semibold uppercase tracking-widest px-2 py-0.5">Sale</div>
-                    )}
-                    {!isSold && cp.resolvedEventPrice != null && (
-                      <div className="absolute top-2 left-2 z-10 bg-emerald-600 text-white text-[9px] sm:text-[12px] font-semibold uppercase tracking-widest px-2 py-0.5">
-                        {campaign.name}
+                    {(isSold || p.status === "on_sale" || cp.resolvedEventPrice != null) && (
+                      <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20">
+                        {isSold ? (
+                          <ImageBadge tone="sold">Sold</ImageBadge>
+                        ) : (
+                          <ImageBadge tone="price">
+                            {priceBadgeLabel(cp.resolvedEventPrice != null ? campaign.name : "Sale", p.show_price ? discountPercent(p.price_display_usd, displayPrice) : null)}
+                          </ImageBadge>
+                        )}
                       </div>
-                    )}
-                    {!isSold && p.quick_ship && (
-                      <div className="absolute top-2 right-2 z-10 rounded-full bg-sky-500 text-white text-[9px] sm:text-[12px] font-semibold uppercase tracking-widest px-2 py-0.5">Ship Now</div>
                     )}
                   </ProductCardImage>
 
-                  <div className={`p-3 flex-1 flex flex-col ${isSold ? "opacity-60" : ""}`}>
+                  <CardBadges shipNow={!isSold && !!p.quick_ship} className="px-3 pt-3" />
+                  <div className={`p-3 [.ProductCard_Badges~&]:pt-2 flex-1 flex flex-col ${isSold ? "opacity-60" : ""}`}>
                     <p className="text-[10px] font-semibold uppercase tracking-widest text-emerald-700 dark:text-emerald-400 mb-0.5">
                       {p.category}
                     </p>

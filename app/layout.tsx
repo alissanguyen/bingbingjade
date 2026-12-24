@@ -14,6 +14,9 @@ import { AnalyticsPageView } from "./components/analytics/AnalyticsPageView";
 import { AnnouncementBanner } from "./components/AnnouncementBanner";
 import { BannerErrorBoundary } from "./components/BannerErrorBoundary";
 import { WhatsAppFloatingButton } from "./components/WhatsAppFloatingButton";
+import { SiteHeader } from "./components/mobile/SiteHeader";
+import { MobileDock } from "./components/mobile/MobileDock";
+import { STAFF_PREFIXES } from "./components/mobile/dock-routes";
 import { RefCapture } from "./components/RefCapture";
 import { EngagementConfig } from "./components/EngagementConfig";
 import { customerAccountsEnabled, engagementTrackingEnabled, phase2Enabled } from "@/lib/customer-platform/flags";
@@ -61,7 +64,7 @@ export const metadata: Metadata = {
   },
 };
 
-const ADMIN_PREFIXES = ["/orders-admin", "/customers-admin", "/edit", "/add", "/admin", "/products-admin", "/vendors", "/profile", "/coupons-admin", "/subscribers-admin", "/upload-bingbing-gallery"];
+const ADMIN_PREFIXES = STAFF_PREFIXES;
 
 const GA_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID;
 const CLARITY_ID = process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID;
@@ -111,7 +114,8 @@ export default async function RootLayout({
             <>{children}</>
           ) : (
             <>
-              <header className="sticky top-0 z-40 bg-white dark:bg-gray-950">
+              <SiteHeader
+                banners={<>
                 {/* New drop / announcement banner */}
                 <BannerErrorBoundary><AnnouncementBanner /></BannerErrorBoundary>
                 {testDeployment && (
@@ -135,11 +139,13 @@ export default async function RootLayout({
                     .
                   </div>
                 )}
+                </>}
+              >
                 <div className="border-b border-gray-200 dark:border-gray-800">
                   <Navbar collections={navCollections ?? []} accountsEnabled={accountsEnabled} />
                 </div>
                 {!isAdmin && <CategoryBar />}
-              </header>
+              </SiteHeader>
 
               {/* CartDrawer must be outside the header so it sits in the root stacking context,
                   allowing the sticky header (z-40) to always render above it (z-30) */}
@@ -223,6 +229,7 @@ export default async function RootLayout({
                   </div>
                 </div>
               </footer>
+              <MobileDock />
             </>
           )}
           </SavedProvider>
