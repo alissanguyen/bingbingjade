@@ -49,23 +49,37 @@ export function SaveButton({
     );
   }
 
-  const image = variant === "image";
+  if (variant === "image") {
+    // Sits on a photo: the same white frosted backing in light and dark mode,
+    // so it stays visible on dark images. Heart only on mobile, "Save ♡" on ≥sm.
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-pressed={saved}
+        aria-label={label}
+        title={saved ? "Saved" : "Save this piece"}
+        className={`absolute top-3 right-3 z-20 inline-flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-full bg-white/90 px-0 sm:px-4 text-sm font-medium shadow-sm backdrop-blur-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+          saved ? "text-rose-500" : "text-gray-700 hover:text-rose-500"
+        } ${className ?? ""}`}
+      >
+        <span className="hidden sm:inline">{saved ? "Saved" : "Save"}</span>
+        <Heart filled={saved} size={18} />
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={saved}
       aria-label={label}
-      title={image ? (saved ? "Saved" : "Save this piece") : undefined}
-      className={image
-        ? `absolute top-3 right-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-            saved ? "text-rose-500" : "text-gray-600 dark:text-gray-300 hover:text-rose-500"
-          } ${className ?? ""}`
-        : `absolute top-2 right-2 sm:top-3 sm:right-3 z-20 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+      className={`absolute top-2 right-2 sm:top-3 sm:right-3 z-20 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
         saved ? "text-rose-500" : "text-gray-500 dark:text-gray-300 hover:text-rose-500"
       } ${className ?? ""}`}
     >
-      <Heart filled={saved} size={image ? 18 : 14} />
+      <Heart filled={saved} size={14} />
     </button>
   );
 }
