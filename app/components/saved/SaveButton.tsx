@@ -14,7 +14,8 @@ export function SaveButton({
 }: {
   productId: string;
   productName: string;
-  variant?: "card" | "detail";
+  /** card = small heart on a card image · image = larger heart on the listing gallery · detail = labelled pill */
+  variant?: "card" | "image" | "detail";
   className?: string;
 }) {
   const { features, isSaved, toggle, mode } = usePhase2();
@@ -48,17 +49,23 @@ export function SaveButton({
     );
   }
 
+  const image = variant === "image";
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={saved}
       aria-label={label}
-      className={`absolute top-2 right-2 sm:top-3 sm:right-3 z-20 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+      title={image ? (saved ? "Saved" : "Save this piece") : undefined}
+      className={image
+        ? `absolute top-3 right-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+            saved ? "text-rose-500" : "text-gray-600 dark:text-gray-300 hover:text-rose-500"
+          } ${className ?? ""}`
+        : `absolute top-2 right-2 sm:top-3 sm:right-3 z-20 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-white/85 dark:bg-gray-950/75 backdrop-blur-sm shadow-sm transition-transform hover:scale-105 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
         saved ? "text-rose-500" : "text-gray-500 dark:text-gray-300 hover:text-rose-500"
       } ${className ?? ""}`}
     >
-      <Heart filled={saved} size={14} />
+      <Heart filled={saved} size={image ? 18 : 14} />
     </button>
   );
 }
