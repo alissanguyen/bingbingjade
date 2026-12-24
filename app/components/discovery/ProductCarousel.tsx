@@ -9,6 +9,7 @@ import { SaveButton } from "@/app/components/saved/SaveButton";
 import { COLOR_SWATCHES } from "@/lib/catalog/taxonomy";
 import { formatUsd } from "@/lib/catalog/effective-price";
 import type { PublicCard } from "@/lib/catalog/public-cards";
+import { CardBadges, ImageBadge, discountPercent, priceBadgeLabel } from "@/app/components/badges/ProductBadge";
 import { trackEngagement } from "@/lib/engagement/client";
 import type { RecommendationSection } from "@/lib/engagement/events";
 
@@ -121,25 +122,15 @@ export function ProductCarousel({
                 className="group rounded-2xl overflow-hidden transition-all duration-500 block bg-white dark:bg-gray-900 shadow-[0_2px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.3)] hover:shadow-[0_16px_48px_rgba(0,0,0,0.13)] dark:hover:shadow-[0_16px_48px_rgba(0,0,0,0.5)] hover:-translate-y-1"
               >
                 <ProductCardImage images={p.images} name={p.name}>
-                  <div className="absolute top-1.5 left-1.5 sm:top-2.5 sm:left-2.5 z-10 flex flex-col gap-1">
-                    {isOnSale && (
-                      <div className="self-start bg-red-500/90 text-white text-[10px] sm:text-xs font-semibold px-1.5 sm:px-2.5 py-0.5 sm:py-1 shadow">On Sale</div>
-                    )}
-                    {p.isClearance && (
-                      <div className="self-start bg-amber-800/85 backdrop-blur-sm text-amber-100 text-[10px] sm:text-xs font-semibold uppercase tracking-wider px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-sm">Clearance</div>
-                    )}
-                  </div>
-                  {p.quickShip && (
-                    <div className="absolute bottom-1.5 right-1.5 sm:bottom-2.5 sm:right-2.5 z-10">
-                      <div className="flex items-center gap-1 sm:gap-1.5 bg-sky-950 border border-sky-400/60 text-sky-300 text-[10px] sm:text-xs font-semibold px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-full" style={{ boxShadow: "0 0 8px 1px rgba(56,189,248,0.35)" }}>
-                        <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shadow-[0_0_4px_1px_rgba(56,189,248,0.8)]" />
-                        Ship Now
-                      </div>
+                  {(isOnSale || p.isClearance) && (
+                    <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 z-10">
+                      <ImageBadge tone="price">{priceBadgeLabel(isOnSale ? "Sale" : "Clearance", discountPercent(p.compareAt, p.price))}</ImageBadge>
                     </div>
                   )}
                 </ProductCardImage>
 
-                <div className="p-2.5 sm:p-4">
+                <CardBadges shipNow={p.quickShip} className="px-2.5 pt-2.5 sm:px-4 sm:pt-4" />
+                <div className="p-2.5 sm:p-4 [.ProductCard_Badges~&]:pt-2 sm:[.ProductCard_Badges~&]:pt-3">
                   <div className="flex items-center gap-2 mb-1 sm:mb-2">
                     <span className="text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">{getCategoryLabel(p.category)}</span>
                     {p.textures.length > 0 && <span className="hidden sm:inline text-xs text-gray-400 dark:text-gray-500">· {p.textures.join(" · ")}</span>}

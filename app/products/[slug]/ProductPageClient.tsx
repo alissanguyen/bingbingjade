@@ -243,6 +243,8 @@ export function ProductPageClient({ product, productImages, productVideos, optio
           category={getCategoryLabel(product.category)}
           activeIndex={activeImageIndex}
         />
+        {/* Same place as on product cards: top-right of the image. */}
+        <SaveButton productId={product.id} productName={product.name} variant="image" />
         {showImageSaleBadge && (
           <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 pointer-events-none">
             <div className="bg-red-500/90 text-white text-xs font-semibold px-2.5 py-1.5 shadow">
@@ -288,7 +290,6 @@ export function ProductPageClient({ product, productImages, productVideos, optio
           <span className={`IndividualProduct_Origin mt-1 shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${ORIGIN_BADGE[product.origin] ?? "border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400"}`}>
             {product.origin}
           </span>
-          <SaveButton productId={product.id} productName={product.name} variant="detail" className="ml-auto" />
         </div>
         <RecentlyViewedRecorder productId={product.id} published={product.is_published !== false} />
 

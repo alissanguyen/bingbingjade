@@ -63,6 +63,14 @@ function ensureGreeting(needAvatar: boolean) {
   }
   greetingRequest = fetch("/api/customer-auth/avatar", { credentials: "same-origin", cache: "no-store" })
     .then(async (res) => {
+      if (res.status === 401) {
+        // No real session behind the hint: show signed out. The response also
+        // expires the cookies; clearing them here covers a blocked Set-Cookie.
+        document.cookie = "bbj_signed_in=; Max-Age=0; Path=/";
+        document.cookie = `${CUSTOMER_AVATAR_COOKIE}=; Max-Age=0; Path=/`;
+        try { sessionStorage.removeItem(GREETING_KEY); } catch { /* private mode */ }
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { name?: string | null; username?: string | null };
       try { sessionStorage.setItem(GREETING_KEY, JSON.stringify({ name: data.name ?? null, username: data.username ?? null } satisfies Greeting)); } catch { /* private mode */ }
@@ -89,10 +97,21 @@ export function useCustomerAvatar(): { signedIn: boolean; avatar: string | null;
   return { signedIn, avatar, greeting };
 }
 
-/** The signed-in mark: the customer's default avatar, or a neutral jade ring while it loads. */
+/**
+ * The signed-in mark: the customer's default avatar. Until it is known (it
+ * loads, or the sign-in turns out to be stale) a person icon, never an
+ * empty circle, which read as an avatar for nobody.
+ */
 export function SignedInAvatar({ avatar, size = 26 }: { avatar: string | null; size?: number }) {
   if (avatar === null) {
-    return <span aria-hidden="true" style={{ width: size, height: size }} className="inline-block rounded-full bg-emerald-50 dark:bg-emerald-950 ring-2 ring-emerald-200 dark:ring-emerald-800" />;
+    const icon = Math.round(size * 0.62);
+    return (
+      <span aria-hidden="true" style={{ width: size, height: size }} className="inline-flex items-center justify-center rounded-full text-gray-600 dark:text-gray-300">
+        <svg xmlns="http://www.w3.org/2000/svg" width={icon} height={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" />
+        </svg>
+      </span>
+    );
   }
   return <CustomerAvatar avatarKey={avatar} size={size} />;
 }

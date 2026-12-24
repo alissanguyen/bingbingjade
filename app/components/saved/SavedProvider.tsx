@@ -205,7 +205,7 @@ export function SavedProvider({ features, children }: { features: Phase2ClientFe
     <SavedContext.Provider value={value}>
       {children}
       {features.saved && (
-        <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 bottom-5 z-[60] flex justify-center px-4">
+        <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 bottom-24 sm:bottom-5 z-[60] flex justify-center px-4">
           {toast && (
             <div className="pointer-events-auto max-w-sm rounded-full bg-gray-900/90 dark:bg-gray-100/95 px-4 py-2.5 text-center text-xs sm:text-sm text-white dark:text-gray-900 shadow-lg">
               {toast}{" "}
