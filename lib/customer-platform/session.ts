@@ -217,6 +217,16 @@ export async function endCurrentCustomerSession(reason = "sign_out"): Promise<vo
   jar.set(CUSTOMER_AVATAR_COOKIE, "", { ...cookieOptions(0), httpOnly: false });
 }
 
+/**
+ * Expire the display-only hint cookies (bbj_signed_in, bbj_avatar). For when
+ * they outlive the real session (expired, revoked, or set by another app on
+ * the same host), so the navbar stops drawing a signed-in avatar.
+ */
+export function clearCustomerHintCookies(jar: Awaited<ReturnType<typeof cookies>>): void {
+  jar.set(CUSTOMER_HINT_COOKIE, "", { ...cookieOptions(0), httpOnly: false });
+  jar.set(CUSTOMER_AVATAR_COOKIE, "", { ...cookieOptions(0), httpOnly: false });
+}
+
 /** Revoke every session of a customer (sign out everywhere / admin action). */
 export async function revokeAllCustomerSessions(customerId: string, reason: string): Promise<number> {
   const { data } = await supabaseAdmin

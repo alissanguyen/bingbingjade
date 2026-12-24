@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { customerAccountsEnabled } from "@/lib/customer-platform/flags";
-import { customerGreetingName, getCustomerSession, setCustomerAvatarCookie } from "@/lib/customer-platform/session";
+import { clearCustomerHintCookies, customerGreetingName, getCustomerSession, setCustomerAvatarCookie } from "@/lib/customer-platform/session";
 import { getCustomerIdentity } from "@/lib/customer-platform/identity-server";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,11 @@ const NO_STORE = { "Cache-Control": "private, no-store" };
 export async function GET() {
   if (!customerAccountsEnabled()) return NextResponse.json({ error: "Not found" }, { status: 404, headers: NO_STORE });
   const session = await getCustomerSession();
-  if (!session) return NextResponse.json({ signedIn: false }, { status: 401, headers: NO_STORE });
+  if (!session) {
+    // The signed-in hint outlived the session: expire it so the navbar shows signed out.
+    clearCustomerHintCookies(await cookies());
+    return NextResponse.json({ signedIn: false }, { status: 401, headers: NO_STORE });
+  }
   const identity = await getCustomerIdentity(session.customer.id);
   const avatar = setCustomerAvatarCookie(await cookies(), identity.avatarKey);
   return NextResponse.json(
