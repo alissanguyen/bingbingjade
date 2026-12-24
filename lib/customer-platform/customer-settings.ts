@@ -29,21 +29,7 @@ export function parseBirthday(body: unknown): { ok: true; value: { month: number
   return { ok: true, value: { month, day } };
 }
 
-export type BirthdayState = { month: number | null; day: number | null; lockedAt: string | null };
-
-/**
- * Change policy. While no birthday benefit has been issued (birthday_locked_at
- * is NULL — always the case in Phase 2) customers edit freely. Once Phase 3
- * locks it, a different date goes through an admin-reviewed correction
- * request instead. Phase 3 must ALSO key issuance on (customer, year), so a
- * changed date can never earn a second benefit in the same year.
- */
-export function birthdayChangeDecision(current: BirthdayState, next: { month: number; day: number } | null): "noop" | "update" | "clear" | "request" {
-  if (next === null) return current.month == null ? "noop" : "clear";
-  if (current.month === next.month && current.day === next.day) return "noop";
-  if (current.lockedAt) return "request";
-  return "update";
-}
+// Lock and reward rules: ./birthday-rewards.ts (Phase 2.1).
 
 export function formatBirthday(month: number | null, day: number | null): string | null {
   if (!month || !day) return null;

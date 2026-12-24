@@ -3,6 +3,7 @@ import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import { CustomerDetailClient } from "./CustomerDetailClient";
 import { CustomerAccountPanel } from "./CustomerAccountPanel";
 import { CustomerPreferencesPanel } from "./CustomerPreferencesPanel";
+import { BirthdayRewardsPanel } from "./BirthdayRewardsPanel";
 import { TestAccountPanel } from "./TestAccountPanel";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
       {showAccountPanel && <TestAccountPanel customerId={id} />}
       {showAccountPanel && <CustomerAccountPanel customerId={id} />}
       {showAccountPanel && <CustomerPreferencesPanel customerId={id} />}
+      {showAccountPanel && <BirthdayRewardsPanel customerId={id} />}
       <CustomerDetailClient />
     </>
   );

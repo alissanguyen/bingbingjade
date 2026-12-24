@@ -42,6 +42,7 @@ export const TEST_DEPLOYMENT_CALLABLE_FUNCTIONS: ReadonlySet<string> = new Set([
   "customer_account_link", // sign-in (called without historical backfill here)
   "customer_auth_rate_check",
   "record_customer_recent_view",
+  "customer_save_birthday", // test accounts only (session.ts); issuance stays refused
   "refresh_product_engagement_stats_test", // writes only the …_test aggregates
   // read-only (STABLE)
   "storefront_facet_counts",

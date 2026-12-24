@@ -485,7 +485,7 @@ export async function getCustomerCoupons(customer: { id: string; email: string }
     return {
       id: c.id,
       code: c.code,
-      title: c.coupon_purpose === "giveaway" ? "A gift for you" : c.coupon_purpose === "retention" ? "We'd love to see you again" : c.coupon_purpose === "thank_you" ? "Thank you" : c.name,
+      title: c.coupon_purpose === "birthday" ? "Happy birthday ♡" : c.coupon_purpose === "giveaway" ? "A gift for you" : c.coupon_purpose === "retention" ? "We'd love to see you again" : c.coupon_purpose === "thank_you" ? "Thank you" : c.name,
       discountLabel: couponDiscountLabel(c),
       status: couponWalletStatus({ active: c.active, starts_at: c.starts_at, ends_at: c.ends_at, max_total_redemptions: c.max_total_redemptions, redemption_count: redemptionCount }),
       minimumOrderUsd: c.minimum_order_amount != null ? Number(c.minimum_order_amount) : null,

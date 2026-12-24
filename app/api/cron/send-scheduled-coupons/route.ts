@@ -1,19 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendCouponEmail } from "@/lib/coupon-lifecycle";
+import { phase2AccountFeature } from "@/lib/customer-platform/flags";
+import { runBirthdayRewardJob, type BirthdayJobResult } from "@/lib/customer-platform/birthday-rewards-server";
 
 // GET /api/cron/send-scheduled-coupons
 // Called by Vercel Cron hourly — handles three jobs:
 //   1. Scheduled initial sends (scheduled_send_at has passed, email_sent_at is null)
 //   2. Reminder 1 — 30 days after email_sent_at, if unredeemed
 //   3. Reminder 2 — 60 days after email_sent_at, if unredeemed ("expiring soon" email)
+//   4. Birthday rewards (Phase 2.1, when "birthday" and "birthday_rewards" are
+//      both in CUSTOMER_PHASE2_FEATURES): issue + email each eligible customer's
+//      coupon 7 days before their birthday. Idempotent — see birthday-rewards-server.ts.
 //
 // Every send goes through sendCouponEmail, so the cron obeys the same
 // eligibility rules as the admin modal (no reminders for expired, inactive or
 // fully redeemed coupons), shares its duplicate-send guard, and never changes
 // a coupon's expiration. email_sent_at is the FIRST initial send — resends no
 // longer overwrite it, so the reminder schedule doesn't reset.
+// Room for the birthday step's bounded batches; it stops itself well before this.
+export const maxDuration = 300;
+
 export async function GET(req: NextRequest) {
+  const startedAt = Date.now();
   const authHeader = req.headers.get("authorization");
   if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -57,6 +66,7 @@ export async function GET(req: NextRequest) {
     .select("id, code, customer_email, coupon_purpose, discount_type, discount_value, ends_at")
     .not("customer_email", "is", null)
     .not("email_sent_at", "is", null)
+    .or("coupon_purpose.is.null,coupon_purpose.neq.birthday") // 30-day birthday coupons get no 30/60-day reminders
     .is("reminder1_sent_at", null)
     .lte("email_sent_at", reminder1Cutoff)
     .gt("ends_at", now.toISOString()); // still valid
@@ -79,6 +89,7 @@ export async function GET(req: NextRequest) {
     .select("id, code, customer_email, coupon_purpose, discount_type, discount_value, ends_at")
     .not("customer_email", "is", null)
     .not("email_sent_at", "is", null)
+    .or("coupon_purpose.is.null,coupon_purpose.neq.birthday") // 30-day birthday coupons get no 30/60-day reminders
     .not("reminder1_sent_at", "is", null)
     .is("reminder2_sent_at", null)
     .lte("email_sent_at", reminder2Cutoff)
@@ -95,5 +106,16 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json(results);
+  // ── 4. Birthday rewards ────────────────────────────────────────────────────
+  let birthday: BirthdayJobResult | "off" | "error" = "off";
+  if (phase2AccountFeature("birthday") && phase2AccountFeature("birthday_rewards")) {
+    try {
+      birthday = await runBirthdayRewardJob(now, { deadlineMs: startedAt + 250_000 });
+    } catch (err) {
+      console.error("[send-scheduled-coupons] birthday rewards failed:", err instanceof Error ? err.message : err);
+      birthday = "error";
+    }
+  }
+
+  return NextResponse.json({ ...results, birthday });
 }

@@ -328,27 +328,39 @@ export function buildBroadcastHtml(params: {
 
 export function buildCustomerCouponHtml(params: {
   couponCode: string;
-  purpose: "thank_you" | "retention" | "giveaway";
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday";
   discountLabel: string;
   expiresAt?: Date | null;
+  /** Birthday coupons only: shown under the expiry (other purposes unchanged). */
+  minimumOrderUsd?: number | null;
 }): string {
   const siteUrl = getSiteUrl();
   const { couponCode, purpose, discountLabel, expiresAt } = params;
+  const minimumLine =
+    purpose === "birthday" && params.minimumOrderUsd != null && params.minimumOrderUsd > 0
+      ? `<p style="margin:4px 0 0;font-size:13px;color:#6b7280;">With a merchandise purchase of $${Number(params.minimumOrderUsd).toFixed(0)} or more &middot; one use</p>`
+      : "";
 
   const eyebrow =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? "BingBing Jade &nbsp;·&nbsp; Happy Birthday"
+      : purpose === "thank_you"
       ? "BingBing Jade &nbsp;·&nbsp; Thank You"
       : purpose === "giveaway"
       ? "BingBing Jade &nbsp;·&nbsp; A Gift for You"
       : "BingBing Jade &nbsp;·&nbsp; We Miss You";
   const headline =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? "Happy birthday,<br>from all of us"
+      : purpose === "thank_you"
       ? "A little gift,<br>just for you"
       : purpose === "giveaway"
       ? "Enjoy your gift"
       : "It&rsquo;s been a while &mdash;<br>here&rsquo;s something special";
   const bodyText =
-    purpose === "thank_you"
+    purpose === "birthday"
+      ? `We&rsquo;d love to celebrate your birthday with you. Here&rsquo;s a personal birthday gift to treat yourself to something beautiful &mdash; with love from BingBing Jade. &#9825;`
+      : purpose === "thank_you"
       ? `Thank you so much for your order &mdash; it means the world to us. As a small token of our appreciation, we&rsquo;ve put together a personal discount, just for you. We hope to see you again soon!`
       : purpose === "giveaway"
       ? `We&rsquo;re so happy to share this with you. Here&rsquo;s your personal coupon &mdash; a little something we hope you&rsquo;ll enjoy. Use it whenever you&rsquo;re ready; there&rsquo;s no rush.`
@@ -419,6 +431,7 @@ export function buildCustomerCouponHtml(params: {
                   <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:44px;font-weight:800;color:#065f46;letter-spacing:0.22em;">${couponCode}</p>
                   <p style="margin:14px 0 0;font-size:17px;font-weight:700;color:#065f46;">${discountLabel}</p>
                   ${expiryStr ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;">Valid until ${expiryStr}</p>` : ""}
+                  ${minimumLine}
                 </td>
               </tr>
             </table>
@@ -460,10 +473,11 @@ export function buildCustomerCouponHtml(params: {
 }
 
 export function customerCouponSubject(
-  purpose: "thank_you" | "retention" | "giveaway",
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday",
   couponCode: string,
   discountLabel: string
 ): string {
+  if (purpose === "birthday") return `Happy birthday from BingBing Jade: ${discountLabel} for you`;
   return purpose === "thank_you"
     ? `A thank-you gift from BingBing Jade: ${couponCode}`
     : purpose === "giveaway"
@@ -484,10 +498,11 @@ export function customerCouponReminderSubject(reminderNumber: 1 | 2): string {
 export async function sendCustomerCouponEmail(params: {
   customerEmail: string;
   couponCode: string;
-  purpose: "thank_you" | "retention" | "giveaway";
+  purpose: "thank_you" | "retention" | "giveaway" | "birthday";
   discountLabel: string;
   expiresAt?: Date | null;
   scheduledAt?: string | null;
+  minimumOrderUsd?: number | null;
 }): Promise<void> {
   const resend = getResend();
   if (!resend) return;
@@ -505,7 +520,8 @@ export async function sendCustomerCouponEmail(params: {
     couponCode,
     purpose,
     discountLabel,
-    expiresAt
+    expiresAt,
+    minimumOrderUsd: params.minimumOrderUsd ?? null
   });
 
   const subject = customerCouponSubject(purpose, couponCode, discountLabel);

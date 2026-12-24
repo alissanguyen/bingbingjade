@@ -537,7 +537,11 @@ describe("database write backstop on a test deployment", () => {
   it("the writable lists hold no financial, order, product or inventory table", () => {
     const forbidden = /^(orders?|order_|payment|store_credit|coupon|discount|products?$|product_|inventory|reservation|shipment|refund|payout|campaign|claim|sourcing)/;
     for (const t of TEST_DEPLOYMENT_WRITABLE_TABLES) expect(t, t).not.toMatch(/^(orders?|order_.*|payments?|store_credit.*|coupon.*|products?|product_options|inventory.*|reservations?|shipments?)$/);
-    for (const fn of TEST_DEPLOYMENT_CALLABLE_FUNCTIONS) if (!["customer_account_link", "customer_auth_rate_check", "record_customer_recent_view", "refresh_product_engagement_stats_test", "storefront_facet_counts", "listing_health_trend", "image_path_is_referenced"].includes(fn)) expect.fail(fn);
+    // customer_save_birthday writes only customer_settings + audit_logs (both above); issue_birthday_reward
+    // (which creates a coupon) and admin_birthday_action must never be callable on a test deployment.
+    expect(TEST_DEPLOYMENT_CALLABLE_FUNCTIONS.has("issue_birthday_reward")).toBe(false);
+    expect(TEST_DEPLOYMENT_CALLABLE_FUNCTIONS.has("admin_birthday_action")).toBe(false);
+    for (const fn of TEST_DEPLOYMENT_CALLABLE_FUNCTIONS) if (!["customer_account_link", "customer_auth_rate_check", "record_customer_recent_view", "customer_save_birthday", "refresh_product_engagement_stats_test", "storefront_facet_counts", "listing_health_trend", "image_path_is_referenced"].includes(fn)) expect.fail(fn);
     expect([...TEST_DEPLOYMENT_WRITABLE_TABLES].filter((t) => forbidden.test(t))).toEqual([]);
   });
 

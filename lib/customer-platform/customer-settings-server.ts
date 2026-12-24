@@ -6,7 +6,7 @@
 import { supabaseAdmin } from "../supabase-admin";
 import { logAudit } from "../audit";
 import {
-  DEFAULT_SETTINGS, SETTINGS_COLUMNS, birthdayChangeDecision,
+  DEFAULT_SETTINGS, SETTINGS_COLUMNS,
   type CustomerSettingsRow, type NotificationSettings,
 } from "./customer-settings";
 import { PREFERENCE_COLUMNS, rowToPreferences, type JadePreferences } from "./preferences";
@@ -55,57 +55,7 @@ export async function clearJadePreferences(customerId: string): Promise<void> {
   if (error) throw new Error("preferences_clear_failed");
 }
 
-// ── Birthday ────────────────────────────────────────────────────────────────
-
-export type BirthdaySaveResult =
-  | { ok: true; outcome: "noop" | "update" | "clear" | "request_submitted" | "request_pending" }
-  | { ok: false; status: number; error: string };
-
-export async function saveBirthday(customerId: string, next: { month: number; day: number } | null): Promise<BirthdaySaveResult> {
-  const current = await getCustomerSettings(customerId);
-  const decision = birthdayChangeDecision({ month: current.birth_month, day: current.birth_day, lockedAt: current.birthday_locked_at }, next);
-  const now = new Date().toISOString();
-
-  if (decision === "noop") return { ok: true, outcome: "noop" };
-
-  if (decision === "request") {
-    // Locked after a benefit (Phase 3): route through the existing reviewed
-    // correction request. One open request per type is enforced by the DB.
-    const { error } = await supabaseAdmin.from("customer_account_requests").insert({
-      customer_id: customerId,
-      request_type: "correction",
-      details: { field: "birthday", requested_month: next!.month, requested_day: next!.day },
-    });
-    if (error) {
-      if (error.code === "23505") return { ok: true, outcome: "request_pending" };
-      return { ok: false, status: 500, error: "We couldn't submit your request. Please try again." };
-    }
-    await logAudit({ actorUserId: `customer:${customerId}`, action: "customer.birthday_change_requested", entityType: "customer", entityId: customerId, newValue: { month: next!.month, day: next!.day } });
-    return { ok: true, outcome: "request_submitted" };
-  }
-
-  const previous = current.birth_month ? { month: current.birth_month, day: current.birth_day } : null;
-  if (decision === "clear") {
-    await upsertSettings(customerId, { birth_month: null, birth_day: null, birthday_updated_at: now });
-  } else {
-    await upsertSettings(customerId, {
-      birth_month: next!.month,
-      birth_day: next!.day,
-      birthday_first_provided_at: current.birthday_first_provided_at ?? now,
-      birthday_updated_at: now,
-      birthday_change_count: previous ? current.birthday_change_count + 1 : current.birthday_change_count,
-    });
-  }
-  await logAudit({
-    actorUserId: `customer:${customerId}`,
-    action: decision === "clear" ? "customer.birthday_cleared" : previous ? "customer.birthday_changed" : "customer.birthday_added",
-    entityType: "customer",
-    entityId: customerId,
-    previousValue: previous,
-    newValue: decision === "clear" ? null : next,
-  });
-  return { ok: true, outcome: decision };
-}
+// Birthday saves: lib/customer-platform/birthday-rewards-server.ts (locked, migration_158).
 
 // ── Notifications ───────────────────────────────────────────────────────────
 
