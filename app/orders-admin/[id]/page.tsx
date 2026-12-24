@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { AdminBarServer } from "@/app/components/AdminBarServer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { resolveFirstImageUrl } from "@/lib/storage";
-import { computeOrderRevenue, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow } from "@/lib/revenue";
+import { computeOrderRevenue, isRefundRow, storeCreditRefundCentsByOrder, REFUND_LIKE_STORE_CREDIT_REASONS, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow, type StoreCreditReasonForRevenue } from "@/lib/revenue";
 import { OrderDetailClient } from "./OrderDetailClient";
 import { PricingBreakdownCard, type PricingBreakdown } from "./PricingBreakdownCard";
 import type { OrderRefundLine } from "./OrderDetailClient";
@@ -92,23 +92,59 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // The ledger is also needed for refunds: each Stripe refund is its own
   // negative row (lib/stripe-refund-sync.ts).
   let revenue = null as ReturnType<typeof computeOrderRevenue> | null;
-  const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
-    supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status, payment_type, provider_transaction_id, payment_date").eq("order_id", id),
+  // Store credit given back for this order (refund-like credits issued from
+  // it, credit restored after cancellation) and Stripe's own record (synced
+  // balance transactions) — used to explain or flag a cancelled order.
+  const pi = order.stripe_payment_intent_id as string | null;
+  const [{ data: payments }, { data: claimRefunds }, { data: sourceCredits }, { data: restoredTxns }, stripeTxnsRes] = await Promise.all([
+    supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status, payment_type, payment_provider, provider_transaction_id, payment_date").eq("order_id", id),
     supabaseAdmin.from("claim_refunds").select("amount_usd, status, stripe_refund_id, initiated_at").eq("order_id", id),
+    supabaseAdmin.from("store_credits").select("id, code, reason, original_amount_cents, remaining_amount_cents, status, issued_at, source_order_id").eq("source_order_id", id),
+    supabaseAdmin.from("store_credit_transactions").select("order_id, transaction_type, amount_cents, created_at, store_credit_id").eq("order_id", id).eq("transaction_type", "restored"),
+    pi
+      ? supabaseAdmin.from("stripe_balance_transactions").select("reporting_category, amount_cents").eq("payment_intent_id", pi)
+      : Promise.resolve({ data: null, error: null }),
   ]);
+  const refundLikeCredits = (sourceCredits ?? []).filter((c) => REFUND_LIKE_STORE_CREDIT_REASONS.has(c.reason as StoreCreditReasonForRevenue));
   const refunds: OrderRefundLine[] = [
     ...(payments ?? [])
-      .filter((p) => (p.payment_type === "refund" || Number(p.amount_paid_usd) < 0) && p.payment_status !== "failed" && p.payment_status !== "pending")
-      .map((p) => ({ amountCents: Math.round(Math.abs(Number(p.amount_paid_usd)) * 100), date: p.payment_date as string | null, reference: p.provider_transaction_id as string | null, source: "stripe" as const })),
+      .filter((p) => isRefundRow(p) && p.payment_status !== "failed" && p.payment_status !== "pending")
+      .map((p) => ({
+        amountCents: Math.round(Math.abs(Number(p.amount_paid_usd)) * 100),
+        date: p.payment_date as string | null,
+        reference: p.provider_transaction_id as string | null,
+        source: (p.payment_provider === "stripe" ? "stripe" : "manual") as OrderRefundLine["source"],
+        label: p.payment_provider === "stripe" ? undefined : String(p.payment_provider ?? "manual"),
+      })),
     ...(claimRefunds ?? [])
       .filter((r) => r.status === "succeeded")
       .map((r) => ({ amountCents: Math.round(Number(r.amount_usd) * 100), date: r.initiated_at as string | null, reference: r.stripe_refund_id as string | null, source: "claim" as const })),
+    ...refundLikeCredits.map((c) => ({
+      amountCents: c.original_amount_cents as number, date: c.issued_at as string | null, reference: c.code as string | null,
+      source: "store_credit" as const, creditId: c.id as string, label: String(c.reason).replace(/_/g, " "),
+    })),
+    ...(restoredTxns ?? []).map((t) => ({
+      amountCents: Math.abs(t.amount_cents as number), date: t.created_at as string | null, reference: null,
+      source: "store_credit" as const, creditId: t.store_credit_id as string, label: "credit restored",
+    })),
   ].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
-  if ((order.store_credit_used_cents ?? 0) > 0 || refunds.length > 0) {
+  const stripeTxns = stripeTxnsRes.error ? null : (stripeTxnsRes.data as { reporting_category: string | null; amount_cents: number }[] | null);
+  const isCancelledOrder = order.order_status === "order_cancelled" || order.order_status === "order_refunded";
+  if ((order.store_credit_used_cents ?? 0) > 0 || refunds.length > 0 || isCancelledOrder) {
+    const creditRefund = storeCreditRefundCentsByOrder(refundLikeCredits as never, (restoredTxns ?? []) as never).get(id) ?? 0;
     revenue = computeOrderRevenue(
       { amountTotalCents: order.amount_total, storeCreditUsedCents: order.store_credit_used_cents, orderStatus: order.order_status },
       (payments ?? []) as OrderPaymentLedgerRow[],
-      (claimRefunds ?? []) as ClaimRefundLedgerRow[]
+      (claimRefunds ?? []) as ClaimRefundLedgerRow[],
+      {
+        storeCreditRefundCents: creditRefund,
+        stripe: stripeTxns && stripeTxns.length > 0
+          ? {
+              chargedCents: stripeTxns.filter((t) => t.reporting_category === "charge").reduce((s, t) => s + t.amount_cents, 0),
+              refundedCents: -stripeTxns.filter((t) => t.reporting_category === "refund").reduce((s, t) => s + t.amount_cents, 0),
+            }
+          : null,
+      }
     );
   }
 

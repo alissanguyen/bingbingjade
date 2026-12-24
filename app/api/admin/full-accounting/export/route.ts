@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { ledgerRowCashCents, ledgerRowFeeCents, ledgerRowNetCents, ledgerTotalsByOrder, type OrderPaymentStatus } from "@/lib/revenue";
+import { loadOrderMoneyAnalysis } from "@/lib/accounting/order-money-load";
 
 export const dynamic = "force-dynamic";
 
@@ -59,20 +61,17 @@ export async function GET(req: NextRequest) {
 
     // Payment ledger map
     const orderIds = (orders ?? []).map(o => o.id as string);
-    const pmMap: Record<string, { total_paid: number; total_fees: number; providers: string[] }> = {};
+    const pmMap: Record<string, { total_paid: number; total_fees: number; total_net: number; total_refunded: number; providers: string[] }> = {};
     if (orderIds.length > 0) {
       const { data: payments } = await supabaseAdmin
         .from("order_payments")
-        .select("order_id, payment_provider, amount_paid_usd, payment_fee_usd, payment_status")
-        .in("order_id", orderIds)
-        .in("payment_status", ["paid", "partially_refunded"]);
-      for (const p of payments ?? []) {
-        const oid = p.order_id as string;
-        if (!pmMap[oid]) pmMap[oid] = { total_paid: 0, total_fees: 0, providers: [] };
-        pmMap[oid].total_paid += Number(p.amount_paid_usd);
-        pmMap[oid].total_fees += Number(p.payment_fee_usd);
-        const prov = p.payment_provider as string;
-        if (!pmMap[oid].providers.includes(prov)) pmMap[oid].providers.push(prov);
+        .select("order_id, payment_provider, payment_type, amount_paid_usd, payment_fee_usd, net_received_usd, payment_status")
+        .in("order_id", orderIds);
+      // Shared ledger rule (lib/revenue): paid = before refunds, net = after fees and refunds.
+      const totals = ledgerTotalsByOrder((payments ?? []).map((p) => ({ ...p, payment_status: p.payment_status as OrderPaymentStatus })) as never);
+      for (const [oid, t] of totals) {
+        if (t.collectedCents === 0 && t.refundedCents === 0) continue;
+        pmMap[oid] = { total_paid: t.collectedCents / 100, total_fees: t.feeCents / 100, total_net: t.netReceivedCents / 100, total_refunded: t.refundedCents / 100, providers: t.providers };
       }
     }
 
@@ -113,12 +112,12 @@ export async function GET(req: NextRequest) {
       const snap = snaps[0] ?? null;
       const stripeFeeFallback = snap?.stripe_fee_cents != null ? snap.stripe_fee_cents / 100 : 0;
       const stripeNet = snap?.stripe_net_cents != null ? snap.stripe_net_cents / 100 : "";
-      const refunded  = snap?.refunded_amount_cents ? snap.refunded_amount_cents / 100 : 0;
+      const refunded  = Math.max(snap?.refunded_amount_cents ? snap.refunded_amount_cents / 100 : 0, pmMap[o.id as string]?.total_refunded ?? 0);
 
       const pm = pmMap[o.id as string];
       const totalPaid    = pm ? pm.total_paid.toFixed(2) : "";
       const paymentFees  = pm ? pm.total_fees.toFixed(2) : stripeFeeFallback.toFixed(2);
-      const netReceived  = pm ? (pm.total_paid - pm.total_fees).toFixed(2) : (stripeNet !== "" ? (stripeNet as number).toFixed(2) : "");
+      const netReceived  = pm ? pm.total_net.toFixed(2) : (stripeNet !== "" ? (stripeNet as number).toFixed(2) : "");
       const amountDue    = pm ? (totalDol - pm.total_paid).toFixed(2) : "";
       const providers    = pm ? pm.providers.join("|") : (snap ? "stripe" : "");
 
@@ -292,11 +291,11 @@ export async function GET(req: NextRequest) {
     if (allOrderIds.length > 0) {
       const { data: payments } = await supabaseAdmin
         .from("order_payments")
-        .select("order_id, amount_paid_usd, payment_status")
-        .in("order_id", allOrderIds)
-        .in("payment_status", ["paid", "partially_refunded"]);
-      for (const p of payments ?? []) {
-        pmMap2[p.order_id as string] = (pmMap2[p.order_id as string] ?? 0) + Number(p.amount_paid_usd);
+        .select("order_id, payment_type, amount_paid_usd, payment_status")
+        .in("order_id", allOrderIds);
+      // Received before refunds — a refund doesn't make an order unreconciled.
+      for (const [oid, t] of ledgerTotalsByOrder((payments ?? []).map((p) => ({ ...p, payment_status: p.payment_status as OrderPaymentStatus })) as never)) {
+        pmMap2[oid] = t.collectedCents / 100;
       }
     }
 
@@ -333,13 +332,25 @@ export async function GET(req: NextRequest) {
 
     let q = supabaseAdmin
       .from("order_payments")
-      .select("payment_provider, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status")
-      .in("payment_status", ["paid", "partially_refunded"])
+      .select("order_id, payment_provider, payment_type, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status")
+      .in("payment_status", ["paid", "partially_refunded", "refunded"])
       .order("payment_date", { ascending: true });
     if (from) q = q.gte("payment_date", from);
     if (to)   q = q.lte("payment_date", to + "T23:59:59Z");
 
-    const { data: payments } = await q;
+    const [{ data: rawPayments }, money] = await Promise.all([q, loadOrderMoneyAnalysis()]);
+    // Shared ledger rule: refund rows are negative cash at |amount| on their own date.
+    const payments = (rawPayments ?? []).map((p) => {
+      const row = { amount_paid_usd: Number(p.amount_paid_usd), payment_status: p.payment_status as OrderPaymentStatus, payment_type: p.payment_type as string | null };
+      const has = money.ordersWithRefundRows.has(p.order_id as string);
+      return {
+        payment_provider: p.payment_provider,
+        payment_date: p.payment_date,
+        amount_paid_usd: ledgerRowCashCents(row, has) / 100,
+        payment_fee_usd: ledgerRowFeeCents({ ...row, payment_fee_usd: p.payment_fee_usd as number }, has) / 100,
+        net_received_usd: ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number }, has) / 100,
+      };
+    }).filter((p) => p.amount_paid_usd !== 0 || p.payment_fee_usd !== 0);
 
     // Aggregate by month × provider
     const monthProviderMap: Record<string, Record<string, { count: number; amount: number; fees: number; net: number }>> = {};

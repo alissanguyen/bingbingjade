@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/supabase-admin", () => ({ supabaseAdmin: {} }));
 import { planRefundLedger, type LedgerRowLite, type StripeRefundLite } from "@/lib/stripe-refund-sync";
-import { computeOrderRevenue, type OrderPaymentLedgerRow } from "@/lib/revenue";
+import { computeOrderRevenue, ledgerCash, type OrderPaymentLedgerRow } from "@/lib/revenue";
 
 const PI = "pi_1";
 const original = (o: Partial<LedgerRowLite> = {}): LedgerRowLite => ({
@@ -17,7 +17,7 @@ const refund = (id: string, cents: number, o: Partial<StripeRefundLite> = {}): S
 function applyAndRevenue(rows: LedgerRowLite[], plan: ReturnType<typeof planRefundLedger>, orderStatus = "delivered") {
   const next = rows.map((r) => ({ ...r, ...(plan.updates.find((u) => u.id === r.id) ?? {}) }));
   for (const { refund: rf } of plan.inserts) {
-    next.push({ id: rf.id, payment_type: "refund", provider_transaction_id: rf.id, payment_status: plan.fullyRefunded ? "refunded" : "paid", amount_paid_usd: -rf.amount / 100, payment_fee_usd: 0, net_received_usd: -rf.amount / 100 });
+    next.push({ id: rf.id, payment_type: "refund", provider_transaction_id: rf.id, payment_status: "paid", amount_paid_usd: -rf.amount / 100, payment_fee_usd: 0, net_received_usd: -rf.amount / 100 });
   }
   const rev = computeOrderRevenue({ amountTotalCents: 48672, storeCreditUsedCents: 0, orderStatus }, next as unknown as OrderPaymentLedgerRow[]);
   return { next, rev };
@@ -48,21 +48,35 @@ describe("planRefundLedger", () => {
     expect(plan.updates).toEqual([{ id: "row-orig", net_received_usd: 465 }]);
   });
 
-  it("full refund: everything marked refunded so live sums don't subtract twice", () => {
+  it("full refund: original labelled refunded, refund row stays a settled outflow, nets to $0 once", () => {
     const rows = [original()];
     const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 48672)], claimRefundIds: new Set(), rows });
     expect(plan.fullyRefunded).toBe(true);
     expect(plan.updates).toEqual([{ id: "row-orig", payment_status: "refunded" }]);
     const { next, rev } = applyAndRevenue(rows, plan, "order_refunded");
-    expect(next.find((r) => r.id === "re_1")?.payment_status).toBe("refunded");
-    expect(rev.netRevenueCents).toBe(0);
+    expect(next.find((r) => r.id === "re_1")?.payment_status).toBe("paid");
+    expect(ledgerCash(next as unknown as OrderPaymentLedgerRow[])).toEqual({ collectedCents: 48672, refundedCents: 48672, netCents: 0, hasRefund: true });
+    expect(rev.netCashCents).toBe(0);
+    expect(rev.netSalesCents).toBe(0);
   });
 
-  it("partial then the rest: earlier refund rows flip to refunded too", () => {
+  it("partial then the rest: one new row, original becomes refunded, earlier row untouched", () => {
     const rows = [original({ payment_status: "partially_refunded" }), { id: "row-re1", payment_type: "refund", provider_transaction_id: "re_1", payment_status: "paid", amount_paid_usd: -100, payment_fee_usd: 0, net_received_usd: -100 }];
     const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 10000), refund("re_2", 38672)], claimRefundIds: new Set(), rows });
     expect(plan.inserts.map((i) => i.refund.id)).toEqual(["re_2"]);
-    expect(plan.updates).toEqual(expect.arrayContaining([{ id: "row-orig", payment_status: "refunded" }, { id: "row-re1", payment_status: "refunded" }]));
+    expect(plan.updates).toEqual([{ id: "row-orig", payment_status: "refunded" }]);
+  });
+
+  it("a refund id listed twice in one run is counted and inserted once", () => {
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 10000), refund("re_1", 10000)], claimRefundIds: new Set(), rows: [original()] });
+    expect(plan.refundedCents).toBe(10000);
+    expect(plan.inserts).toHaveLength(1);
+  });
+
+  it("normalizes refund rows an earlier version labelled refunded", () => {
+    const rows = [original({ payment_status: "refunded" }), { id: "row-re1", payment_type: "refund", provider_transaction_id: "re_1", payment_status: "refunded", amount_paid_usd: -486.72, payment_fee_usd: 0, net_received_usd: -486.72 }];
+    const plan = planRefundLedger({ paymentIntentId: PI, chargedCents: 48672, refunds: [refund("re_1", 48672)], claimRefundIds: new Set(), rows });
+    expect(plan.updates).toEqual([{ id: "row-re1", payment_status: "paid" }]);
   });
 
   it("skips claims refunds (already subtracted via claim_refunds) but counts them toward the status", () => {

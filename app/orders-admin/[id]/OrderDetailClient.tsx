@@ -377,7 +377,10 @@ export interface OrderRefundLine {
   amountCents: number;
   date: string | null;
   reference: string | null;
-  source: "stripe" | "claim";
+  /** stripe = Stripe refund · manual = Zelle / other entered by hand · claim = claims cash refund · store_credit = credit given back (not cash) */
+  source: "stripe" | "claim" | "manual" | "store_credit";
+  label?: string;
+  creditId?: string;
 }
 
 export function OrderDetailClient({
@@ -1773,18 +1776,44 @@ export function OrderDetailClient({
                   </div>
                 )}
                 {refunds.map((r, i) => (
-                  <div key={`${r.reference ?? "refund"}-${i}`} className="flex justify-between items-center text-xs text-red-500 dark:text-red-400">
+                  <div key={`${r.reference ?? "refund"}-${i}`} className={`flex justify-between items-center text-xs ${r.source === "store_credit" ? "text-amber-600 dark:text-amber-400" : "text-red-500 dark:text-red-400"}`}>
                     <span>
-                      Refunded{r.date ? ` ${new Date(r.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : ""}
-                      <span className="text-gray-400"> · {r.source === "claim" ? "claim" : "Stripe"}</span>
+                      {r.source === "store_credit" ? "Refunded as store credit" : "Refunded"}
+                      {r.date ? ` ${new Date(r.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : ""}
+                      <span className="text-gray-400">
+                        {" · "}
+                        {r.source === "claim" ? "claim" : r.source === "stripe" ? "Stripe" : r.source === "manual" ? (r.label ?? "manual") : (r.label ?? "store credit")}
+                      </span>
+                      {r.creditId && (
+                        <a href={`/store-credits-admin/${r.creditId}`} className="ml-1 underline text-gray-400 hover:text-gray-600">{r.reference ?? "view"}</a>
+                      )}
                     </span>
                     <span>−${(r.amountCents / 100).toFixed(2)}</span>
                   </div>
                 ))}
-                {refunds.length > 0 && revenue != null && (
-                  <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300">
-                    <span>Net revenue after refunds</span>
-                    <span>${(revenue.netRevenueCents / 100).toFixed(2)}</span>
+                {revenue != null && (refunds.length > 0 || revenue.reconciliation != null || order.order_status === "order_cancelled" || order.order_status === "order_refunded") && (
+                  <div className="mt-1 pt-1 border-t border-gray-100 dark:border-gray-800 space-y-0.5 text-xs">
+                    {revenue.monetaryRefundCents > 0 && (
+                      <div className="flex justify-between text-gray-500 dark:text-gray-400"><span>Money refunded</span><span>−${(revenue.monetaryRefundCents / 100).toFixed(2)}</span></div>
+                    )}
+                    {revenue.storeCreditRefundCents > 0 && (
+                      <div className="flex justify-between text-gray-500 dark:text-gray-400"><span>Store credit refunded <span className="text-gray-400">(not cash)</span></span><span>−${(revenue.storeCreditRefundCents / 100).toFixed(2)}</span></div>
+                    )}
+                    <div className="flex justify-between font-semibold text-gray-700 dark:text-gray-300">
+                      <span>Net sales</span>
+                      <span>{revenue.netSalesCents != null ? `$${(revenue.netSalesCents / 100).toFixed(2)}` : "needs review"}</span>
+                    </div>
+                    <div className="flex justify-between text-gray-500 dark:text-gray-400">
+                      <span>Cash kept <span className="text-gray-400">(received ${(revenue.cashCollectedCents / 100).toFixed(2)})</span></span>
+                      <span>${(revenue.netCashCents / 100).toFixed(2)}</span>
+                    </div>
+                  </div>
+                )}
+                {revenue?.reconciliation && (
+                  <div className="mt-1 rounded-md bg-red-50 dark:bg-red-900/20 px-2 py-1.5 text-xs text-red-700 dark:text-red-300">
+                    {revenue.reconciliation.code === "refund_sync_needed"
+                      ? `This order's ledger and Stripe differ by $${(revenue.reconciliation.cents / 100).toFixed(2)} in refunds. Use "Sync refunds from Stripe".`
+                      : `Needs manual reconciliation: cancelled with $${(revenue.reconciliation.cents / 100).toFixed(2)} paid, and no refund, store credit or kept amount on record.`}
                   </div>
                 )}
                 {order.stripe_payment_intent_id && (

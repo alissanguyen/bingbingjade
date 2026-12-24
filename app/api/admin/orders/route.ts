@@ -5,6 +5,7 @@ import {
   computeOrderRevenue,
   groupPaymentsByOrder,
   groupClaimRefundsByOrder,
+  storeCreditRefundCentsByOrder,
   type OrderPaymentLedgerRow,
   type ClaimRefundLedgerRow,
 } from "@/lib/revenue";
@@ -73,10 +74,11 @@ export async function GET(req: NextRequest) {
 
   const paymentsByOrder = new Map<string, OrderPaymentLedgerRow[]>();
   const claimRefundsByOrder = new Map<string, ClaimRefundLedgerRow[]>();
+  let creditRefundByOrder = new Map<string, number>();
   if (storeCreditOrderIds.length > 0) {
     type PayRow = OrderPaymentLedgerRow & { order_id: string };
     type RefundRow = ClaimRefundLedgerRow & { order_id: string };
-    const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
+    const [{ data: payments }, { data: claimRefunds }, { data: sourceCredits }, { data: restoredTxns }] = await Promise.all([
       supabaseAdmin
         .from("order_payments")
         .select("order_id, amount_paid_usd, payment_status, payment_type")
@@ -85,7 +87,18 @@ export async function GET(req: NextRequest) {
         .from("claim_refunds")
         .select("order_id, amount_usd, status")
         .in("order_id", storeCreditOrderIds),
+      // Store credit given back for these orders (not cash, reduces sales)
+      supabaseAdmin
+        .from("store_credits")
+        .select("source_order_id, reason, original_amount_cents")
+        .in("source_order_id", storeCreditOrderIds),
+      supabaseAdmin
+        .from("store_credit_transactions")
+        .select("order_id, transaction_type, amount_cents")
+        .eq("transaction_type", "restored")
+        .in("order_id", storeCreditOrderIds),
     ]);
+    creditRefundByOrder = storeCreditRefundCentsByOrder(sourceCredits ?? [], restoredTxns ?? []);
     for (const [id, rows] of groupPaymentsByOrder((payments ?? []) as PayRow[])) paymentsByOrder.set(id, rows);
     for (const [id, rows] of groupClaimRefundsByOrder((claimRefunds ?? []) as RefundRow[])) claimRefundsByOrder.set(id, rows);
   }
@@ -111,21 +124,25 @@ export async function GET(req: NextRequest) {
       : [];
     const item_subtotal = items.reduce((s, i) => s + (i.price_usd ?? 0) * (i.quantity ?? 1), 0);
     const storeCreditUsedCents = o.store_credit_used_cents ?? 0;
-    // Money sent back: Stripe refund rows in the ledger + claims cash refunds.
-    const ledger = (paymentsByOrder.get(o.id) ?? []) as (OrderPaymentLedgerRow & { payment_type?: string | null })[];
-    const refunded_cents =
-      ledger
-        .filter((p) => (p.payment_type === "refund" || Number(p.amount_paid_usd) < 0) && p.payment_status !== "failed" && p.payment_status !== "pending")
-        .reduce((s, p) => s + Math.round(Math.abs(Number(p.amount_paid_usd)) * 100), 0) +
-      (claimRefundsByOrder.get(o.id) ?? []).filter((r) => r.status === "succeeded").reduce((s, r) => s + Math.round(Number(r.amount_usd) * 100), 0);
-    const refund_state = refunded_cents === 0 ? null : ledger.some((p) => p.payment_status === "refunded") || o.order_status === "order_refunded" ? "refunded" : "partially_refunded";
-    const new_payment_cents = storeCreditUsedCents > 0 || refunded_cents > 0
-      ? computeOrderRevenue(
-          { amountTotalCents: o.amount_total, storeCreditUsedCents, orderStatus: o.order_status },
-          paymentsByOrder.get(o.id) ?? [],
-          claimRefundsByOrder.get(o.id) ?? []
-        ).netRevenueCents
-      : null;
+    // Shared model (lib/revenue): money refunds (Stripe, Zelle / manual,
+    // claims) vs store credit given back, and a flag for cancelled orders
+    // whose payment nothing explains.
+    const ledger = paymentsByOrder.get(o.id) ?? [];
+    const store_credit_refund_cents = creditRefundByOrder.get(o.id) ?? 0;
+    const rev = computeOrderRevenue(
+      { amountTotalCents: o.amount_total, storeCreditUsedCents, orderStatus: o.order_status },
+      ledger,
+      claimRefundsByOrder.get(o.id) ?? [],
+      { storeCreditRefundCents: store_credit_refund_cents },
+    );
+    const refunded_cents = rev.monetaryRefundCents;
+    const anyRefund = refunded_cents + store_credit_refund_cents;
+    const refund_state = anyRefund === 0
+      ? null
+      : o.order_status === "order_refunded" || o.order_status === "order_cancelled" || rev.netCashCents === 0 && store_credit_refund_cents === 0
+        ? "refunded"
+        : "partially_refunded";
+    const new_payment_cents = storeCreditUsedCents > 0 || anyRefund > 0 ? rev.netRevenueCents : null;
     return {
       ...o,
       review_severity: reviewById.get(o.id)?.review_severity ?? null,
@@ -134,7 +151,10 @@ export async function GET(req: NextRequest) {
       item_subtotal,
       new_payment_cents,
       refunded_cents,
+      store_credit_refund_cents,
       refund_state,
+      net_sales_cents: rev.netSalesCents,
+      needs_reconciliation: rev.reconciliation?.code ?? null,
       order_items: undefined,
       shipments: undefined,
     };

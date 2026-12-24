@@ -9,10 +9,11 @@
  *   - Every Stripe refund is its own NEGATIVE row (payment_type 'refund'),
  *     dated on the refund date, keyed by the refund id (re_…) so a replayed
  *     webhook or a re-run sync can never record it twice.
- *   - Once the charge is fully refunded, the original row AND its refund rows
- *     are marked 'refunded', so ledger sums that count only live rows
- *     (lib/revenue.ts, Full Accounting) see the order net to zero without the
- *     refund being subtracted a second time.
+ *   - Refund rows always stay 'paid' (a settled outflow). Readers apply the
+ *     shared rule in lib/revenue.ts (ledgerCash / ledgerRowCashCents): refund
+ *     rows are money out at |amount|, and an original row labelled
+ *     'refunded' still counts as money in because its refunds are recorded,
+ *     so a full refund nets to zero exactly once.
  *   - Refunds issued by the Claims workflow are NOT written here: they live
  *     in claim_refunds, which lib/revenue.ts subtracts separately.
  *
@@ -67,7 +68,11 @@ export function planRefundLedger(input: {
   claimRefundIds: Set<string>;
   rows: LedgerRowLite[];
 }): RefundLedgerPlan {
-  const succeeded = input.refunds.filter((r) => r.status === "succeeded");
+  // De-duplicate by refund id: a repeated id (overlapping pages, a retried
+  // webhook) must never be counted or inserted twice. The database's unique
+  // index on (payment_provider, provider_transaction_id) is the backstop.
+  const seen = new Set<string>();
+  const succeeded = input.refunds.filter((r) => r.status === "succeeded" && !seen.has(r.id) && (seen.add(r.id), true));
   const refundedCents = succeeded.reduce((s, r) => s + r.amount, 0);
   const fullyRefunded = input.chargedCents > 0 && refundedCents >= input.chargedCents;
   const isClaim = (r: StripeRefundLite) => input.claimRefundIds.has(r.id) || r.metadata?.source === "claim";
@@ -91,11 +96,12 @@ export function planRefundLedger(input: {
     if (cents(r.net_received_usd) !== Math.round(grossNet * 100)) u.net_received_usd = grossNet;
     if (u.payment_status !== undefined || u.net_received_usd !== undefined) updates.push(u);
   }
-  const refundStatus = fullyRefunded ? "refunded" : "paid";
+  // Earlier versions of this sync labelled refund rows 'refunded' on a full
+  // refund; normalize them back to 'paid' (a settled outflow).
   const refundIds = new Set(succeeded.map((r) => r.id));
   for (const r of input.rows) {
     if (r.payment_type !== "refund" || !r.provider_transaction_id || !refundIds.has(r.provider_transaction_id)) continue;
-    if (r.payment_status !== refundStatus && LIVE_OR_REFUNDED.has(r.payment_status)) updates.push({ id: r.id, payment_status: refundStatus });
+    if (r.payment_status === "refunded") updates.push({ id: r.id, payment_status: "paid" });
   }
   return { refundedCents, fullyRefunded, inserts, updates };
 }
@@ -160,7 +166,7 @@ export async function syncStripeRefundsForPaymentIntent(paymentIntentId: string)
       payment_fee_usd: 0,
       net_received_usd: -usd,
       payment_date: new Date(refund.created * 1000).toISOString(),
-      payment_status: plan.fullyRefunded ? "refunded" : "paid",
+      payment_status: "paid",
       notes: `Stripe refund ${refund.id}${refund.reason ? ` (${refund.reason})` : ""}`,
     });
     // A concurrent call may have inserted it first; anything else is real.
