@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS birthday_private.identity_key (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE ALL ON birthday_private.identity_key FROM PUBLIC, anon, authenticated, service_role;
+-- Defence in depth: no policies, so no API role could read it even if granted.
+-- The table owner (the SECURITY DEFINER functions) is not subject to RLS.
+ALTER TABLE birthday_private.identity_key ENABLE ROW LEVEL SECURITY;
 INSERT INTO birthday_private.identity_key (id, key)
 VALUES (1, decode(replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''), 'hex'))
 ON CONFLICT (id) DO NOTHING;
@@ -395,4 +398,5 @@ SELECT
   (SELECT count(*) FROM public.customer_birthday_reward_identities)                               AS identity_rows,
   (SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'birthday_identity_%')                       AS triggers,
   NOT has_schema_privilege('service_role', 'birthday_private', 'USAGE')
-    AND NOT has_schema_privilege('anon', 'birthday_private', 'USAGE')                             AS key_private;
+    AND NOT has_schema_privilege('anon', 'birthday_private', 'USAGE')
+    AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'birthday_private.identity_key'::regclass) AS key_private;
