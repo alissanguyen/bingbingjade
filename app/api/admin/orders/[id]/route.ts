@@ -64,7 +64,7 @@ export async function GET(
   let revenue = null as ReturnType<typeof computeOrderRevenue> | null;
   if ((order.store_credit_used_cents ?? 0) > 0) {
     const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
-      supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status").eq("order_id", id),
+      supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status, payment_type").eq("order_id", id),
       supabaseAdmin.from("claim_refunds").select("amount_usd, status").eq("order_id", id),
     ]);
     revenue = computeOrderRevenue(

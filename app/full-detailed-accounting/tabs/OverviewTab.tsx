@@ -39,6 +39,18 @@ interface OverviewData {
   paymentFeeTotal: number;
   netCashReceived: number;
   outstandingBalance: number;
+  monetaryRefundTotal?: number;
+  // Operational sales
+  netSales?: number;
+  salesRefunds?: number;
+  cancelledOrderSales?: number;
+  storeCredit?: {
+    issuedAsRefund: number; issuedPromotional: number; redeemed: number;
+    restored: number; revokedOrExpired: number; outstandingNow: number; adjustedNet?: number;
+    anomalies: { storeCreditId: string; issued: number; remaining: number; expected?: number }[];
+  };
+  needsReconciliation?: { orderId: string; orderNumber: string | null; code: string; amount: number }[];
+  pendingRefundSync?: { orderId: string; orderNumber: string | null; amount: number }[];
   // Costs
   cogsTotal: number;
   fulfillmentCostTotal: number;
@@ -260,13 +272,21 @@ export function OverviewTab() {
           <div>
             <p className="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-2">Revenue (order basis)</p>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-              <StatCard label="Gross Sales"         value={fmt(grossSales)}             sub={`${data.orderCount} orders`} color="green" />
+              <StatCard label="Gross Sales"         value={fmt(grossSales)}             sub={(data.cancelledOrderSales ?? 0) > 0 ? `${data.orderCount} orders · incl. ${fmt(data.cancelledOrderSales ?? 0)} paid on later-cancelled orders` : `${data.orderCount} orders`} color="green" />
               {data.revenueAdjustments > 0 && (
                 <StatCard
                   label="Store Credit Refund Adjustments"
                   value={`−${fmt(data.revenueAdjustments)}`}
                   sub="already netted out of Gross Sales above"
                   color="amber"
+                />
+              )}
+              {data.netSales != null && (
+                <StatCard
+                  label="Net Sales"
+                  value={fmt(data.netSales)}
+                  sub={`after ${fmt(data.salesRefunds ?? 0)} money refunds in this period`}
+                  color="green"
                 />
               )}
               <StatCard label="Discounts Given"     value={fmt(data.discountTotal)}      color="amber" />
@@ -282,6 +302,9 @@ export function OverviewTab() {
             <p className="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-2">Cash (payment basis)</p>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               <StatCard label="Cash Received"       value={fmt(data.cashReceived)}       sub={`${data.paidOrderCount} fully paid`} color="green" />
+              {(data.monetaryRefundTotal ?? 0) > 0 && (
+                <StatCard label="Money Refunded" value={`−${fmt(data.monetaryRefundTotal ?? 0)}`} sub="Stripe, Zelle, claims — already netted out of Cash Received" color="amber" />
+              )}
               <StatCard label="Payment Fees"        value={fmt(data.paymentFeeTotal)}    color="amber" />
               <StatCard label="Net Cash Received"   value={fmt(data.netCashReceived)}    color={data.netCashReceived >= 0 ? "green" : "red"} />
               <StatCard
@@ -292,6 +315,19 @@ export function OverviewTab() {
               />
             </div>
           </div>
+
+          {/* Store credit liability */}
+          {data.storeCredit && (
+            <div>
+              <p className="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-2">Store credit (liability — not cash, not new sales)</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                <StatCard label="Issued as Refunds" value={fmt(data.storeCredit.issuedAsRefund)} sub="reduces the original order's sales" color="amber" />
+                <StatCard label="Issued as Promotions" value={fmt(data.storeCredit.issuedPromotional)} sub={(data.storeCredit.adjustedNet ?? 0) !== 0 ? `goodwill, loyalty · incl. ${fmt(data.storeCredit.adjustedNet ?? 0)} manual adjustments` : "goodwill, loyalty, price adjustments"} />
+                <StatCard label="Redeemed" value={fmt(data.storeCredit.redeemed)} sub={data.storeCredit.restored > 0 ? `${fmt(data.storeCredit.restored)} restored` : "counted as sales of the redeeming order"} />
+                <StatCard label="Outstanding Now" value={fmt(data.storeCredit.outstandingNow)} sub="active balances, all time" color={data.storeCredit.outstandingNow > 0 ? "amber" : "default"} />
+              </div>
+            </div>
+          )}
 
           {/* Cost + profit cards */}
           <div>
@@ -652,6 +688,36 @@ export function OverviewTab() {
                     </div>
                   ))}
               </div>
+            </div>
+          )}
+
+          {/* Manual reconciliation */}
+          {((data.needsReconciliation?.length ?? 0) > 0 || (data.storeCredit?.anomalies.length ?? 0) > 0) && (
+            <div className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4 text-sm text-red-800 dark:text-red-300">
+              <p className="font-medium mb-1">Needs manual reconciliation</p>
+              <ul className="list-disc list-inside space-y-0.5 text-xs">
+                {data.needsReconciliation?.map((n) => (
+                  <li key={n.orderId}>
+                    <a href={`/orders-admin/${n.orderId}`} className="underline">{n.orderNumber ?? n.orderId}</a>:{" "}
+                    cancelled with {fmt(n.amount)} paid, and no money refund or store credit on record
+                  </li>
+                ))}
+                {data.storeCredit?.anomalies.map((a) => (
+                  <li key={a.storeCreditId}>Store credit {a.storeCreditId.slice(0, 8)}: {fmt(a.remaining)} remaining, but its transaction history adds up to {fmt(a.expected ?? a.issued)}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {(data.pendingRefundSync?.length ?? 0) > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-4 text-sm text-amber-800 dark:text-amber-300">
+              <p className="font-medium mb-1">Refunds to sync from Stripe</p>
+              <p className="text-xs mb-1">The order ledger and Stripe disagree on what was refunded, so cash totals here are off by these amounts until each order&apos;s refunds are synced (Order page → &ldquo;Sync refunds from Stripe&rdquo;).</p>
+              <ul className="list-disc list-inside space-y-0.5 text-xs">
+                {data.pendingRefundSync?.map((p) => (
+                  <li key={p.orderId}><a href={`/orders-admin/${p.orderId}`} className="underline">{p.orderNumber ?? p.orderId}</a>: {fmt(p.amount)}</li>
+                ))}
+              </ul>
             </div>
           )}
 

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { ledgerRowCashCents, ledgerRowFeeCents, ledgerRowNetCents, type OrderPaymentStatus } from "@/lib/revenue";
+import { loadOrderMoneyAnalysis } from "@/lib/accounting/order-money-load";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +30,7 @@ export async function POST() {
     { data: settingsRow },
     { data: refundCredits },
     { data: claimRefunds },
+    money,
   ] = await Promise.all([
     supabaseAdmin
       .from("orders")
@@ -42,8 +45,8 @@ export async function POST() {
       .not("amount_total", "is", null),
     supabaseAdmin
       .from("order_payments")
-      .select("order_id, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status")
-      .in("payment_status", ["paid", "partially_refunded"]),
+      .select("order_id, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status, payment_type")
+      .in("payment_status", ["paid", "partially_refunded", "refunded"]),
     supabaseAdmin
       .from("business_expenses")
       .select("amount_usd, deductible_amount_usd, category, expense_date"),
@@ -71,6 +74,7 @@ export async function POST() {
       .from("claim_refunds")
       .select("amount_usd, initiated_at")
       .eq("status", "succeeded"),
+    loadOrderMoneyAnalysis(),
   ]);
 
   const defaultSuppliesPerOrder = Number(settingsRow?.default_supplies_cost_per_order ?? 20);
@@ -89,11 +93,10 @@ export async function POST() {
     }
   }
 
-  // Per-order paid amounts (for reconciliation)
+  // Per-order cash received before refunds (for reconciliation; a refund
+  // doesn't make an order unpaid).
   const orderPaidMap: Record<string, number> = {};
-  for (const p of payments ?? []) {
-    if (p.order_id) orderPaidMap[p.order_id as string] = (orderPaidMap[p.order_id as string] ?? 0) + Number(p.amount_paid_usd);
-  }
+  for (const [id, rev] of money.byOrder) if (rev.usedLedger) orderPaidMap[id] = rev.cashCollectedCents / 100;
 
   // ── 2. Bucket accumulators ────────────────────────────────────────────────
   // Key: "YYYY-MM" | "YYYY-Qq" | "YYYY"
@@ -103,6 +106,7 @@ export async function POST() {
     cogs: number; fulfillment: number; fulfillment_ex_supplies: number;
     supplies_estimate: number; supplies_actual: number;
     order_count: number; paid_count: number; unpaid_count: number; partial_count: number;
+    owed: number;
   };
   const buckets: Record<string, Bucket> = {};
 
@@ -114,6 +118,7 @@ export async function POST() {
         cogs: 0, fulfillment: 0, fulfillment_ex_supplies: 0,
         supplies_estimate: 0, supplies_actual: 0,
         order_count: 0, paid_count: 0, unpaid_count: 0, partial_count: 0,
+        owed: 0,
       };
     }
     return buckets[key];
@@ -166,17 +171,34 @@ export async function POST() {
       b.fulfillment_ex_supplies += fulfillmentEx;
       b.supplies_estimate      += suppliesEstimate;
       b.order_count            += 1;
+      b.owed                   += Math.max(0, cashOwed - totalPaid);
       if (isPaid)       b.paid_count++;
       else if (isPartial) b.partial_count++;
       else              b.unpaid_count++;
     }
   }
 
-  // Aggregate payments (cash by payment_date)
+  // Dated sales events, same as overview/route.ts: a paid cancelled order is
+  // a sale at its order date; store credit restored after a cancellation
+  // comes off at the restore date (as a store credit refund adjustment).
+  for (const e of money.salesEvents) {
+    if (e.kind === "money_refund") continue;
+    const d = e.date;
+    const qKey = `${d.slice(0, 4)}-Q${getQuarter(d)}`;
+    for (const key of [d.slice(0, 7), qKey, d.slice(0, 4)]) {
+      if (e.kind === "cancelled_sale") getBucket(key).gross_sales += e.cents / 100;
+      else refundAdjByBucket[key] = (refundAdjByBucket[key] ?? 0) + e.cents / 100;
+    }
+  }
+
+  // Aggregate payments (cash by payment_date), one ledger rule for every row
+  // (lib/revenue ledgerRowCashCents): refund rows are money out at |amount|.
   for (const p of payments ?? []) {
-    const amt  = Number(p.amount_paid_usd);
-    const fee  = Number(p.payment_fee_usd);
-    const net  = Number(p.net_received_usd);
+    const row = { amount_paid_usd: Number(p.amount_paid_usd), payment_status: p.payment_status as OrderPaymentStatus, payment_type: p.payment_type as string | null };
+    const hasRefundRows = money.ordersWithRefundRows.has(p.order_id as string);
+    const amt  = ledgerRowCashCents(row, hasRefundRows) / 100;
+    const fee  = ledgerRowFeeCents({ ...row, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
+    const net  = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
     const pd   = p.payment_date as string;
     const month = pd.slice(0, 7);
     const year  = pd.slice(0, 4);
@@ -250,7 +272,7 @@ export async function POST() {
     const exp                = expByBucket[key] ?? 0;
     const refundAdjustment   = refundAdjByBucket[key] ?? 0;
     const adjustedGrossSales = b.gross_sales - refundAdjustment;
-    const outstanding        = r2(adjustedGrossSales - b.cash_received);
+    const outstanding        = r2(b.owed); // cash still owed on live orders created in the period
     const nonSuppliesExp     = exp - (suppliesActualBucket[key] ?? 0);
 
     // Tax-ready profit (Option B): actual supplies via expenses, per-order estimate excluded from fulfillment

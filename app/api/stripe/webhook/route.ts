@@ -12,7 +12,6 @@ import {
   createShipmentsForOrder,
   recordOrderPayment,
   finalizeProductOrder,
-  syncOrderPaymentsRefundStatus,
   fetchEmailItems,
   sendLivestreamOrderPlacedEmail,
 } from "@/lib/orders";
@@ -32,6 +31,7 @@ import { beginWebhookEvent, finishWebhookEvent } from "@/lib/stripe-webhook-even
 import type Stripe from "stripe";
 import { snapshotLinePricing } from "@/lib/pricing/line-pricing-store";
 import { ACCOUNT_METADATA_KEY, recordPlacedByCustomer } from "@/lib/customer-platform/order-association";
+import { paymentIntentIdOf, syncStripeRefundsForPaymentIntent } from "@/lib/stripe-refund-sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -185,43 +185,34 @@ async function handleEvent(event: Stripe.Event): Promise<NextResponse> {
       }
 
       // A refund issued directly in the Stripe dashboard bypasses the admin
-      // /refund route entirely, so this is the only place that syncs it —
-      // without it, order_payments stays payment_status='paid' forever and
-      // keeps counting toward Cash Received in Full Detailed Accounting.
+      // /refund route entirely, so this is the only place that syncs it.
+      // Refunds are listed from the API (charge.refunds is no longer part of
+      // Charge objects on current API versions): every refund becomes its own
+      // negative ledger row and the original row's status follows.
       if (existingOrder) {
-        await syncOrderPaymentsRefundStatus(existingOrder.id, isPartial);
-
-        // For a partial refund, the payment_status flip above only relabels
-        // the original row — it doesn't reduce the amount that ledger-based
-        // net revenue (lib/revenue.ts) sums. Record each actual Stripe
-        // refund on this charge as its own negative ledger row, keyed by the
-        // refund id so a redelivered webhook can never double-count it.
-        if (isPartial) {
-          const refundsList = (charge.refunds?.data ?? []) as Stripe.Refund[];
-          for (const rf of refundsList) {
-            if (!rf.id || rf.status !== "succeeded") continue;
-            const { data: existingRefundRow } = await supabase
-              .from("order_payments")
-              .select("id")
-              .eq("payment_provider", "stripe")
-              .eq("provider_transaction_id", rf.id)
-              .maybeSingle();
-            if (existingRefundRow) continue;
-            await supabase.from("order_payments").insert({
-              order_id: existingOrder.id,
-              payment_provider: "stripe",
-              payment_type: "refund",
-              provider_transaction_id: rf.id,
-              amount_paid_usd: -(rf.amount / 100),
-              currency: (rf.currency ?? charge.currency ?? "usd").toUpperCase(),
-              payment_fee_usd: 0,
-              net_received_usd: -(rf.amount / 100),
-              payment_date: new Date((rf.created ?? Math.floor(Date.now() / 1000)) * 1000).toISOString(),
-              payment_status: "paid",
-              notes: `Partial refund via Stripe (${rf.id})`,
-            });
-          }
+        try {
+          await syncStripeRefundsForPaymentIntent(paymentIntentId);
+        } catch (err) {
+          // Let Stripe retry the event: the sync is idempotent.
+          console.error("[webhook] refund ledger sync failed", existingOrder.id, err);
+          return NextResponse.json({ error: "refund sync failed" }, { status: 500 });
         }
+      }
+    }
+    return NextResponse.json({ received: true });
+  }
+
+  // ── refund.updated / charge.refund.updated — a refund's status changed
+  // (pending → succeeded / failed). Re-sync that payment's refund ledger.
+  if (event.type === "refund.updated" || event.type === "charge.refund.updated") {
+    const refund = event.data.object as Stripe.Refund;
+    const piId = paymentIntentIdOf(refund.payment_intent as string | Stripe.PaymentIntent | null);
+    if (piId) {
+      try {
+        await syncStripeRefundsForPaymentIntent(piId);
+      } catch (err) {
+        console.error("[webhook] refund ledger sync failed", piId, err);
+        return NextResponse.json({ error: "refund sync failed" }, { status: 500 });
       }
     }
     return NextResponse.json({ received: true });

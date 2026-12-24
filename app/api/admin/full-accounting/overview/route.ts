@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { ledgerRowCashCents, ledgerRowFeeCents, ledgerRowNetCents, type OrderPaymentStatus } from "@/lib/revenue";
+import { loadOrderMoneyAnalysis } from "@/lib/accounting/order-money-load";
+import { salesEventTotals, storeCreditSummary } from "@/lib/accounting/order-money";
 
 export const dynamic = "force-dynamic";
 
@@ -43,8 +46,8 @@ export async function GET(req: NextRequest) {
 
   let pmDateQuery = supabaseAdmin
     .from("order_payments")
-    .select("order_id, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status")
-    .in("payment_status", ["paid", "partially_refunded"]);
+    .select("order_id, amount_paid_usd, payment_fee_usd, net_received_usd, payment_date, payment_status, payment_type")
+    .in("payment_status", ["paid", "partially_refunded", "refunded"]);
   if (from) pmDateQuery = pmDateQuery.gte("payment_date", from);
   if (to)   pmDateQuery = pmDateQuery.lte("payment_date", to + "T23:59:59Z");
 
@@ -88,6 +91,7 @@ export async function GET(req: NextRequest) {
     { data: settingsRow },
     { data: refundCredits },
     { data: claimRefunds },
+    money,
   ] = await Promise.all([
     ordersQuery,
     pmDateQuery,
@@ -95,7 +99,10 @@ export async function GET(req: NextRequest) {
     supabaseAdmin.from("accounting_settings").select("default_supplies_cost_per_order").limit(1).maybeSingle(),
     refundCreditsQuery,
     claimRefundsQuery,
+    loadOrderMoneyAnalysis(),
   ]);
+  const toEnd = to ? to + "T23:59:59Z" : null;
+  const inRange = (iso: string) => (!from || iso >= from) && (!toEnd || iso <= toEnd);
 
   if (ordErr) return NextResponse.json({ error: ordErr.message }, { status: 500 });
 
@@ -125,17 +132,11 @@ export async function GET(req: NextRequest) {
   }
 
   // ── 2. Payments by order_id (reconciliation status per order) ─────────────
-  const orderIds = (orders ?? []).map((o) => o.id as string);
+  // Cash received per order before refunds (a refund doesn't make an order unpaid).
   const orderPaidMap: Record<string, number> = {};
-  if (orderIds.length > 0) {
-    const { data: allPm } = await supabaseAdmin
-      .from("order_payments")
-      .select("order_id, amount_paid_usd, payment_status")
-      .in("order_id", orderIds)
-      .in("payment_status", ["paid", "partially_refunded"]);
-    for (const p of allPm ?? []) {
-      orderPaidMap[p.order_id as string] = (orderPaidMap[p.order_id as string] ?? 0) + Number(p.amount_paid_usd);
-    }
+  for (const o of orders ?? []) {
+    const rev = money.byOrder.get(o.id as string);
+    if (rev?.usedLedger) orderPaidMap[o.id as string] = rev.cashCollectedCents / 100;
   }
 
   // ── 3. Aggregate revenue + costs (order basis) ─────────────────────────────
@@ -261,6 +262,33 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Dated sales events (lib/accounting/order-money SalesEvent), so a period
+  // shows what happened in it and a later refund never rewrites it:
+  //   + a cancelled / refunded order that was paid is a sale at its order
+  //     date (the order loop above skips cancelled orders). Without this, a
+  //     cancelled order refunded in store credit was reduced twice (#BBJ-1320:
+  //     its $2,088.37 credit was subtracted although the order was never in
+  //     gross sales, so #BBJ-1361, where it was spent, netted to $210.63);
+  //   - store credit restored after a cancellation, at the restore date.
+  // Money refunds (also dated) come off Net Sales below.
+  let cancelledSalesTotal = 0;
+  for (const e of money.salesEvents) {
+    if (!inRange(e.date) || e.kind === "money_refund") continue;
+    const amount = (e.kind === "cancelled_sale" ? e.cents : -e.cents) / 100;
+    if (e.kind === "cancelled_sale") cancelledSalesTotal += amount;
+    else revenueAdjustments -= amount; // a restore is a store credit refund
+    grossSales += amount;
+    const month = e.date.slice(0, 7);
+    if (!monthlyMap[month]) {
+      monthlyMap[month] = {
+        revenue: 0, discount: 0, tax: 0, cashReceived: 0, paymentFee: 0,
+        cogs: 0, fulfillment: 0, suppliesEstimate: 0, profit: 0, taxReadyProfit: 0,
+      };
+    }
+    monthlyMap[month].revenue += amount;
+    if (year && e.date.slice(0, 4) === year) qRev[getQuarter(e.date)].revenue += amount;
+  }
+
   // ── 4. Aggregate cash (payment basis) ─────────────────────────────────────
   let cashReceived    = 0;
   let paymentFeeTotal = 0;
@@ -274,10 +302,17 @@ export async function GET(req: NextRequest) {
   };
   const monthCashMap: Record<string, { received: number; fees: number; net: number }> = {};
 
+  // One ledger rule for every row (lib/revenue ledgerRowCashCents): refund
+  // rows are money out at |amount| — a manual Zelle refund typed as a
+  // positive amount included — and the old full-refund label nets to zero.
+  let ledgerRefundTotal = 0;
   for (const p of pmDate ?? []) {
-    const amt = Number(p.amount_paid_usd);
-    const fee = Number(p.payment_fee_usd);
-    const net = Number(p.net_received_usd);
+    const row = { amount_paid_usd: Number(p.amount_paid_usd), payment_status: p.payment_status as OrderPaymentStatus, payment_type: p.payment_type as string | null };
+    const hasRefundRows = money.ordersWithRefundRows.has(p.order_id as string);
+    const amt = ledgerRowCashCents(row, hasRefundRows) / 100;
+    const fee = ledgerRowFeeCents({ ...row, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
+    const net = ledgerRowNetCents({ ...row, net_received_usd: p.net_received_usd as number, payment_fee_usd: p.payment_fee_usd as number }, hasRefundRows) / 100;
+    if (amt < 0) ledgerRefundTotal -= amt;
     cashReceived    += amt;
     paymentFeeTotal += fee;
     netCashReceived += net;
@@ -417,7 +452,26 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const outstandingBalance = r2(grossSales - cashReceived);
+  // Outstanding = cash still owed on live orders in range: order value −
+  // store credit redeemed − cash received (before refunds). Refunds and
+  // store credit are never "owed".
+  let outstandingCents = 0;
+  for (const o of orders ?? []) {
+    const rev = money.byOrder.get(o.id as string);
+    const owed = (o.amount_total as number) - ((o.store_credit_used_cents as number | null) ?? 0);
+    const received = rev?.usedLedger ? rev.cashCollectedCents : 0;
+    outstandingCents += Math.max(0, owed - received);
+  }
+  const outstandingBalance = r2(outstandingCents / 100);
+
+  // Operational net sales = gross sales (already net of store credit refunds)
+  // − money refunds dated in the period, on any order.
+  const moneyRefundsInRange = salesEventTotals(money.salesEvents, from, toEnd).moneyRefundCents / 100;
+  const netSales = r2(grossSales - moneyRefundsInRange);
+  const sc = storeCreditSummary(money.storeCreditActivity, from, toEnd);
+  const needsReconciliation = money.needsReconciliation.map((n) => ({
+    orderId: n.orderId, orderNumber: n.orderNumber, code: n.reconciliation.code, amount: r2(n.reconciliation.cents / 100),
+  }));
 
   const monthly = Object.entries(monthlyMap)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -486,7 +540,26 @@ export async function GET(req: NextRequest) {
     paymentFeeTotal:         r2(paymentFeeTotal),
     netCashReceived:         r2(netCashReceived),
     claimRefundTotal:        r2(claimRefundTotal), // already netted out of cashReceived/netCashReceived above
+    monetaryRefundTotal:     r2(ledgerRefundTotal + claimRefundTotal), // all cash sent back in range (refund date), already netted out of cashReceived
     outstandingBalance,
+    // Operational sales
+    netSales,
+    salesRefunds:            r2(moneyRefundsInRange), // money refunds in range, subtracted from grossSales to give netSales
+    cancelledOrderSales:     r2(cancelledSalesTotal), // paid cancelled orders, included in grossSales at their order date
+    // Store credit liability (not revenue, not cash)
+    storeCredit: {
+      issuedAsRefund:      r2(sc.issuedRefundCents / 100),
+      issuedPromotional:   r2(sc.issuedPromotionalCents / 100),
+      redeemed:            r2(sc.redeemedCents / 100),
+      restored:            r2(sc.restoredCents / 100),
+      revokedOrExpired:    r2(sc.revokedOrExpiredCents / 100),
+      adjustedNet:         r2(sc.adjustedNetCents / 100), // already included in the two "issued" figures
+      outstandingNow:      r2(money.storeCreditOutstandingCents / 100),
+      anomalies:           money.storeCreditAnomalies.map((a) => ({ storeCreditId: a.storeCreditId, issued: r2(a.originalCents / 100), remaining: r2(a.remainingCents / 100), expected: r2(a.expectedCents / 100) })),
+    },
+    // All-time lists, not limited to the date range
+    needsReconciliation,
+    pendingRefundSync: money.pendingRefundSync.map((p) => ({ orderId: p.orderId, orderNumber: p.orderNumber, amount: r2(p.cents / 100) })),
     // Costs
     cogsTotal:               r2(cogsTotal),
     fulfillmentCostTotal:    r2(fulfillmentCostTotal),     // includes per-order supplies estimate

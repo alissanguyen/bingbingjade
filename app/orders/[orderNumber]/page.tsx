@@ -13,6 +13,7 @@ import type { OrderStatus } from "@/types/orders";
 import ReviewForm from "./ReviewForm";
 import OrderTimeline from "./OrderTimeline";
 import ClaimsSection from "./ClaimsSection";
+import { isRefundRow } from "@/lib/revenue";
 
 // Revalidate every 5 minutes so status updates surface quickly
 export const revalidate = 300;
@@ -241,11 +242,13 @@ async function getOrder(orderNumber: string) {
   // order can be genuinely partially paid (a deposit, more owed later).
   const { data: paymentRows } = await supabaseAdmin
     .from("order_payments")
-    .select("amount_paid_usd")
+    .select("amount_paid_usd, payment_type")
     .eq("order_id", order.id)
     .in("payment_status", ["paid", "partially_refunded"]);
+  // Refund rows (lib/stripe-refund-sync) are money sent back, not a missing
+  // payment: leave them out, or a refunded order would show a balance due.
   const paidSoFarCents = Math.round(
-    (paymentRows ?? []).reduce((sum, p) => sum + Number(p.amount_paid_usd ?? 0), 0) * 100
+    (paymentRows ?? []).filter((p) => !isRefundRow(p)).reduce((sum, p) => sum + Number(p.amount_paid_usd ?? 0), 0) * 100
   );
 
   return { ...order, productMeta, existingReview: review ?? null, paidSoFarCents };

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
+import { isRefundRow } from "@/lib/revenue";
 
 export const dynamic = "force-dynamic";
 
@@ -46,15 +47,16 @@ export async function GET() {
 
   const recentOrderIds = (recentOrders ?? []).map(o => o.id);
 
-  let paymentsByOrder: Record<string, number> = {};
+  const paymentsByOrder: Record<string, number> = {};
   if (recentOrderIds.length > 0) {
     const { data: payments } = await supabaseAdmin
       .from("order_payments")
-      .select("order_id, amount_paid_usd, payment_status")
+      .select("order_id, amount_paid_usd, payment_status, payment_type")
       .in("order_id", recentOrderIds)
       .in("payment_status", ["paid", "partially_refunded"]);
 
-    for (const p of payments ?? []) {
+    // Received before refunds: a refund doesn't make an order unbalanced.
+    for (const p of (payments ?? []).filter((r) => !isRefundRow(r))) {
       paymentsByOrder[p.order_id] = (paymentsByOrder[p.order_id] ?? 0) + Number(p.amount_paid_usd);
     }
   }

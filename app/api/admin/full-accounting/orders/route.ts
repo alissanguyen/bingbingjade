@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
-import { getSupersededSourceOrderIds } from "@/lib/revenue";
+import { getSupersededSourceOrderIds, ledgerTotalsByOrder, type OrderPaymentStatus } from "@/lib/revenue";
 
 export const dynamic = "force-dynamic";
 
@@ -63,23 +63,27 @@ export async function GET(req: NextRequest) {
     total_paid: number;
     total_fees: number;
     total_net: number;
+    total_refunded: number;
     providers: string[];
   }> = {};
   if (orderIds.length > 0) {
     const { data: payments } = await supabaseAdmin
       .from("order_payments")
-      .select("order_id, payment_provider, amount_paid_usd, payment_fee_usd, net_received_usd, payment_status")
-      .in("order_id", orderIds)
-      .in("payment_status", ["paid", "partially_refunded"]);
+      .select("order_id, payment_provider, payment_type, amount_paid_usd, payment_fee_usd, net_received_usd, payment_status")
+      .in("order_id", orderIds);
 
-    for (const p of payments ?? []) {
-      const oid = p.order_id as string;
-      if (!paymentsMap[oid]) paymentsMap[oid] = { total_paid: 0, total_fees: 0, total_net: 0, providers: [] };
-      paymentsMap[oid].total_paid += Number(p.amount_paid_usd);
-      paymentsMap[oid].total_fees += Number(p.payment_fee_usd);
-      paymentsMap[oid].total_net  += Number(p.net_received_usd);
-      const prov = p.payment_provider as string;
-      if (!paymentsMap[oid].providers.includes(prov)) paymentsMap[oid].providers.push(prov);
+    // Shared ledger rule (lib/revenue): total_paid = received before refunds
+    // (so a refund never shows as "amount due"); total_net = after fees and refunds.
+    const totals = ledgerTotalsByOrder((payments ?? []).map((p) => ({ ...p, payment_status: p.payment_status as OrderPaymentStatus })) as never);
+    for (const [oid, t] of totals) {
+      if (t.collectedCents === 0 && t.refundedCents === 0) continue;
+      paymentsMap[oid] = {
+        total_paid: t.collectedCents / 100,
+        total_fees: t.feeCents / 100,
+        total_net: t.netReceivedCents / 100,
+        total_refunded: t.refundedCents / 100,
+        providers: t.providers,
+      };
     }
   }
 
@@ -121,7 +125,7 @@ export async function GET(req: NextRequest) {
     const snap = snaps[0] ?? null;
     const stripeFeeFallback = snap?.stripe_fee_cents != null ? snap.stripe_fee_cents / 100 : null;
     const stripeNet = snap?.stripe_net_cents != null ? snap.stripe_net_cents / 100 : null;
-    const refunded  = snap?.refunded_amount_cents ? snap.refunded_amount_cents / 100 : 0;
+    const refunded  = Math.max(snap?.refunded_amount_cents ? snap.refunded_amount_cents / 100 : 0, paymentsMap[o.id as string]?.total_refunded ?? 0);
 
     // Payment ledger (universal: Stripe + manual)
     const pm = paymentsMap[o.id as string] ?? null;
