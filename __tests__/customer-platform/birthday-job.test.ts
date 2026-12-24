@@ -3,8 +3,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // In-memory stand-in for the tables the job reads, with issue_birthday_reward
 // enforcing one reward per customer per year like the database does.
 type Row = Record<string, unknown>;
-const db: { settings: Row[]; ledger: Row[]; coupons: Row[]; audit: Row[]; failFor: Set<string>; queries: string[]; rpcs: string[]; clock: string } =
-  { settings: [], ledger: [], coupons: [], audit: [], failFor: new Set(), queries: [], rpcs: [], clock: "" };
+const db: { settings: Row[]; ledger: Row[]; coupons: Row[]; audit: Row[]; failFor: Set<string>; queries: string[]; rpcs: string[]; clock: string; purpose: string } =
+  { settings: [], ledger: [], coupons: [], audit: [], failFor: new Set(), queries: [], rpcs: [], clock: "", purpose: "birthday" };
 
 function table(name: string) {
   const ops: [string, unknown[]][] = [];
@@ -55,7 +55,7 @@ vi.mock("@/lib/supabase-admin", () => ({
       if (existing) return { data: { outcome: "exists", reward_id: existing.id, coupon_id: existing.coupon_id }, error: null };
       // Like production: the database stamps starts_at with its own now(), a moment
       // after the app read its clock for this request.
-      const coupon = { id: `cp-${++codeSeq}`, email_sent_at: null, starts_at: new Date((db.clock ? Date.parse(db.clock) : Date.now()) + 400).toISOString() };
+      const coupon = { id: `cp-${++codeSeq}`, email_sent_at: null, coupon_purpose: db.purpose, starts_at: new Date((db.clock ? Date.parse(db.clock) : Date.now()) + 400).toISOString() };
       db.coupons.push(coupon);
       const reward = { id: `rw-${codeSeq}`, customer_id: customer, reward_year: a.p_year, coupon_id: coupon.id, notified_at: null, occurrence_date: a.p_occurrence, issued_by: a.p_actor };
       db.ledger.push(reward);
@@ -93,7 +93,7 @@ function seed(n: number, day = 20) {
 }
 const at = (iso: string) => new Date(`${iso}T17:00:00Z`); // 10:00 PDT
 
-beforeEach(() => { db.ledger = []; db.coupons = []; db.audit = []; db.failFor = new Set(); db.queries = []; db.rpcs = []; sent.length = 0; codeSeq = 0; });
+beforeEach(() => { db.ledger = []; db.coupons = []; db.audit = []; db.failFor = new Set(); db.queries = []; db.rpcs = []; sent.length = 0; codeSeq = 0; db.purpose = "birthday"; });
 
 describe("runBirthdayRewardJob — bounded, paginated, idempotent", () => {
   it("processes every eligible customer past any single page size, in customer_id order", async () => {
@@ -232,5 +232,16 @@ describe("birthday email right after issuance", () => {
     expect(r.outcome).toBe("issued");
     expect(sent).toEqual([]);
     expect(db.ledger[0].notified_at).toBeNull();
+  });
+
+  it("the tolerance applies only to birthday coupons: any other coupon starting moments later is not sent early", async () => {
+    seed(1);
+    db.settings[0].notify_birthday = true;
+    db.purpose = "thank_you";
+    const now = at("2027-03-01");
+    db.clock = now.toISOString();
+    const r = await adminIssueBirthdayReward(id(1), "admin:test", now);
+    expect(r.outcome).toBe("issued");
+    expect(sent).toEqual([]);
   });
 });

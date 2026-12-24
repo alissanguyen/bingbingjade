@@ -182,8 +182,10 @@ const ISSUE_CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
  * "scheduled" and the send would be refused. Send as of its start when that is
  * only moments ahead; a coupon that genuinely starts later is left alone.
  */
-function sendTime(now: Date, startsAt: string | null | undefined): Date {
-  const start = startsAt ? Date.parse(startsAt) : NaN;
+function sendTime(now: Date, coupon: { starts_at?: string | null; coupon_purpose?: string | null }): Date {
+  // Only birthday coupons, which the database starts at issuance; any other coupon's schedule is never moved.
+  if (coupon.coupon_purpose !== "birthday") return now;
+  const start = coupon.starts_at ? Date.parse(coupon.starts_at) : NaN;
   if (!Number.isFinite(start) || start <= now.getTime() || start - now.getTime() > ISSUE_CLOCK_TOLERANCE_MS) return now;
   return new Date(start);
 }
@@ -195,9 +197,9 @@ function sendTime(now: Date, startsAt: string | null | undefined): Date {
  */
 async function notifyOnce(rewardId: string, couponId: string, consent: boolean, now: Date): Promise<"sent" | "skipped" | "failed"> {
   if (!consent) return "skipped";
-  const { data: coupon } = await supabaseAdmin.from("coupon_campaigns").select("email_sent_at, starts_at").eq("id", couponId).maybeSingle();
+  const { data: coupon } = await supabaseAdmin.from("coupon_campaigns").select("email_sent_at, starts_at, coupon_purpose").eq("id", couponId).maybeSingle();
   if (!coupon || coupon.email_sent_at) return "skipped";
-  const r = await sendCouponEmail(couponId, "initial", { actor: "cron", source: "cron", now: sendTime(now, coupon.starts_at) });
+  const r = await sendCouponEmail(couponId, "initial", { actor: "cron", source: "cron", now: sendTime(now, coupon) });
   if (!r.ok) {
     console.error("[birthday-rewards] email not sent; retried on the next run", { couponId, status: r.status, error: r.error });
     return "failed";
