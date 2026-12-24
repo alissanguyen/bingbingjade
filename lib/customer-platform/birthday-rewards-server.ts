@@ -173,6 +173,23 @@ async function callIssue(s: BirthdaySettings, d: Extract<BirthdayRewardDecision,
   return { outcome: "code_taken" };
 }
 
+/** How far ahead of the app's clock a just-issued coupon's start may be (database now() and clock skew). */
+const ISSUE_CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
+
+/**
+ * The database stamps a new coupon's starts_at with its own now(), which is a
+ * moment after `now` was read for this request, so the coupon would look
+ * "scheduled" and the send would be refused. Send as of its start when that is
+ * only moments ahead; a coupon that genuinely starts later is left alone.
+ */
+function sendTime(now: Date, coupon: { starts_at?: string | null; coupon_purpose?: string | null }): Date {
+  // Only birthday coupons, which the database starts at issuance; any other coupon's schedule is never moved.
+  if (coupon.coupon_purpose !== "birthday") return now;
+  const start = coupon.starts_at ? Date.parse(coupon.starts_at) : NaN;
+  if (!Number.isFinite(start) || start <= now.getTime() || start - now.getTime() > ISSUE_CLOCK_TOLERANCE_MS) return now;
+  return new Date(start);
+}
+
 /**
  * Email the birthday coupon once, and only to a customer who opted in to
  * "Birthday surprises". Never creates a coupon, never touches its expiry,
@@ -180,9 +197,9 @@ async function callIssue(s: BirthdaySettings, d: Extract<BirthdayRewardDecision,
  */
 async function notifyOnce(rewardId: string, couponId: string, consent: boolean, now: Date): Promise<"sent" | "skipped" | "failed"> {
   if (!consent) return "skipped";
-  const { data: coupon } = await supabaseAdmin.from("coupon_campaigns").select("email_sent_at").eq("id", couponId).maybeSingle();
+  const { data: coupon } = await supabaseAdmin.from("coupon_campaigns").select("email_sent_at, starts_at, coupon_purpose").eq("id", couponId).maybeSingle();
   if (!coupon || coupon.email_sent_at) return "skipped";
-  const r = await sendCouponEmail(couponId, "initial", { actor: "cron", source: "cron", now });
+  const r = await sendCouponEmail(couponId, "initial", { actor: "cron", source: "cron", now: sendTime(now, coupon) });
   if (!r.ok) {
     console.error("[birthday-rewards] email not sent; retried on the next run", { couponId, status: r.status, error: r.error });
     return "failed";
