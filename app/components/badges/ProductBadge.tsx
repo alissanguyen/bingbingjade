@@ -26,9 +26,9 @@ const IMAGE_TONES = {
 
 // Sits on the card surface.
 const CHIP_TONES = {
-  jade: "bg-emerald-50 text-emerald-800 border-emerald-800/10 dark:bg-emerald-300/[0.08] dark:text-emerald-200 dark:border-emerald-200/15",
+  sky: "bg-sky-50 text-sky-800 border-sky-700/15 dark:bg-sky-300/[0.10] dark:text-sky-200 dark:border-sky-200/20",
   champagne:
-    "bg-white text-amber-700 border-amber-700/20 dark:bg-gray-950 dark:text-amber-300 dark:border-amber-300/25",
+    "bg-amber-50 text-amber-800 border-amber-700/20 dark:bg-amber-300/[0.10] dark:text-amber-200 dark:border-amber-300/25",
   lavender: "bg-violet-50 text-violet-700 border-violet-700/10 dark:bg-violet-300/[0.08] dark:text-violet-200 dark:border-violet-200/15",
 } as const;
 
@@ -70,8 +70,8 @@ export function CardBadges({ shipNow, trending, popular, className = "" }: CardB
   return (
     <div className={`ProductCard_Badges flex flex-wrap gap-1 sm:gap-1.5 ${className}`}>
       {shipNow && (
-        <span className={`${BASE} ${CHIP_TONES.jade}`}>
-          <span aria-hidden className="h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full bg-emerald-500 dark:bg-emerald-300" />
+        <span className={`${BASE} ${CHIP_TONES.sky}`}>
+          <span aria-hidden className="h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full bg-sky-400 dark:bg-sky-300" />
           Ship now
         </span>
       )}

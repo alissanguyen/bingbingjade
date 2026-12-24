@@ -489,10 +489,12 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
             <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
         </button>
-        {accountsEnabled && (
+        {/* With the dock showing, the menu button takes the avatar's place (the
+            menu holds the account links); otherwise avatar, cart and menu. */}
+        {accountsEnabled && !dock && (
           <AccountAvatarMobile menuOpen={open} onOpenMenu={() => { setSearchOpen(false); setOpen((o) => { if (!o) closeDrawer(); return !o; }); }} />
         )}
-        {!dock && (<>
+        {!dock && (
         <button
           onClick={() => { setOpen(false); setMobileProductsOpen(false); openDrawer(); }}
           aria-label={`Open cart (${count} items)`}
@@ -509,8 +511,9 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
             </span>
           )}
         </button>
+        )}
         <button
-          onClick={() => { setOpen((o) => { if (!o) closeDrawer(); return !o; }); }}
+          onClick={() => { setSearchOpen(false); setOpen((o) => { if (!o) closeDrawer(); return !o; }); }}
           aria-label="Toggle menu"
           className="p-0.5 text-gray-600 dark:text-gray-300"
         >
@@ -524,7 +527,6 @@ export function Navbar({ collections = [], accountsEnabled = false }: { collecti
             </svg>
           )}
         </button>
-        </>)}
       </div>
 
       {/* Search overlay */}
