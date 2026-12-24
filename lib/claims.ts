@@ -831,7 +831,7 @@ async function syncOrderRefundedStatusIfFullyResolved(orderId: string): Promise<
   const [{ data: order }, { data: events }, { data: payments }] = await Promise.all([
     supabaseAdmin.from("orders").select("id, order_status, amount_total, store_credit_used_cents").eq("id", orderId).single(),
     supabaseAdmin.from("claim_financial_events").select("event_type, amount_usd").eq("order_id", orderId),
-    supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status").eq("order_id", orderId),
+    supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status, payment_type").eq("order_id", orderId),
   ]);
   if (!order || order.order_status === "order_cancelled" || order.order_status === "order_refunded") return;
 
@@ -876,7 +876,9 @@ export async function issueClaimCashRefund(params: {
   if (params.method === "stripe") {
     if (!params.stripePaymentIntentId) throw new Error("stripePaymentIntentId required for a Stripe refund");
     const refund: Stripe.Refund = await stripe.refunds.create(
-      { payment_intent: params.stripePaymentIntentId, amount: params.amountCents },
+      // metadata.source lets the refund ledger sync (lib/stripe-refund-sync.ts)
+      // skip claim refunds even before the claim_refunds row below exists.
+      { payment_intent: params.stripePaymentIntentId, amount: params.amountCents, metadata: { source: "claim", claim_id: params.claimId, resolution_id: params.resolutionId } },
       { idempotencyKey: `claim_refund_${params.resolutionId}` }
     );
     stripeRefundId = refund.id;

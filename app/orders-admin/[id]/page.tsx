@@ -5,6 +5,7 @@ import { resolveFirstImageUrl } from "@/lib/storage";
 import { computeOrderRevenue, type OrderPaymentLedgerRow, type ClaimRefundLedgerRow } from "@/lib/revenue";
 import { OrderDetailClient } from "./OrderDetailClient";
 import { PricingBreakdownCard, type PricingBreakdown } from "./PricingBreakdownCard";
+import type { OrderRefundLine } from "./OrderDetailClient";
 
 export const dynamic = "force-dynamic";
 
@@ -88,12 +89,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Orders admin table and every accounting report use, so this page can
   // never show a different "new revenue" number than they do. Only needed
   // when store credit was involved; otherwise new revenue is amount_total.
+  // The ledger is also needed for refunds: each Stripe refund is its own
+  // negative row (lib/stripe-refund-sync.ts).
   let revenue = null as ReturnType<typeof computeOrderRevenue> | null;
-  if ((order.store_credit_used_cents ?? 0) > 0) {
-    const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
-      supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status").eq("order_id", id),
-      supabaseAdmin.from("claim_refunds").select("amount_usd, status").eq("order_id", id),
-    ]);
+  const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
+    supabaseAdmin.from("order_payments").select("amount_paid_usd, payment_status, payment_type, provider_transaction_id, payment_date").eq("order_id", id),
+    supabaseAdmin.from("claim_refunds").select("amount_usd, status, stripe_refund_id, initiated_at").eq("order_id", id),
+  ]);
+  const refunds: OrderRefundLine[] = [
+    ...(payments ?? [])
+      .filter((p) => (p.payment_type === "refund" || Number(p.amount_paid_usd) < 0) && p.payment_status !== "failed" && p.payment_status !== "pending")
+      .map((p) => ({ amountCents: Math.round(Math.abs(Number(p.amount_paid_usd)) * 100), date: p.payment_date as string | null, reference: p.provider_transaction_id as string | null, source: "stripe" as const })),
+    ...(claimRefunds ?? [])
+      .filter((r) => r.status === "succeeded")
+      .map((r) => ({ amountCents: Math.round(Number(r.amount_usd) * 100), date: r.initiated_at as string | null, reference: r.stripe_refund_id as string | null, source: "claim" as const })),
+  ].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
+  if ((order.store_credit_used_cents ?? 0) > 0 || refunds.length > 0) {
     revenue = computeOrderRevenue(
       { amountTotalCents: order.amount_total, storeCreditUsedCents: order.store_credit_used_cents, orderStatus: order.order_status },
       (payments ?? []) as OrderPaymentLedgerRow[],
@@ -128,7 +139,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   return (
     <>
       <AdminBarServer />
-      <OrderDetailClient order={{ ...orderForClient, shipments }} productImages={productImages} productCogs={productCogs} productLinks={productLinks} revenue={revenue} />
+      <OrderDetailClient order={{ ...orderForClient, shipments }} productImages={productImages} productCogs={productCogs} productLinks={productLinks} revenue={revenue} refunds={refunds} />
       <PricingBreakdownCard b={pricingBreakdown} />
     </>
   );

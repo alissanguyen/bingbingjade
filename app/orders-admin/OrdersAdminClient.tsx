@@ -23,6 +23,9 @@ interface OrderListItem {
   // Net external revenue (Stripe/Zelle/etc., store credit excluded) — null
   // when store_credit_used_cents is 0, since it then equals amount_total.
   new_payment_cents: number | null;
+  /** Money sent back (Stripe refunds + claims cash refunds), cents. */
+  refunded_cents?: number;
+  refund_state?: "partially_refunded" | "refunded" | null;
   /** 'blacklist' | 'discount_abuse' | 'none' | null — lib/order-review.ts */
   review_severity?: string | null;
   capture_status?: string | null;
@@ -691,7 +694,16 @@ export function OrdersAdminClient() {
                         <span className={`font-medium text-sm ${PAID_STATUS_COLORS[order.status] ?? "text-gray-700"}`}>
                           {fmtAmount(order.amount_total, order.currency)}
                         </span>
-                        <span className="block text-xs text-gray-400 capitalize">{order.status}</span>
+                        <span className="block text-xs text-gray-400 capitalize">
+                          {order.refund_state === "partially_refunded" ? "partially refunded" : order.status}
+                        </span>
+                        {(order.refunded_cents ?? 0) > 0 && (order.store_credit_used_cents ?? 0) === 0 && (
+                          <span className="block text-xs text-gray-400">
+                            <span className="text-red-500 dark:text-red-400">−${((order.refunded_cents ?? 0) / 100).toFixed(2)} refunded</span>
+                            {" · "}
+                            <span className="text-emerald-600 dark:text-emerald-400">${((order.new_payment_cents ?? 0) / 100).toFixed(2)} net</span>
+                          </span>
+                        )}
                         {/* Store credit was involved — gross Order Value alone would overstate what
                             this order actually brought in as new revenue, so spell out the split. */}
                         {(order.store_credit_used_cents ?? 0) > 0 && (

@@ -25,12 +25,13 @@
  * (a known issue on a few pre-fix historical orders — see the store-credit
  * revenue audit) never distorts net revenue: the ledger overrides it.
  *
- * Cancelled AND refunded orders always contribute $0 net revenue, regardless
- * of what the ledger or orders.status say — this mirrors the `order_status
- * NOT IN ('order_cancelled', 'order_refunded')` filter used across every
- * accounting query. The two statuses mean different things (a cancellation
- * never completed as a sale; a refund completed as a sale and was then fully
- * unwound) but both net to the same $0.
+ * Cancelled AND refunded orders contribute $0 net revenue — UNLESS a refund
+ * is on record and part of the payment was kept (e.g. a cancellation that
+ * kept the Stripe fee and shipping). Then net revenue is what was kept:
+ * money collected − money refunded. Without any recorded refund the order
+ * stays at $0, so a stale "paid" ledger row on a cancelled order never shows
+ * up as revenue. This keeps order pages consistent with Full Accounting cash
+ * and the Sales & Tax report, which count the kept amount.
  *
  * All money in/out of these functions is integer cents. No floating-point
  * dollar arithmetic.
@@ -42,6 +43,26 @@ export type ClaimRefundStatus = "pending" | "succeeded" | "failed";
 export interface OrderPaymentLedgerRow {
   amount_paid_usd: number;
   payment_status: OrderPaymentStatus;
+  /** 'refund' marks money sent back (lib/stripe-refund-sync.ts writes these as negative rows). */
+  payment_type?: string | null;
+}
+
+const isRefundRow = (p: OrderPaymentLedgerRow) => p.payment_type === "refund" || Number(p.amount_paid_usd) < 0;
+const COUNTABLE = new Set<OrderPaymentStatus>(["paid", "partially_refunded", "refunded"]);
+
+/**
+ * Money kept on a cancelled / refunded order: everything collected minus
+ * everything refunded (ledger refund rows, whatever their sign or status
+ * label, plus claims cash refunds). Null when no refund is on record.
+ */
+export function keptOnCancelledOrderCents(payments: OrderPaymentLedgerRow[], claimRefundedCents: number): number | null {
+  const refundRows = payments.filter((p) => isRefundRow(p) && p.payment_status !== "failed" && p.payment_status !== "pending");
+  if (refundRows.length === 0 && claimRefundedCents === 0) return null;
+  const collected = payments
+    .filter((p) => !isRefundRow(p) && COUNTABLE.has(p.payment_status))
+    .reduce((s, p) => s + Math.round(Number(p.amount_paid_usd) * 100), 0);
+  const refunded = refundRows.reduce((s, p) => s + Math.round(Math.abs(Number(p.amount_paid_usd)) * 100), 0) + claimRefundedCents;
+  return Math.max(0, collected - refunded);
 }
 
 export interface ClaimRefundLedgerRow {
@@ -125,7 +146,9 @@ export function computeOrderRevenue(
 
   const refundedCents = sumSucceededClaimRefundsCents(claimRefunds);
 
-  const netRevenueCents = isCancelled ? 0 : Math.max(0, externalCollectedCents - refundedCents);
+  const netRevenueCents = isCancelled
+    ? (usedLedger ? keptOnCancelledOrderCents(payments, refundedCents) ?? 0 : 0)
+    : Math.max(0, externalCollectedCents - refundedCents);
 
   return {
     grossOrderValueCents,

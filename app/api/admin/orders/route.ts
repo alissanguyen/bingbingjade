@@ -67,12 +67,9 @@ export async function GET(req: NextRequest) {
   };
   const rawOrders = (data ?? []) as unknown as RawOrder[];
 
-  // New Payment (net external revenue) only needs the ledger for orders that
-  // actually used store credit — for every other order it's identical to
-  // amount_total, so skip the extra queries in the common case.
-  const storeCreditOrderIds = rawOrders
-    .filter((o) => (o.store_credit_used_cents ?? 0) > 0)
-    .map((o) => o.id);
+  // Ledger for the orders on this page: needed for store-credit orders (new
+  // payment) and for any order with a refund (net after refunds).
+  const storeCreditOrderIds = rawOrders.map((o) => o.id);
 
   const paymentsByOrder = new Map<string, OrderPaymentLedgerRow[]>();
   const claimRefundsByOrder = new Map<string, ClaimRefundLedgerRow[]>();
@@ -82,7 +79,7 @@ export async function GET(req: NextRequest) {
     const [{ data: payments }, { data: claimRefunds }] = await Promise.all([
       supabaseAdmin
         .from("order_payments")
-        .select("order_id, amount_paid_usd, payment_status")
+        .select("order_id, amount_paid_usd, payment_status, payment_type")
         .in("order_id", storeCreditOrderIds),
       supabaseAdmin
         .from("claim_refunds")
@@ -114,7 +111,15 @@ export async function GET(req: NextRequest) {
       : [];
     const item_subtotal = items.reduce((s, i) => s + (i.price_usd ?? 0) * (i.quantity ?? 1), 0);
     const storeCreditUsedCents = o.store_credit_used_cents ?? 0;
-    const new_payment_cents = storeCreditUsedCents > 0
+    // Money sent back: Stripe refund rows in the ledger + claims cash refunds.
+    const ledger = (paymentsByOrder.get(o.id) ?? []) as (OrderPaymentLedgerRow & { payment_type?: string | null })[];
+    const refunded_cents =
+      ledger
+        .filter((p) => (p.payment_type === "refund" || Number(p.amount_paid_usd) < 0) && p.payment_status !== "failed" && p.payment_status !== "pending")
+        .reduce((s, p) => s + Math.round(Math.abs(Number(p.amount_paid_usd)) * 100), 0) +
+      (claimRefundsByOrder.get(o.id) ?? []).filter((r) => r.status === "succeeded").reduce((s, r) => s + Math.round(Number(r.amount_usd) * 100), 0);
+    const refund_state = refunded_cents === 0 ? null : ledger.some((p) => p.payment_status === "refunded") || o.order_status === "order_refunded" ? "refunded" : "partially_refunded";
+    const new_payment_cents = storeCreditUsedCents > 0 || refunded_cents > 0
       ? computeOrderRevenue(
           { amountTotalCents: o.amount_total, storeCreditUsedCents, orderStatus: o.order_status },
           paymentsByOrder.get(o.id) ?? [],
@@ -128,6 +133,8 @@ export async function GET(req: NextRequest) {
       item_count: items.length,
       item_subtotal,
       new_payment_cents,
+      refunded_cents,
+      refund_state,
       order_items: undefined,
       shipments: undefined,
     };

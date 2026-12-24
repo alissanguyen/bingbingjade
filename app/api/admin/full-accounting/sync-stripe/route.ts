@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { stripe } from "@/lib/stripe";
 import { getSessionUser, isAdmin } from "@/lib/approved-auth";
 import Stripe from "stripe";
+import { syncStripeRefundsForPaymentIntent } from "@/lib/stripe-refund-sync";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120; // increased — full pagination can take longer
@@ -57,6 +58,8 @@ export async function POST() {
 
   let synced = 0;
   let unmatched = 0;
+  let refundsRecorded = 0;
+  const refundErrors: string[] = [];
   let hasMore = true;
   let startingAfter: string | undefined;
 
@@ -172,7 +175,6 @@ export async function POST() {
           const amountUsd   = cs.amount_total / 100;
           const feeUsd      = balTxn?.fee != null ? balTxn.fee / 100 : 0;
           const netUsd      = balTxn?.net != null ? balTxn.net / 100 : amountUsd - feeUsd;
-          const refundedUsd = refundedCents / 100;
 
           let paymentStatus: string = "paid";
           if (refundedCents > 0 && refundedCents >= cs.amount_total) paymentStatus = "refunded";
@@ -190,7 +192,10 @@ export async function POST() {
             amount_paid_usd:         amountUsd,
             currency:                (cs.currency ?? "usd").toUpperCase(),
             payment_fee_usd:         feeUsd,
-            net_received_usd:        netUsd - refundedUsd,
+            // Gross of refunds: each refund is its own negative ledger row
+            // (lib/stripe-refund-sync.ts), so subtracting it here too would
+            // count it twice in net-based totals.
+            net_received_usd:        netUsd,
             payment_date:            cs.created
               ? new Date(cs.created * 1000).toISOString()
               : new Date().toISOString(),
@@ -208,7 +213,11 @@ export async function POST() {
 
           if (existing) {
             // If we now have an order match but the existing row didn't, update it
-            const update: typeof paymentRow & { order_id?: string | null; bbj_order_code?: string | null } = { ...paymentRow };
+            // Never unlink: cancelled / refunded orders aren't in the match
+            // index, so orderId is null for them even though the row is linked.
+            const { order_id: _o, bbj_order_code: _b, ...rest } = paymentRow;
+            void _o; void _b;
+            const update: Omit<typeof paymentRow, "order_id" | "bbj_order_code"> & { order_id?: string | null; bbj_order_code?: string | null } = { ...rest };
             if (!existing.order_id && orderId) {
               update.order_id       = orderId;
               update.bbj_order_code = orderNumber;
@@ -229,6 +238,17 @@ export async function POST() {
             await supabaseAdmin
               .from("order_payments")
               .insert(paymentRow);
+          }
+
+          // Record each Stripe refund as its own ledger row (finds the order
+          // by payment intent, including cancelled / refunded orders).
+          if (refundedCents > 0) {
+            try {
+              const r = await syncStripeRefundsForPaymentIntent(pi.id);
+              refundsRecorded += r.recorded;
+            } catch (err) {
+              refundErrors.push(`${pi.id}: ${err instanceof Error ? err.message : String(err)}`);
+            }
           }
         }
 
@@ -446,6 +466,8 @@ export async function POST() {
     backfilled,
     totalStripeFees,
     stripePaymentsInLedger: paymentCount ?? 0,
+    refundsRecorded,
+    refundErrors: refundErrors.slice(0, 20),
     syncedAt: new Date().toISOString(),
   });
 }

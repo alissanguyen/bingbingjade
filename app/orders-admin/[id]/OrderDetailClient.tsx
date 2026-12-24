@@ -372,12 +372,21 @@ function InventoryProductPicker({
 
 // ── Component ────────────────────────────────────────────────────────────────
 
+/** One refund sent back to the customer (Stripe refund or claims cash refund). */
+export interface OrderRefundLine {
+  amountCents: number;
+  date: string | null;
+  reference: string | null;
+  source: "stripe" | "claim";
+}
+
 export function OrderDetailClient({
   order: initialOrder,
   productImages,
   productCogs,
   productLinks = {},
   revenue = null,
+  refunds = [],
 }: {
   order: Order;
   productImages: Record<string, string>;
@@ -386,8 +395,25 @@ export function OrderDetailClient({
   // Canonical net-revenue breakdown (lib/revenue.ts) — null when the order
   // used no store credit, since new revenue then just equals amount_total.
   revenue?: OrderRevenueBreakdown | null;
+  refunds?: OrderRefundLine[];
 }) {
   const router = useRouter();
+  const [refundSync, setRefundSync] = useState<{ busy: boolean; message: string | null; error: boolean }>({ busy: false, message: null, error: false });
+  async function syncRefunds() {
+    setRefundSync({ busy: true, message: null, error: false });
+    try {
+      const res = await fetch(`/api/admin/orders/${order.id}/sync-refunds`, { method: "POST" });
+      const j = await res.json();
+      if (!res.ok) { setRefundSync({ busy: false, message: j.error ?? "Sync failed.", error: true }); return; }
+      setRefundSync({
+        busy: false, error: false,
+        message: j.recorded ? `Recorded ${j.recorded} refund${j.recorded === 1 ? "" : "s"} from Stripe.` : j.refundedCents ? "Refunds already up to date." : "No refunds in Stripe for this order.",
+      });
+      router.refresh();
+    } catch {
+      setRefundSync({ busy: false, message: "Sync failed.", error: true });
+    }
+  }
   const [order, setOrder] = useState(initialOrder);
   const [revealedTaxId, setRevealedTaxId] = useState<string | null>(null);
   const [taxIdRevealLoading, setTaxIdRevealLoading] = useState(false);
@@ -1746,10 +1772,28 @@ export function OrderDetailClient({
                     </span>
                   </div>
                 )}
-                {order.store_credit_used_cents > 0 && revenue != null && revenue.refundedCents > 0 && (
-                  <div className="flex justify-between items-center text-xs text-red-500 dark:text-red-400">
-                    <span>Refunded</span>
-                    <span>−${(revenue.refundedCents / 100).toFixed(2)}</span>
+                {refunds.map((r, i) => (
+                  <div key={`${r.reference ?? "refund"}-${i}`} className="flex justify-between items-center text-xs text-red-500 dark:text-red-400">
+                    <span>
+                      Refunded{r.date ? ` ${new Date(r.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : ""}
+                      <span className="text-gray-400"> · {r.source === "claim" ? "claim" : "Stripe"}</span>
+                    </span>
+                    <span>−${(r.amountCents / 100).toFixed(2)}</span>
+                  </div>
+                ))}
+                {refunds.length > 0 && revenue != null && (
+                  <div className="flex justify-between items-center text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    <span>Net revenue after refunds</span>
+                    <span>${(revenue.netRevenueCents / 100).toFixed(2)}</span>
+                  </div>
+                )}
+                {order.stripe_payment_intent_id && (
+                  <div className="pt-1 flex items-center gap-2">
+                    <button type="button" onClick={syncRefunds} disabled={refundSync.busy}
+                      className="text-xs text-gray-500 dark:text-gray-400 underline hover:text-gray-700 dark:hover:text-gray-200 disabled:opacity-50">
+                      {refundSync.busy ? "Checking Stripe…" : "Sync refunds from Stripe"}
+                    </button>
+                    {refundSync.message && <span className={`text-xs ${refundSync.error ? "text-red-500" : "text-gray-400"}`}>{refundSync.message}</span>}
                   </div>
                 )}
                 {order.store_credit_id && (
