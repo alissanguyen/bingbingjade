@@ -122,5 +122,26 @@ DELETE FROM public.customer_birthday_rewards WHERE reward_year = 2027 AND custom
 SELECT pg_temp.eq((SELECT count(*)::text FROM public.customer_birthday_reward_identities WHERE reward_year = 2027 AND fingerprint = birthday_private.email_fingerprint('email-a@example.test')),
                   '0', 'identities purged with their reward');
 
+-- 5. A failed identity link is recorded, never blocks, and is reconciled --
+-- Force the trigger's insert to fail for email changes.
+ALTER TABLE public.customer_birthday_reward_identities ADD CONSTRAINT t_block_email_change CHECK (source <> 'email_change') NOT VALID;
+UPDATE public.customers SET customer_email = 'email-d@example.test' WHERE id = '00000000-0000-0000-0000-0000000000f2';
+SELECT pg_temp.eq((SELECT customer_email FROM public.customers WHERE id = '00000000-0000-0000-0000-0000000000f2'), 'email-d@example.test',
+                  'email change succeeds even when the identity link fails');
+SELECT pg_temp.eq((SELECT count(*)::text FROM public.audit_logs WHERE action = 'birthday_identity.link_failed'
+                    AND entity_id = '00000000-0000-0000-0000-0000000000f2' AND metadata->>'source' = 'email_change' AND metadata->>'sqlstate' = '23514'),
+                  '1', 'the failure is recorded in audit_logs');
+SELECT pg_temp.eq((SELECT count(*)::text FROM public.audit_logs WHERE action = 'birthday_identity.link_failed' AND metadata::text LIKE '%@%'),
+                  '0', 'the failure record holds no email address');
+SELECT pg_temp.eq((SELECT count(*)::text FROM public.customer_birthday_reward_identities WHERE fingerprint = birthday_private.email_fingerprint('email-d@example.test')),
+                  '0', 'the new address is not linked yet');
+ALTER TABLE public.customer_birthday_reward_identities DROP CONSTRAINT t_block_email_change;
+SELECT pg_temp.eq((public.reconcile_birthday_reward_identities(2027::smallint) >= 1)::text, 'true', 'reconcile adds the missing link');
+SELECT pg_temp.eq((SELECT source || ' ' || reward_year FROM public.customer_birthday_reward_identities WHERE fingerprint = birthday_private.email_fingerprint('email-d@example.test')),
+                  'reconcile 2028', 'the new address now holds that reward');
+SELECT pg_temp.eq(public.reconcile_birthday_reward_identities(2027::smallint)::text, '0', 'reconcile is idempotent');
+SELECT pg_temp.eq(has_function_privilege('anon', 'public.reconcile_birthday_reward_identities(smallint)', 'EXECUTE')::text, 'false', 'anon cannot run reconcile');
+SELECT pg_temp.eq(has_function_privilege('service_role', 'public.reconcile_birthday_reward_identities(smallint)', 'EXECUTE')::text, 'true', 'service role runs reconcile');
+
 ROLLBACK;
 \echo 'migration_159 tests passed'

@@ -407,6 +407,7 @@ describe("birthday reward settings", () => {
     expect(DEFAULT_REWARD_SETTINGS).toEqual({ discount_type: "fixed", discount_value: 20, minimum_order_amount: 100, issue_lead_days: 7, valid_days: 30 });
     expect(parseRewardSettings(ok).ok).toBe(true);
     expect(describeRewardTerms(DEFAULT_REWARD_SETTINGS)).toBe("$20 off merchandise of $100 or more · valid 30 days");
+    expect(describeRewardTerms({ discount_type: "percent", discount_value: 15, minimum_order_amount: null, valid_days: 30 })).toBe("15% off merchandise · valid 30 days");
   });
   it("issue timing must stay under the 10-day registration rule", () => {
     expect(MAX_LEAD_DAYS).toBe(8);
@@ -476,7 +477,7 @@ describe("Preview isolation", () => {
     const builder = () => new Proxy({}, { get: (_t, m: string) => (...a: unknown[]) => { reached.push(m); void a; return Promise.resolve({ data: null, error: null }); } });
     const fake = { from: (t: string) => { reached.push(`from:${t}`); return builder(); }, rpc: (fn: string) => { reached.push(`rpc:${fn}`); return Promise.resolve({ data: null, error: null }); } };
     const guarded = guardTestDeploymentWrites(fake) as typeof fake;
-    for (const fn of ["issue_birthday_reward", "admin_birthday_action", "admin_update_birthday_reward_settings"]) {
+    for (const fn of ["issue_birthday_reward", "admin_birthday_action", "admin_update_birthday_reward_settings", "reconcile_birthday_reward_identities"]) {
       expect(TEST_DEPLOYMENT_CALLABLE_FUNCTIONS.has(fn)).toBe(false);
       const r = (await guarded.rpc(fn)) as unknown as { error: { code: string } };
       expect(r.error.code).toBe(TEST_DEPLOYMENT_WRITE_REFUSED);
@@ -516,10 +517,26 @@ describe("migration_159", () => {
   });
   it("the key never leaves the database and the triggers cannot block a write", () => {
     expect(sql).toContain("REVOKE ALL ON SCHEMA birthday_private FROM PUBLIC, anon, authenticated, service_role;");
-    expect(sql.match(/EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING/g)?.length).toBeGreaterThanOrEqual(3);
+    // link function and both triggers: record the failure, then only warn
+    expect(sql.match(/EXCEPTION WHEN OTHERS THEN\s+PERFORM birthday_private\.log_link_failure\([^)]*\);\s+RAISE WARNING/g)?.length).toBe(3);
+    // the failure logger itself never raises
+    expect(sql).toMatch(/log_link_failure[\s\S]*?EXCEPTION WHEN OTHERS THEN\s+RAISE WARNING 'birthday identity failure not recorded/);
+    expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.reconcile_birthday_reward_identities(smallint) TO service_role;");
   });
   it("is non-destructive", () => {
     expect(sql).not.toMatch(/DROP TABLE|DELETE FROM|TRUNCATE/i);
     expect(sql.match(/DROP FUNCTION/g)?.length).toBe(1);
+  });
+});
+
+describe("percentage birthday rewards", () => {
+  it("are accepted by the settings rules and shown as a percentage in the email", async () => {
+    const parsed = parseRewardSettings({ discount_type: "percent", discount_value: 15, minimum_order_amount: 100, issue_lead_days: 7, valid_days: 30, reason: "Spring test" });
+    expect(parsed.ok).toBe(true);
+    const { buildCustomerCouponHtml } = await import("@/lib/discount-emails");
+    const html = buildCustomerCouponHtml({ couponCode: "BDAY-TEST01", purpose: "birthday", discountLabel: "15% off", expiresAt: new Date("2027-06-01T00:00:00Z"), minimumOrderUsd: 100 });
+    expect(html).toContain("15% off");
+    expect(html).toContain("$100 or more");
+    expect(html).not.toContain("almost here");
   });
 });

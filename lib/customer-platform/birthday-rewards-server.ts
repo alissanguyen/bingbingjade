@@ -7,9 +7,10 @@ import { randomBytes } from "node:crypto";
 import { supabaseAdmin } from "../supabase-admin";
 import { getRedemptionCounts, sendCouponEmail } from "../coupon-lifecycle";
 import { getCouponEffectiveStatus } from "../coupon-status";
+import { logAudit } from "../audit";
 import {
-  adminTargetOccurrence, automaticIssueDue, birthdayCouponCode, birthdayLockState, businessDate, dayNumber,
-  evaluateNext, evaluateOccurrence, fromDayNumber, isoDate, nextEligibleOccurrence,
+  ADMIN_LATE_ISSUE_DAYS, adminTargetOccurrence, automaticIssueDue, birthdayCouponCode, birthdayLockState, businessDate, dayNumber,
+  evaluateNext, evaluateOccurrence, fromDayNumber, isoDate, nextEligibleOccurrence, recoveryDue,
   type BirthdayLockState, type BirthdayRewardDecision, type BirthdayRewardInput, type BirthdayRewardSettings, type CalendarDate,
 } from "./birthday-rewards";
 
@@ -206,12 +207,33 @@ export async function adminIssueBirthdayReward(customerId: string, actor: string
 export type BirthdayJobResult = {
   scanned: number; candidates: number; issued: number; notified: number; reconciled: number; skipped: number; failed: number;
   pages: number;
+  /** Of `issued`: birthdays that had already passed (missed runs), caught up. */
+  recovered: number;
+  /** Email fingerprints re-linked by reconcile_birthday_reward_identities. */
+  identitiesRelinked: number;
   /** True when the time budget ran out: the rest is picked up by the next run (still inside the issue window). */
   incomplete: boolean;
 };
 
 export const BIRTHDAY_JOB_PAGE_SIZE = 500;
-type LedgerLite = { id: string; customer_id: string; reward_year: number; coupon_id: string | null; notified_at: string | null };
+/** audit_logs action recorded once per run; the earliest one bounds catch-up. */
+export const BIRTHDAY_JOB_RUN_ACTION = "birthday_reward.job_run";
+type LedgerLite = { id: string; customer_id: string; reward_year: number; coupon_id: string | null; notified_at: string | null; occurrence_date: string | null };
+
+function isoDay(iso: string): number {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  return dayNumber({ year: y, month: m, day: d });
+}
+
+/** First recorded run of the automatic job, or null if it has never run (or the log can't be read). */
+async function automaticCoverageStart(): Promise<CalendarDate | null> {
+  const { data, error } = await supabaseAdmin
+    .from("audit_logs").select("created_at").eq("action", BIRTHDAY_JOB_RUN_ACTION)
+    .order("created_at", { ascending: true }).limit(1);
+  if (error) { console.error("[birthday-rewards] run history unreadable; no catch-up this run", { code: error.code }); return null; }
+  const first = (data as { created_at: string }[] | null)?.[0];
+  return first ? businessDate(new Date(first.created_at)) : null;
+}
 
 /**
  * The automatic issuance, run once a day from the existing coupon job
@@ -226,19 +248,36 @@ type LedgerLite = { id: string; customer_id: string; reward_year: number; coupon
  *   finds that year's reward already recorded (database uniqueness) and only
  *   finishes an email that did not go out. A customer missed one day is
  *   picked up the next, any day up to the birthday.
+ * - Catches up: an eligible birthday that passed in the last
+ *   ADMIN_LATE_ISSUE_DAYS days with no reward (every run in its window was
+ *   missed or failed) is issued late, but only if its window opened after the
+ *   job's first recorded run, so nothing from before launch is back-filled.
+ * - First re-links every rewarded customer's current email addresses
+ *   (repairs any identity link a trigger could not make).
+ * - Records each run in audit_logs (BIRTHDAY_JOB_RUN_ACTION) with its counts.
  * - Stops cleanly at the time budget and reports incomplete = true.
  */
 export async function runBirthdayRewardJob(
   now = new Date(),
   opts: { pageSize?: number; deadlineMs?: number } = {},
 ): Promise<BirthdayJobResult> {
-  const result: BirthdayJobResult = { scanned: 0, candidates: 0, issued: 0, notified: 0, reconciled: 0, skipped: 0, failed: 0, pages: 0, incomplete: false };
+  const result: BirthdayJobResult = {
+    scanned: 0, candidates: 0, issued: 0, notified: 0, reconciled: 0, skipped: 0, failed: 0, pages: 0,
+    recovered: 0, identitiesRelinked: 0, incomplete: false,
+  };
   const pageSize = opts.pageSize ?? BIRTHDAY_JOB_PAGE_SIZE;
   const deadline = opts.deadlineMs ?? Date.now() + 240_000;
   const { issue_lead_days: lead } = await getRewardSettings();
   const today = dayNumber(businessDate(now));
   const months = new Set<number>();
-  for (let i = 0; i <= lead; i++) months.add(fromDayNumber(today + i).month);
+  // Upcoming window, plus the last ADMIN_LATE_ISSUE_DAYS days for catch-up.
+  for (let i = -ADMIN_LATE_ISSUE_DAYS; i <= lead; i++) months.add(fromDayNumber(today + i).month);
+
+  const relink = await supabaseAdmin.rpc("reconcile_birthday_reward_identities", { p_since_year: businessDate(now).year - 1 });
+  if (isMissingSchema(relink.error)) throw new BirthdayRulesUnavailable();
+  if (relink.error) console.error("[birthday-rewards] identity reconcile failed; retried next run", { code: relink.error.code });
+  else result.identitiesRelinked = Number(relink.data ?? 0);
+  const coveredSince = await automaticCoverageStart();
 
   let after: string | null = null;
   for (;;) {
@@ -268,7 +307,7 @@ export async function runBirthdayRewardJob(
 
     const { data: ledger, error: ledgerErr } = await supabaseAdmin
       .from("customer_birthday_rewards")
-      .select("id, customer_id, reward_year, coupon_id, notified_at")
+      .select("id, customer_id, reward_year, coupon_id, notified_at, occurrence_date")
       .in("customer_id", rows.map((r) => r.customer_id));
     if (ledgerErr) {
       // Without the ledger we can't tell retries apart; the database would still
@@ -285,23 +324,24 @@ export async function runBirthdayRewardJob(
       if (Date.now() > deadline) { result.incomplete = true; break; }
       try {
         const own = byCustomer.get(s.customer_id) ?? [];
-        const next = evaluateNext(s, now, new Set(), lead);
-        const existing = next ? own.find((r) => r.reward_year === next.rewardYear) : undefined;
-        if (existing) {
-          // Retry: this year's reward exists but its email never went out.
-          if (existing.coupon_id && !existing.notified_at && today <= dayNumber(next!.occurrence)) {
-            const n = await notifyOnce(existing.id, existing.coupon_id, s.notify_birthday, now);
-            if (n === "sent") result.reconciled++;
-            if (n === "failed") result.failed++;
-          }
-          continue;
+        // Retry: a reward whose email never went out, until ADMIN_LATE_ISSUE_DAYS after its birthday.
+        for (const l of own) {
+          if (!l.coupon_id || l.notified_at || !l.occurrence_date) continue;
+          if (today > isoDay(l.occurrence_date) + ADMIN_LATE_ISSUE_DAYS) continue;
+          const n = await notifyOnce(l.id, l.coupon_id, s.notify_birthday, now);
+          if (n === "sent") result.reconciled++;
+          if (n === "failed") result.failed++;
         }
-        const due = automaticIssueDue(s, now, new Set(own.map((r) => r.reward_year)), lead);
-        if (!due || !due.eligible) continue;
+        const issuedYears = new Set(own.map((r) => r.reward_year));
+        const due = automaticIssueDue(s, now, issuedYears, lead);
+        const late = due ? null : recoveryDue(s, now, issuedYears, lead, coveredSince);
+        const decision = due ?? late;
+        if (!decision || !decision.eligible) continue;
         result.candidates++;
-        const r = await callIssue(s, due, "automatic", "cron:birthday-rewards");
+        const r = await callIssue(s, decision, "automatic", late ? "cron:birthday-rewards:catch-up" : "cron:birthday-rewards");
         if (r.outcome === "issued" && r.rewardId && r.couponId) {
           result.issued++;
+          if (late) result.recovered++;
           const n = await notifyOnce(r.rewardId, r.couponId, s.notify_birthday, now);
           if (n === "sent") result.notified++;
           if (n === "failed") result.failed++;
@@ -317,6 +357,11 @@ export async function runBirthdayRewardJob(
     if (result.incomplete || rows.length < pageSize) break;
   }
   if (result.incomplete) console.warn("[birthday-rewards] stopped early; remaining customers are processed on the next run", { after });
+  if (result.failed > 0) console.error("[birthday-rewards] run finished with failures; they are retried on the next run", { failed: result.failed });
+  await logAudit({
+    actorUserId: "cron:birthday-rewards", action: BIRTHDAY_JOB_RUN_ACTION, entityType: "job", entityId: "birthday_rewards",
+    newValue: { ...result, business_date: isoDate(businessDate(now)), covered_since: coveredSince ? isoDate(coveredSince) : null },
+  });
   return result;
 }
 

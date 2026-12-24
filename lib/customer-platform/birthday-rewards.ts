@@ -221,6 +221,32 @@ export function automaticIssueDue(
   return today >= dayNumber(d.issueOn) && today <= dayNumber(d.occurrence) ? d : null;
 }
 
+/** The most recent occurrence strictly before today (business date). */
+export function previousOccurrence(month: number, day: number, now: Date): CalendarDate {
+  const today = businessDate(now);
+  const thisYear = occurrenceIn(today.year, month, day);
+  return dayNumber(thisYear) < dayNumber(today) ? thisYear : occurrenceIn(today.year - 1, month, day);
+}
+
+/**
+ * Catch-up after missed or failed runs: an eligible occurrence that passed in
+ * the last ADMIN_LATE_ISSUE_DAYS days without a reward, provided its issue
+ * window opened on or after `coveredSince` — the first day the automatic job
+ * is recorded as running. Birthdays from before automatic issuance existed
+ * are therefore never back-filled.
+ */
+export function recoveryDue(
+  s: BirthdayRewardInput, now: Date, issuedYears: ReadonlySet<number>, leadDays: number, coveredSince: CalendarDate | null,
+): BirthdayRewardDecision | null {
+  if (!coveredSince || s.birth_month == null || s.birth_day == null) return null;
+  const occurrence = previousOccurrence(s.birth_month, s.birth_day, now);
+  const since = dayNumber(businessDate(now)) - dayNumber(occurrence);
+  if (since < 1 || since > ADMIN_LATE_ISSUE_DAYS) return null;
+  const d = evaluateOccurrence(s, occurrence, issuedYears, leadDays);
+  if (!d.eligible) return null;
+  return dayNumber(d.issueOn) >= dayNumber(coveredSince) ? d : null;
+}
+
 /**
  * The occurrence an admin's manual issuance applies to: this year's if it
  * fell within the last ADMIN_LATE_ISSUE_DAYS days and has no reward yet, otherwise the next.

@@ -359,7 +359,7 @@ export function buildCustomerCouponHtml(params: {
       : "It&rsquo;s been a while &mdash;<br>here&rsquo;s something special";
   const bodyText =
     purpose === "birthday"
-      ? `Your birthday is almost here, and we wanted to celebrate with you. Here&rsquo;s a personal birthday gift to treat yourself to something beautiful &mdash; with love from BingBing Jade. &#9825;`
+      ? `We&rsquo;d love to celebrate your birthday with you. Here&rsquo;s a personal birthday gift to treat yourself to something beautiful &mdash; with love from BingBing Jade. &#9825;`
       : purpose === "thank_you"
       ? `Thank you so much for your order &mdash; it means the world to us. As a small token of our appreciation, we&rsquo;ve put together a personal discount, just for you. We hope to see you again soon!`
       : purpose === "giveaway"

@@ -28,6 +28,12 @@
 --      those addresses gets nothing that year. Rows go with their reward
 --      (ON DELETE CASCADE), so retention of the ledger covers them.
 --
+--      A link that fails never blocks the email change: it is recorded in
+--      audit_logs (action birthday_identity.link_failed, customer id and
+--      SQLSTATE only, never the address) and repaired by
+--      reconcile_birthday_reward_identities(), which the daily job runs
+--      first and which re-links every rewarded customer's current addresses.
+--
 --   4. issue_birthday_reward reads the settings itself (the app no longer
 --      passes amount or expiry) and checks every fingerprint. The
 --      migration_158 signature is dropped; the deployed production app
@@ -146,7 +152,7 @@ CREATE TABLE IF NOT EXISTS public.customer_birthday_reward_identities (
   reward_id   uuid        NOT NULL REFERENCES public.customer_birthday_rewards (id) ON DELETE CASCADE,
   reward_year smallint    NOT NULL,
   fingerprint text        NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
-  source      text        NOT NULL CHECK (source IN ('issued', 'known_email', 'email_change', 'backfill')),
+  source      text        NOT NULL CHECK (source IN ('issued', 'known_email', 'email_change', 'backfill', 'reconcile')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (reward_id, fingerprint)
 );
@@ -159,8 +165,26 @@ ALTER TABLE public.customer_birthday_rewards ADD COLUMN IF NOT EXISTS terms json
 COMMENT ON COLUMN public.customer_birthday_rewards.email_hash IS
   'Fingerprint of the email at issuance: keyed HMAC from migration_159 on; plain sha256 for rows issued before it.';
 
+-- Durable record of a link that could not be made (repaired by the reconcile
+-- below). Holds the customer id and SQLSTATE only, never an address. Never raises.
+CREATE OR REPLACE FUNCTION birthday_private.log_link_failure(p_customer uuid, p_source text, p_sqlstate text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.audit_logs (actor_user_id, action, entity_type, entity_id, metadata)
+  VALUES ('system:birthday-identity', 'birthday_identity.link_failed', 'customer', coalesce(p_customer::text, 'unknown'),
+          jsonb_build_object('source', p_source, 'sqlstate', p_sqlstate));
+EXCEPTION WHEN OTHERS THEN
+  RAISE WARNING 'birthday identity failure not recorded: %', SQLSTATE;
+END;
+$$;
+REVOKE ALL ON FUNCTION birthday_private.log_link_failure(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;
+
 -- Record a fingerprint against every reward the customer holds. Never fails
--- the triggering write: any error becomes a warning.
+-- the triggering write: an error is recorded in audit_logs and becomes a warning.
 CREATE OR REPLACE FUNCTION birthday_private.link_email_to_rewards(p_customer uuid, p_email text, p_source text)
 RETURNS void
 LANGUAGE plpgsql
@@ -174,6 +198,7 @@ BEGIN
   SELECT r.id, r.reward_year, v_fp, p_source FROM public.customer_birthday_rewards r WHERE r.customer_id = p_customer
   ON CONFLICT DO NOTHING;
 EXCEPTION WHEN OTHERS THEN
+  PERFORM birthday_private.log_link_failure(p_customer, p_source, SQLSTATE);
   RAISE WARNING 'birthday identity link skipped: %', SQLSTATE;
 END;
 $$;
@@ -185,6 +210,7 @@ BEGIN
   PERFORM birthday_private.link_email_to_rewards(NEW.id, NEW.customer_email, 'email_change');
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
+  PERFORM birthday_private.log_link_failure(NEW.id, 'email_change', SQLSTATE);
   RAISE WARNING 'birthday identity trigger skipped: %', SQLSTATE;
   RETURN NULL;
 END;
@@ -195,6 +221,7 @@ BEGIN
   PERFORM birthday_private.link_email_to_rewards(NEW.customer_id, NEW.email, 'known_email');
   RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
+  PERFORM birthday_private.log_link_failure(NEW.customer_id, 'known_email', SQLSTATE);
   RAISE WARNING 'birthday identity trigger skipped: %', SQLSTATE;
   RETURN NULL;
 END;
@@ -211,6 +238,36 @@ DROP TRIGGER IF EXISTS birthday_identity_on_email_added ON public.customer_email
 CREATE TRIGGER birthday_identity_on_email_added
   AFTER INSERT ON public.customer_emails
   FOR EACH ROW EXECUTE FUNCTION birthday_private.on_customer_email_added();
+
+-- Repair: tie every rewarded customer's current addresses (sign-in email and
+-- customer_emails) to their rewards from p_since_year on. Idempotent; a
+-- conflict with another customer's reward for the same year is left alone.
+-- Returns the number of links added. Run by the daily job before issuance.
+CREATE OR REPLACE FUNCTION public.reconcile_birthday_reward_identities(p_since_year smallint DEFAULT NULL)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE v_added integer;
+BEGIN
+  WITH ins AS (
+    INSERT INTO public.customer_birthday_reward_identities (reward_id, reward_year, fingerprint, source)
+    SELECT r.id, r.reward_year, f.fp, 'reconcile'
+      FROM public.customer_birthday_rewards r
+      JOIN LATERAL (
+        SELECT birthday_private.email_fingerprint(cu.customer_email) AS fp FROM public.customers cu WHERE cu.id = r.customer_id
+        UNION SELECT birthday_private.email_fingerprint(e.email) FROM public.customer_emails e WHERE e.customer_id = r.customer_id
+      ) f ON f.fp IS NOT NULL
+     WHERE r.customer_id IS NOT NULL AND r.reward_year >= coalesce(p_since_year, 0)
+    ON CONFLICT DO NOTHING
+    RETURNING 1)
+  SELECT count(*) INTO v_added FROM ins;
+  RETURN v_added;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.reconcile_birthday_reward_identities(smallint) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_birthday_reward_identities(smallint) TO service_role;
 
 -- ── 4. Issuance (replaces the migration_158 signature) ─────────────────────
 DROP FUNCTION IF EXISTS public.issue_birthday_reward(uuid, smallint, smallint, smallint, timestamptz, date, text, numeric, timestamptz, text, text, text);
